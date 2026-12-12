@@ -167,11 +167,13 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            val pageHeight = maxHeight
+            // Leave room below the tracks rather than stretching both gaps around the beat lights.
+            // Taller content can still use the entire viewport before it needs to scroll.
+            val minimumContentHeight = maxHeight * 0.8f
             var humOpen by rememberSaveable { mutableStateOf(false) }
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                    .heightIn(min = pageHeight).padding(horizontal = Spacing.xxl, vertical = Spacing.xl),
+                    .heightIn(min = minimumContentHeight).padding(horizontal = Spacing.xxl, vertical = Spacing.xl),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
@@ -203,7 +205,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     if (state.engineReady && !state.micReady) MicCard(onAskMic)
                 }
                 if (!locked) MetronomeCard(state, onClick = actions::onMetronomePressed)
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                     TrackLane(
                         state,
                         onMute = actions::toggleMute,
