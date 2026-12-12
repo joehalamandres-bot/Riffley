@@ -1,6 +1,8 @@
 package com.riffley.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,8 @@ import com.riffley.app.data.Lane
 import com.riffley.app.data.MAX_VOLUME
 import com.riffley.app.data.Mix
 import com.riffley.app.ui.theme.Beat
+import com.riffley.app.ui.theme.Cream
+import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.MuteOn
 import com.riffley.app.ui.theme.RiffleyShapes
@@ -73,5 +77,20 @@ fun VolumeRow(mix: Mix, lane: Lane, onVolume: (Lane, Float) -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text("${(volume * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
+    }
+}
+
+/** DAW-style record arm: a red dot, filled when this track is the one Record records onto. */
+@Composable
+fun ArmButton(armed: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(Sizes.mixButton).clip(CircleShape)
+            .border(Sizes.beatOutline, RecordRed, CircleShape)
+            .background(if (armed) RecordRed else Color.Transparent)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = if (armed) "Armed for recording" else "Arm for recording" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(Sizes.armDot).clip(CircleShape).background(if (armed) Cream else RecordRed))
     }
 }

@@ -61,6 +61,7 @@ object Sizes {
     val noteStrip = 36.dp
     val noteStroke = 3.dp
     val mixButton = 32.dp      // the M and S buttons in a track header
+    val armDot = 12.dp         // the dot inside the record-arm button
 }
 
 /** Font sizes. */

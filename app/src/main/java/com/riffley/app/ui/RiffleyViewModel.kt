@@ -261,6 +261,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     _state.update { it.copy(message = "Riffley needs the microphone to record.") }
                     return
                 }
+                if (s.armed == Lane.Melody) {
+                    startHumRecording()
+                    return
+                }
                 val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
                 val ok = engine.startRecording(
                     GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
@@ -270,29 +274,71 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
     }
 
-    /** Hum over the guitar playing out loud, for the headphone-free test. */
-    override fun onHumRecordPressed() {
+    override fun arm(lane: Lane) {
         val s = _state.value
-        when (s.transport) {
-            Transport.CountIn, Transport.Recording -> engine.stopTransport()
-            else -> {
-                if (!s.micReady) {
-                    _state.update { it.copy(message = "Riffley needs the microphone to record.") }
-                    return
-                }
-                if (!s.take.hasAudio) {
-                    _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
-                    return
-                }
-                // Only the guitar plays while humming: that's what gets removed later.
-                engine.setTrackMuted(GUITAR_TRACK, audioMuted = false, notesMuted = true)
-                engine.setTrackMuted(HUM_TRACK, audioMuted = true, notesMuted = true)
-                val ok = engine.startRecording(
-                    HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
-                )
-                if (ok) beginRecording(HUM_RAW_TRACK) else applyMutes()
-            }
+        if (s.transport != Transport.Idle || lane == Lane.Drums) return
+        if (lane == Lane.Melody && !s.take.hasAudio) {
+            _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
+            return
         }
+        _state.update { it.copy(armed = lane) }
+    }
+
+    /** Hum over the guitar playing out loud (headphone-free). Replaces the melody; Undo brings it back. */
+    private fun startHumRecording() {
+        val s = _state.value
+        if (!s.take.hasAudio) {
+            _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
+            return
+        }
+        if (s.hum.analysing) return
+        // Only the guitar plays while humming: that's what gets removed later.
+        engine.setTrackMuted(GUITAR_TRACK, audioMuted = false, notesMuted = true)
+        engine.setTrackMuted(HUM_TRACK, audioMuted = true, notesMuted = true)
+        val ok = engine.startRecording(
+            HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
+        )
+        if (ok) beginRecording(HUM_RAW_TRACK) else applyMutes()
+    }
+
+    /** Files that make up the melody part, kept in hum_previous/ for Undo. */
+    private fun humFiles() = listOf(
+        store.trackFile(HUM_TRACK), store.trackFile(HUM_RAW_TRACK), store.referenceFile(HUM_RAW_TRACK), humStore.analysisFile(),
+    )
+
+    private fun humBackupDir() = java.io.File(store.trackFile(HUM_TRACK).parentFile, "hum_previous")
+
+    /** Keeps the current melody part so it can be brought back. IO thread. */
+    private fun backUpHum() {
+        val dir = humBackupDir()
+        dir.deleteRecursively()
+        dir.mkdirs()
+        for (f in humFiles()) if (f.exists()) f.copyTo(java.io.File(dir, f.name), overwrite = true)
+    }
+
+    /** Puts the backed-up melody part back (or none, if there was none). */
+    private fun restoreHum() = viewModelScope.launch {
+        engine.stopTransport()
+        val analysis = withContext(Dispatchers.IO) {
+            val dir = humBackupDir()
+            for (f in humFiles()) {
+                val b = java.io.File(dir, f.name)
+                if (b.exists()) b.copyTo(f, overwrite = true) else f.delete()
+            }
+            dir.deleteRecursively()
+            for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
+                val f = store.trackFile(t)
+                if (f.exists()) engine.loadTrack(t, f.absolutePath) else engine.clearTrack(t)
+            }
+            val ref = store.referenceFile(HUM_RAW_TRACK)
+            if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
+            humStore.loadAnalysis()
+        }
+        _state.update {
+            it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
+        }
+        reshapeNotes()
+        applyMutes()
     }
 
     private fun beginRecording(track: Int) {
@@ -343,6 +389,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class Cut(val frames: Long) : UndoStep("Undo cut")
         /** Bring back the take kept in the backup file. */
         class RestoreTake(label: String) : UndoStep(label)
+        /** Bring back the melody part kept in hum_previous/. */
+        class RestoreHum(label: String) : UndoStep(label)
     }
 
     private val undoSteps = ArrayDeque<UndoStep>()
@@ -351,6 +399,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun pushUndo(step: UndoStep) {
         // A take backup only holds one take, so older take steps can't be undone any more.
         if (step is UndoStep.RestoreTake) undoSteps.removeAll { it is UndoStep.RestoreTake }
+        if (step is UndoStep.RestoreHum) undoSteps.removeAll { it is UndoStep.RestoreHum }
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
         _state.update { it.copy(undoLabel = step.label) }
@@ -370,6 +419,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
         when (step) {
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
+            is UndoStep.RestoreHum -> restoreHum()
             is UndoStep.RestoreTake -> viewModelScope.launch {
                 engine.stopTransport()
                 val trim = withContext(Dispatchers.IO) {
@@ -466,6 +516,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun deleteHum() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                backUpHum()
                 for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
                     engine.clearTrack(t)
                     store.trackFile(t).delete()
@@ -475,6 +526,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 humStore.clear()
             }
             _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList())) }
+            pushUndo(UndoStep.RestoreHum("Undo delete melody"))
         }
     }
 
@@ -683,6 +735,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             val ok = withContext(Dispatchers.IO) {
                 val file = store.trackFile(track)
                 if (track == GUITAR_TRACK && recorded) backUpGuitarTake()
+                // The old melody part, before the new hum replaces it.
+                if (track == HUM_RAW_TRACK && recorded) backUpHum()
                 val saved = engine.commitTake(track, file.absolutePath)
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
@@ -701,6 +755,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (recorded) autoTrimGuitar()
             }
             if (track == HUM_RAW_TRACK) {
+                if (recorded) pushUndo(UndoStep.RestoreHum("Undo new melody"))
                 if (recorded && engine.trackLengthFrames(track) > 0) analyseHum() else applyMutes()
             }
         }

@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Lane
 import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -40,6 +41,8 @@ data class RecorderUiState(
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
+    /** The track Record records onto (DAW-style record arm): Guitar or Melody. */
+    val armed: Lane = Lane.Guitar,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */

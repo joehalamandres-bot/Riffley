@@ -59,6 +59,9 @@ class HumStore(context: Context, songId: String = "current") {
             .apply()
     }
 
+    /** Where the analysis is saved (for backups). */
+    fun analysisFile(): File = file
+
     /** Plain text: a header line, one line per note, then the pitch track. */
     fun saveAnalysis(a: HumAnalysis) {
         val sb = StringBuilder()

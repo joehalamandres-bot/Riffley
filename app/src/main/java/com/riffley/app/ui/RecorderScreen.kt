@@ -217,6 +217,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onMicGain = actions::setMicGain,
                         onTrimAt = actions::trimAt,
                         onUndoTrim = actions::undoTrim,
+                        onArm = actions::arm,
                     )
                     if (state.drums.chosen != null) {
                         DrumCard(state, actions)
@@ -227,18 +228,24 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     }
                     if (state.take.hasAudio || state.hum.hasTake || state.hum.analysing) {
                         if (state.hum.hasTake || state.hum.analysing) {
-                            TrackHeading(state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen }) {
+                            TrackHeading(
+                                state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen },
+                                armed = state.armed == Lane.Melody, onArm = { actions.arm(Lane.Melody) },
+                            ) {
                                 MelodyStrip(state)
                             }
                         } else {
-                            TextButton(onClick = { humOpen = !humOpen }) {
+                            TextButton(onClick = {
+                                humOpen = !humOpen
+                                if (humOpen) actions.arm(Lane.Melody) else actions.arm(Lane.Guitar)
+                            }) {
                                 Text(if (humOpen) "Hide melody" else "+  Hum a part")
                             }
                         }
                         if (humOpen) {
                             HumTestCard(
                                 state = state,
-                                onRecord = actions::onHumRecordPressed,
+                                onArm = { actions.arm(Lane.Melody) },
                                 onChange = actions::updateHum,
                                 onGuessKey = actions::guessKey,
                                 onDelete = actions::deleteHum,
@@ -475,13 +482,17 @@ private fun TrackLane(
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
+    onArm: (Lane) -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
     val recording = state.recordingGuitar && state.transport == Transport.Recording
     var details by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        TrackHeading(state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details }) {
+        TrackHeading(
+            state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
+            armed = if (take.hasAudio) state.armed == Lane.Guitar else null, onArm = { onArm(Lane.Guitar) },
+        ) {
             if (take.hasAudio && !details && !recording) {
                 Waveform(state, onTrimAt, compact = true)
             } else {
@@ -699,7 +710,12 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
         if (!playing) RoundButton(
-            label = if (recordingOrCounting) "Stop" else if (state.take.hasAudio) "Record again" else "Record",
+            label = when {
+                recordingOrCounting -> "Stop"
+                state.armed == Lane.Melody -> "Record melody"
+                state.take.hasAudio -> "Record guitar"
+                else -> "Record"
+            },
             color = RecordRed,
             enabled = !playing,
             onClick = onRecord,
