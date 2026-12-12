@@ -162,6 +162,12 @@ JNI_FN(void, nativeSetTrackMuted)(JNIEnv*, jobject, jlong h, jint track, jboolea
     engine(h)->core().notes(track).muted.store(notesMuted);
 }
 
+JNI_FN(void, nativeSetTrackGain)(JNIEnv*, jobject, jlong h, jint track, jfloat audioGain, jfloat notesGain) {
+    if (!validTrack(track)) return;
+    engine(h)->core().track(track).gain.store(std::clamp(audioGain, 0.0f, 8.0f));
+    engine(h)->core().notes(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
+}
+
 JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
     if (!validTrack(track)) return false;
     EngineCore& core = engine(h)->core();

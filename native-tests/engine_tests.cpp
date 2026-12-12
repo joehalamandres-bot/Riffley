@@ -278,7 +278,37 @@ static void testTrimCutsAndFades() {
     CHECK(t.sampleAt(6000) == 0.5f);
 }
 
+// Some notes of a hum have a strong "subharmonic" (every other cycle
+// differs), which fools a pitch tracker into reading an octave too low.
+static void testHumOctaveErrorsAreCorrected() {
+    const int rate = kRate;
+    const double twoPi = 6.283185307179586;
+    std::vector<float> mic(rate * 6, 0.0f);
+    struct { double start, end; int pitch; float sub; } hum[] = {
+        {0.5, 1.2, 50, 0.0f}, {1.4, 2.0, 53, 0.5f}, {2.2, 3.0, 55, 0.0f},
+        {3.2, 3.8, 57, 0.9f}, {4.0, 4.6, 55, 0.0f}, {4.8, 5.5, 48, 0.0f},
+    };
+    for (auto& n : hum) {
+        const double f0 = 440.0 * std::pow(2.0, (n.pitch - 69) / 12.0);
+        double phase = 0.0;
+        for (int i = static_cast<int>(n.start * rate); i < static_cast<int>(n.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate - n.start;
+            phase += twoPi * f0 * (1.0 + 0.006 * std::sin(twoPi * 5.0 * t)) / rate;
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (n.end - n.start - t) / 0.03);
+            mic[i] += static_cast<float>(0.2 * env * (n.sub * std::sin(phase / 2) + std::sin(phase) +
+                                                       0.5 * std::sin(2 * phase) + 0.25 * std::sin(3 * phase)));
+        }
+    }
+    HumAnalysis a = analyzeHum(mic, std::vector<float>(mic.size(), 0.0f), rate);
+    std::printf("octave test notes:");
+    for (auto& n : a.notes) std::printf(" %.1f", n.pitch);
+    std::printf("\n");
+    CHECK(a.notes.size() == 6);
+    for (size_t i = 0; i < std::min<size_t>(6, a.notes.size()); ++i) CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
+}
+
 int main() {
+    testHumOctaveErrorsAreCorrected();
     testRecordNBarsStopsByItself();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();

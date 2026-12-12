@@ -8,6 +8,9 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Lane
+import com.riffley.app.data.Levels
+import com.riffley.app.data.Mix
 import com.riffley.app.data.HumStore
 import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
@@ -40,7 +43,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private val humStore = HumStore(app)
     private val engine = NativeEngine()
     private val _state = MutableStateFlow(
-        RecorderUiState(settings = store.load(), hum = HumUiState(settings = humStore.loadSettings()))
+        RecorderUiState(
+            settings = store.load(),
+            hum = HumUiState(settings = humStore.loadSettings()),
+            mix = store.loadMix(),
+        )
     )
     val state: StateFlow<RecorderUiState> = _state.asStateFlow()
 
@@ -376,15 +383,34 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun applyNotesToEngine() {
         val s = _state.value
+        engine.setTrackGain(HUM_TRACK, 1f, notesGain = Levels.NOTES_GAIN)
         engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), s.hum.settings.instrument)
         notesDirty = false
     }
 
+    // ---- mix ----
+
+    override fun toggleMute(lane: Lane) = changeMix(_state.value.mix.toggleMute(lane))
+    override fun toggleSolo(lane: Lane) = changeMix(_state.value.mix.toggleSolo(lane))
+
+    private fun changeMix(mix: Mix) {
+        _state.update { it.copy(mix = mix) }
+        store.saveMix(mix)
+        // Mutes are atomic in the engine, so this works while playing too. A hum
+        // recording plays only the guitar (that is what gets removed), so wait.
+        if (recordingTrack != HUM_RAW_TRACK) applyMutes()
+    }
+
+    /** Sends the mix to the engine: every lane plays unless muted or soloed out. */
     private fun applyMutes() {
+        val mix = _state.value.mix
         val h = _state.value.hum.settings
-        engine.setTrackMuted(GUITAR_TRACK, audioMuted = !h.hearGuitar, notesMuted = false)
-        engine.setTrackMuted(HUM_TRACK, audioMuted = !h.hearCleanHum, notesMuted = !h.hearNotes)
-        engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !h.hearRawHum, notesMuted = false)
+        val guitar = mix.audible(Lane.Guitar)
+        val melody = mix.audible(Lane.Melody)
+        engine.setTrackMuted(GUITAR_TRACK, audioMuted = !guitar, notesMuted = true)
+        // The hum test's extra listening options only play with the melody lane.
+        engine.setTrackMuted(HUM_TRACK, audioMuted = !(melody && h.hearCleanHum), notesMuted = !melody)
+        engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !(melody && h.hearRawHum), notesMuted = true)
     }
 
     private fun applySettingsToEngine(s: SongSettings) {
@@ -501,6 +527,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             TakeUi(frames.toDouble() / sampleRate, peaks = peaks.copyOf(n), live = false)
         }
         _state.update { it.copy(take = take) }
+        engine.setTrackGain(GUITAR_TRACK, Levels.takeGain(take.peaks), notesGain = Levels.NOTES_GAIN)
         applyTrim(store.trimEnd(GUITAR_TRACK), auto = false)
     }
 

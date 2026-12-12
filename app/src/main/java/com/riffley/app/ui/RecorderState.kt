@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 
@@ -33,6 +34,8 @@ data class RecorderUiState(
     val recordingTrack: Int = -1,
     /** What Undo would undo ("Undo cut", "Undo delete", "Undo new take"); null when there is nothing. */
     val undoLabel: String? = null,
+    /** Mute and solo of each lane. Play always plays the whole song through this. */
+    val mix: Mix = Mix(),
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */

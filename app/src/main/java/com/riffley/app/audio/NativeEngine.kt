@@ -111,6 +111,9 @@ class NativeEngine {
     fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
+    /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
+    fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
+        nativeSetTrackGain(handle, track, audioGain, notesGain)
 
     /** Notes as (start s, end s, MIDI pitch) triples. Stops the transport. */
     fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
@@ -172,6 +175,7 @@ class NativeEngine {
     private external fun nativeSaveReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
+    private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 
