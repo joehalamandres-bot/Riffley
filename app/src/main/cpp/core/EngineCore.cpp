@@ -170,6 +170,11 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
     float peak = mInputPeak.load(std::memory_order_relaxed);
     for (int i = 0; i < inputFrames; ++i) peak = std::max(peak, std::fabs(input[i]));
     mInputPeak.store(peak, std::memory_order_relaxed);
+    {
+        uint32_t end = mRecentEnd.load(std::memory_order_relaxed);
+        for (int i = 0; i < inputFrames; ++i) mRecent[(end + static_cast<uint32_t>(i)) % kRecentFrames] = input[i];
+        mRecentEnd.store(end + static_cast<uint32_t>(inputFrames), std::memory_order_release);
+    }
 
     TransportState state = mState.load(std::memory_order_relaxed);
     if (state == TransportState::ClickOnly) {
@@ -268,6 +273,14 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                                  std::chrono::steady_clock::now().time_since_epoch()).count(),
                          std::memory_order_relaxed);
     mBlocksRendered.fetch_add(1, std::memory_order_release);
+}
+
+std::vector<float> EngineCore::recentInput(int frames) const {
+    frames = std::clamp(frames, 0, kRecentFrames);
+    const uint32_t end = mRecentEnd.load(std::memory_order_acquire);
+    std::vector<float> out(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) out[static_cast<size_t>(i)] = mRecent[(end - static_cast<uint32_t>(frames) + static_cast<uint32_t>(i)) % kRecentFrames];
+    return out;
 }
 
 int64_t EngineCore::heardSongFrameAt(int64_t nowNanos) const {

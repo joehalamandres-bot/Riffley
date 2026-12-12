@@ -15,6 +15,8 @@ object NoOpActions : RecorderActions {
     override fun onMetronomePressed() {}
     override fun toggleMute(lane: com.riffley.app.data.Lane) {}
     override fun openDrumFinder() {}
+    override fun openTuner() {}
+    override fun closeTuner() {}
     override fun onDrumTapPlayPressed() {}
     override fun tapDrum(pad: com.riffley.app.data.DrumPad) {}
     override fun clearDrumTaps() {}
@@ -103,4 +105,15 @@ private fun RecordingPreview() {
         take = TakeUi(seconds = 3.0, peaks = sample.take.peaks.copyOf(300), live = true),
     )
     RiffleyTheme { RecorderScreen(recording, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Drum pads", widthDp = 360, heightDp = 800)
+@Composable
+private fun PadPreview() {
+    RiffleyTheme {
+        RecorderScreen(
+            SampleStates.empty.copy(drums = DrumUiState(ready = true, finderOpen = true)),
+            NoOpActions, onAskMic = {},
+        )
+    }
 }

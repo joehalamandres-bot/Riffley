@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 #include "core/Constants.h"
 #include "core/Drums.h"
@@ -78,6 +79,9 @@ public:
     DrumKit& kit() { return mKit; }
     // Play a drum now, for the tap pads. Any thread; heard even when stopped.
     void tapDrum(int piece, float velocity) { mPads.trigger(piece, velocity); }
+    // The newest `frames` frames of mic input (after the mic boost), for the
+    // tuner. Any thread; a block written meanwhile may tear, which is fine.
+    std::vector<float> recentInput(int frames) const;
     // The song frame being heard at steady-clock time nowNanos (output latency
     // taken off), interpolated within the audio block; for timing pad taps.
     int64_t heardSongFrameAt(int64_t nowNanos) const;
@@ -136,6 +140,10 @@ private:
     std::atomic<int64_t> mCountInFrames{0};
     std::atomic<int> mOutputLatencyFrames{0};
     std::atomic<float> mInputPeak{0.0f};
+    // The last moments of mic input, always kept, for the tuner.
+    static constexpr int kRecentFrames = 8192;
+    std::array<float, kRecentFrames> mRecent{};
+    std::atomic<uint32_t> mRecentEnd{0};
     double mRunFramesPerBeat = 32000.0;  // tempo locked for the current run
     int mRunBeatsPerBar = 4;
     int64_t mStopAtFrame = -1;          // auto-stop for playback

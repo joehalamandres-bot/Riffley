@@ -15,6 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.riffley.app.ui.theme.Background
+import com.riffley.app.ui.theme.Cream
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,42 +60,39 @@ import kotlinx.coroutines.launch
 fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
     val drums = state.drums
     val chosen = drums.chosen
-    RCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(Sizes.trackBadge).clip(RiffleyShapes.badge).background(Beat),
-                contentAlignment = Alignment.Center,
-            ) { Text("5", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
-            Spacer(Modifier.width(Spacing.ml))
-            Column(Modifier.weight(1f)) {
-                Text("Drums", fontWeight = FontWeight.Bold)
-                Text(
-                    if (chosen != null) "${chosen.style} groove  ·  played at ${chosen.originalBpm} BPM"
-                    else "Tap a rough beat, pick a real drummer's groove",
-                    color = TextDim,
-                    fontSize = FontSizes.caption,
-                )
-            }
-            if (chosen != null && !drums.finderOpen) {
-                if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
-                MuteSoloButtons(state.mix, Lane.Drums, actions::toggleMute, actions::toggleSolo)
-            }
+    var open by rememberSaveable { mutableStateOf(false) }
+    if (!drums.finderOpen && chosen != null) {
+        TrackHeading(state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open }) {
+            Text(chosen.style, color = Beat, fontFamily = RiffleyFonts.numbers)
         }
-        if (chosen != null && !drums.finderOpen) VolumeRow(state.mix, Lane.Drums, actions::setVolume)
+        if (!open) return
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (drums.finderOpen) {
+            Text("Tap a rhythm", fontWeight = FontWeight.Bold, fontSize = FontSizes.brand)
+        } else if (chosen != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MuteSoloButtons(state.mix, Lane.Drums, actions::toggleMute, actions::toggleSolo)
+                Spacer(Modifier.weight(1f))
+                if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
+            }
+            VolumeRow(state.mix, Lane.Drums, actions::setVolume)
+            Text("${chosen.style} · recorded at ${chosen.originalBpm} BPM", color = TextDim, fontSize = FontSizes.small)
+        }
 
         if (!drums.finderOpen) {
             Spacer(Modifier.height(Spacing.ml))
             Button(onClick = actions::openDrumFinder, enabled = drums.ready && state.transport == Transport.Idle) {
                 Text(if (chosen == null) "Find drums" else "Change drums")
             }
-            return@RCard
+            return@Column
         }
 
         Spacer(Modifier.height(Spacing.ml))
         if (drums.needsFourFour) {
             Text("The drum finder works in 4/4 for now. Set the time signature to 4/4 and try again.", fontSize = FontSizes.small)
             TextButton(onClick = actions::closeDrumFinder) { Text("Close") }
-            return@RCard
+            return@Column
         }
         Text(
             if (drums.tapping) "Tap kick and snare along with the song. Matches update as you tap."
@@ -99,8 +102,8 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
         )
         Spacer(Modifier.height(Spacing.ml))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.l)) {
-            TapPad("Kick", DrumPad.Kick, Accent, actions, Modifier.weight(1f))
-            TapPad("Snare", DrumPad.Snare, Beat, actions, Modifier.weight(1f))
+            TapPad("Kick", DrumPad.Kick, Beat, actions, Modifier.weight(1f))
+            TapPad("Snare", DrumPad.Snare, Accent, actions, Modifier.weight(1f))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -137,7 +140,7 @@ private fun TapPad(label: String, pad: DrumPad, color: Color, actions: RecorderA
         modifier
             .height(Sizes.drumPad)
             .clip(RiffleyShapes.card)
-            .background(lerp(SurfaceHigh, color, 0.25f + 0.75f * flash.value))
+            .background(lerp(color, Cream, flash.value))
             .semantics { contentDescription = label; role = Role.Button }
             .pointerInput(pad) {
                 detectTapGestures(onPress = {
@@ -150,7 +153,14 @@ private fun TapPad(label: String, pad: DrumPad, color: Color, actions: RecorderA
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontWeight = FontWeight.Black, fontSize = FontSizes.title, color = Color.Black)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            InstrumentArt(
+                if (pad == DrumPad.Kick) Instrument.Kick else Instrument.Snare,
+                Background, Modifier.size(Sizes.padArt),
+            )
+            Spacer(Modifier.height(Spacing.m))
+            Text(label, fontWeight = FontWeight.Black, fontSize = FontSizes.title, color = Background)
+        }
     }
 }
 

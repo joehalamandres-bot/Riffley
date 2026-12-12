@@ -56,6 +56,7 @@ own state and actions in the same way.
 | Transport | Record/Stop and Play/Stop, based on `transport` and `take.hasAudio`. Play plays every lane through `mix`; there is no per-source play picker | `onRecordPressed`, `onPlayPressed` |
 | Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound settings and the test-only "also play" chips (`hum.settings`), M and S buttons and volume fader (`mix[Lane.Melody]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Melody)`, `toggleSolo(Lane.Melody)`, `setVolume(Lane.Melody, v)`, `onHumRecordPressed`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
 | Drums card (`DrumCard.kt`) | `drums.chosen` (style, `originalBpm`), M/S/volume (`mix[Lane.Drums]`); when `drums.finderOpen`: two big tap pads, `drums.tapping`, tap counts, `drums.matches` (percent, style, `originalBpm`) with the one playing (`auditioningId`), `drums.needsFourFour`, and the credit line `DRUM_CREDITS` (must stay visible: CC BY) | `openDrumFinder`, `tapDrum(pad)` (on touch-down), `onDrumTapPlayPressed`, `clearDrumTaps`, `auditionGroove(id)`, `useGroove(id)`, `closeDrumFinder`, `removeDrums`, `toggleMute/toggleSolo/setVolume(Lane.Drums)` |
+| Tuner card (`TunerCard.kt`) | `tuner.open`; when open: `tuner.reading` (note `name`, `octave`, `cents` -50..50, `inTune`, `hz`; null = no clear note), `tuner.nearestString` (0 = low E .. 5 = high E) | `openTuner` (needs `micReady`, only when stopped), `closeTuner` |
 | Click and timing | Click volume, click while recording/playing, sync adjust (`settings.*`) | `setClickVolume`, `setClickWhileRecording`, `setClickWhilePlaying`, `setLatencyOffset` |
 | Snackbar | `message` | `dismissMessage` after showing it |
 
@@ -82,7 +83,7 @@ Behaviour that must survive any redesign:
 
 ## Which files to change
 
-**Free to change:** `ui/RecorderScreen.kt`, `ui/HumTestCard.kt`, `ui/DrumCard.kt`, `ui/MuteSolo.kt`, `ui/Previews.kt`,
+**Free to change:** `ui/RecorderScreen.kt`, `ui/HumTestCard.kt`, `ui/DrumCard.kt`, `ui/TunerCard.kt`, `ui/MuteSolo.kt`, `ui/Previews.kt`,
 anything in `ui/theme/`, new UI files under `ui/` (for example
 `ui/components/`), and `res/` drawables, mipmaps, fonts and `values/colors.xml`
 / `themes.xml`. Restructure the layout, split files and add components as you

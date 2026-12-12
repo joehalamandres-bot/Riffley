@@ -175,7 +175,13 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
-                    Header(hasTake = state.take.hasAudio || state.hum.hasTake || state.drums.chosen != null)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Header(hasTake = state.take.hasAudio || state.hum.hasTake || state.drums.chosen != null)
+                        if (!state.tuner.open && state.transport == Transport.Idle) {
+                            TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner") }
+                        }
+                    }
+                    if (state.tuner.open) TunerCard(state, actions)
                     TempoCard(
                         settings = state.settings,
                         locked = locked,
@@ -216,14 +222,16 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         }
                     }
                     if (state.take.hasAudio || state.hum.hasTake || state.hum.analysing) {
-                        TextButton(onClick = { humOpen = !humOpen }) {
-                            Text(when {
-                                humOpen -> "Hide melody"
-                                state.hum.hasTake -> "Melody  ›"
-                                else -> "+  Hum a part"
-                            })
+                        if (state.hum.hasTake || state.hum.analysing) {
+                            TrackHeading(state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen }) {
+                                MelodyStrip(state)
+                            }
+                        } else {
+                            TextButton(onClick = { humOpen = !humOpen }) {
+                                Text(if (humOpen) "Hide melody" else "+  Hum a part")
+                            }
                         }
-                        if (humOpen || state.recordingHum || state.hum.analysing) {
+                        if (humOpen) {
                             HumTestCard(
                                 state = state,
                                 onRecord = actions::onHumRecordPressed,
@@ -469,18 +477,14 @@ private fun TrackLane(
     val recording = state.recordingGuitar && state.transport == Transport.Recording
     var details by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Button) { details = !details }
-                .padding(vertical = Spacing.l),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Guitar", fontWeight = FontWeight.Bold, fontSize = FontSizes.title)
-            Spacer(Modifier.width(Spacing.m))
-            Text(if (details) "Hide" else "Controls", color = Accent, fontSize = FontSizes.small)
-            Spacer(Modifier.weight(1f))
-            Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
+        TrackHeading(state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details }) {
+            if (take.hasAudio && !details && !recording) {
+                Waveform(state, onTrimAt, compact = true)
+            } else {
+                Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
+            }
         }
-        Waveform(state, onTrimAt = onTrimAt)
+        if (details || recording || !take.hasAudio) Waveform(state, onTrimAt)
         if (details || recording || state.inputLevel >= 0.98f) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
@@ -550,16 +554,16 @@ private fun barSecondsOf(state: RecorderUiState) = state.settings.beatsPerBar * 
 private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
 
 @Composable
-private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
+private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit, compact: Boolean = false) {
     val take = state.take
     val barSeconds = barSecondsOf(state)
-    val canTrim = take.hasAudio && !take.live && state.transport != Transport.Recording
+    val canTrim = !compact && take.hasAudio && !take.live && state.transport != Transport.Recording
     val currentTake by rememberUpdatedState(take)
     val currentOnTrim by rememberUpdatedState(onTrimAt)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(Sizes.waveformHeight)
+            .height(if (compact) Sizes.noteStrip else Sizes.waveformHeight)
             .clip(RiffleyShapes.panel)
             .pointerInput(canTrim) {
                 if (!canTrim) return@pointerInput
@@ -594,7 +598,7 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
                 }
             }
             // While recording, the view grows from a 16-second window.
-            val totalSeconds = if (take.live) max(take.seconds, 16.0) else max(take.seconds, 0.001)
+            val totalSeconds = if (compact) max(0.001, take.trimSeconds ?: take.seconds) else if (take.live) max(take.seconds, 16.0) else max(take.seconds, 0.001)
             val pxPerSecond = size.width / totalSeconds.toFloat()
 
             // Bar lines, so the take reads against the grid (bars 1, 5, 9... stronger).
@@ -638,7 +642,7 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
 
             // The part cut off is dimmed, with a handle at the cut.
             val trim = take.trimSeconds
-            if (take.hasAudio && !take.live) {
+            if (!compact && take.hasAudio && !take.live) {
                 val x = ((trim ?: take.seconds) * pxPerSecond).toFloat().coerceAtMost(size.width - 6f)
                 if (trim != null) {
                     drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))

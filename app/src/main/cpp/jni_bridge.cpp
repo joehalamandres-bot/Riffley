@@ -9,6 +9,7 @@
 
 #include "OboeEngine.h"
 #include "core/HumAnalyzer.h"
+#include "core/Tuner.h"
 #include "core/WavFile.h"
 
 using riffley::EngineCore;
@@ -197,6 +198,12 @@ JNI_FN(void, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloa
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();
     core.drums(track).setHits(std::move(out), &core.kit());
+}
+
+// The pitch the mic hears now in Hz, 0 when there is none (tuner).
+JNI_FN(jfloat, nativeTunerPitch)(JNIEnv*, jobject, jlong h) {
+    EngineCore& core = engine(h)->core();
+    return riffley::detectTunerPitch(core.recentInput(4800), core.sampleRate());  // 100 ms
 }
 
 JNI_FN(void, nativeTapDrum)(JNIEnv*, jobject, jlong h, jint piece, jfloat velocity) {

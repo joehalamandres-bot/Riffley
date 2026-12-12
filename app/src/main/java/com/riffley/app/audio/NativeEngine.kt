@@ -115,6 +115,8 @@ class NativeEngine {
     fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = nativeLoadDrumSample(handle, piece, layer, samples)
     /** Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport. */
     fun setDrumHits(track: Int, hits: FloatArray) = nativeSetDrumHits(handle, track, hits)
+    /** The pitch the mic hears now in Hz, 0 when there is none (tuner). */
+    fun tunerPitch(): Float = nativeTunerPitch(handle)
     /** Plays a drum now (tap pads), even when stopped. */
     fun tapDrum(piece: Int, velocity: Float) = nativeTapDrum(handle, piece, velocity)
     /** Where in the song the listener is right now, in seconds. */
@@ -188,6 +190,7 @@ class NativeEngine {
     private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray)
     private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray)
     private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)
+    private external fun nativeTunerPitch(h: Long): Float
     private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray

@@ -1,0 +1,116 @@
+package com.riffley.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import com.riffley.app.audio.Transport
+import com.riffley.app.data.Lane
+import com.riffley.app.ui.theme.*
+
+// Original line drawings in a square 100-unit view box.
+internal enum class Instrument(val outline: String) {
+    Kick(
+        "M50 10 A37 37 0 1 1 50 84 A37 37 0 1 1 50 10 Z " +
+            "M23 73 L16 91 M77 73 L84 91 M50 82 V58 M42 91 H58 " +
+            "M50 46 A6 6 0 1 1 50 58 A6 6 0 1 1 50 46 Z " +
+            "M28 13 L31 19 M72 13 L69 19 M10 47 H17 M83 47 H90 M28 77 L31 73 M72 77 L69 73"
+    ),
+    Snare(
+        "M12 46 C12 30 88 30 88 46 C88 62 12 62 12 46 Z " +
+            "M12 46 V74 C12 90 88 90 88 74 V46 M26 55 V74 M50 59 V80 M74 55 V74 " +
+            "M8 12 L45 43 M92 9 L57 44"
+    ),
+    Guitar(
+        "M58 47 C64 60 54 63 50 69 C47 85 35 96 19 82 C2 68 10 50 27 47 " +
+            "C35 44 35 30 51 39 L76 14 L80 8 L92 20 L84 25 Z " +
+            "M39 49 A7 7 0 1 1 39 63 A7 7 0 1 1 39 49 Z M21 62 L33 74 M74 18 L81 25"
+    ),
+    Melody("M35 70 V24 L82 13 V60 M35 36 L82 25 M35 70 A12 10 0 1 1 11 70 A12 10 0 1 1 35 70 M82 60 A12 10 0 1 1 58 60 A12 10 0 1 1 82 60"),
+}
+
+@Composable
+internal fun InstrumentArt(instrument: Instrument, ink: Color, modifier: Modifier) {
+    val path = remember(instrument) { PathParser().parsePathString(instrument.outline).toPath() }
+    Canvas(modifier) {
+        scale(size.minDimension / 100f, pivot = Offset.Zero) {
+            drawPath(path, ink, style = Stroke(
+                width = if (size.minDimension > Sizes.trackBadge.toPx()) 3.5f else 6f,
+                cap = StrokeCap.Round, join = StrokeJoin.Round,
+            ))
+        }
+    }
+}
+
+@Composable
+internal fun TrackHeading(
+    state: RecorderUiState,
+    lane: Lane,
+    title: String,
+    instrument: Instrument,
+    open: Boolean,
+    toggle: () -> Unit,
+    preview: @Composable () -> Unit,
+) {
+    val mix = state.mix[lane]
+    val ink = if (mix.soloed && !mix.muted) Accent else Cream
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
+            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
+            .heightIn(min = Sizes.trackRow).padding(vertical = Spacing.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+    ) {
+        InstrumentArt(instrument, ink, Modifier.size(Sizes.trackBadge))
+        Column(Modifier.width(Sizes.trackTitle)) {
+            Text(title, color = ink, fontWeight = FontWeight.Bold)
+            if (mix.muted || mix.soloed) {
+                Text(if (mix.muted) "Muted" else "Solo", color = Accent, fontSize = FontSizes.caption)
+            }
+        }
+        Box(Modifier.weight(1f).alpha(if (mix.muted) 0.48f else 1f)) { preview() }
+        Text(if (open) "−" else "⌄", color = TextDim)
+    }
+}
+
+@Composable
+internal fun MelodyStrip(state: RecorderUiState) {
+    val notes = state.hum.notes
+    if (notes.isEmpty()) {
+        Text(if (state.hum.analysing) "Finding notes…" else "No notes", color = TextDim)
+        return
+    }
+    val low = notes.minOf { it.midi }
+    val range = (notes.maxOf { it.midi } - low).coerceAtLeast(1)
+    val duration = maxOf(state.take.trimSeconds ?: state.take.seconds, notes.maxOf { it.end }, 0.001)
+    Canvas(Modifier.fillMaxWidth().height(Sizes.noteStrip)) {
+        val unit = size.width / duration
+        val h = Sizes.noteStroke.toPx()
+        for (note in notes) {
+            val y = (size.height - h) * (1f - (note.midi - low).toFloat() / range)
+            drawRect(Beat, Offset((note.start * unit).toFloat(), y),
+                Size(((note.end - note.start) * unit).toFloat().coerceAtLeast(1f), h))
+        }
+        if (state.transport == Transport.Playing) {
+            val x = (state.positionSeconds * unit).toFloat()
+            drawLine(Accent, Offset(x, 0f), Offset(x, size.height), Sizes.beatOutline.toPx())
+        }
+    }
+}
