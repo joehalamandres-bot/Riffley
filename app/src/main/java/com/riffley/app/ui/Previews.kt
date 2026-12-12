@@ -58,13 +58,13 @@ object SampleStates {
     )
 }
 
-@Preview(showBackground = true, heightDp = 1600)
+@Preview(showBackground = true, widthDp = 390, heightDp = 820)
 @Composable
 private fun EmptyPreview() {
     RiffleyTheme { RecorderScreen(SampleStates.empty, NoOpActions, onAskMic = {}) }
 }
 
-@Preview(showBackground = true, heightDp = 1600)
+@Preview(showBackground = true, widthDp = 390, heightDp = 820)
 @Composable
 private fun PlayingPreview() {
     RiffleyTheme { RecorderScreen(SampleStates.playing, NoOpActions, onAskMic = {}) }

@@ -35,12 +35,12 @@ object RiffleyShapes {
 
 /** Fixed component sizes. */
 object Sizes {
-    val beatDot = 64.dp
+    val beatDot = 76.dp
     val beatOutline = 2.dp
     val tempoButton = 48.dp
     val trackBadge = 28.dp
     val recordingDot = 12.dp
-    val transportButton = 80.dp
+    val transportButton = 92.dp
     val recordGlyph = 26.dp
     val stopGlyph = 24.dp
     val playGlyph = 40.dp
@@ -64,7 +64,7 @@ object FontSizes {
     val small = 14.sp
     val body = 16.sp
     val title = 22.sp
-    val brand = 34.sp
+    val brand = 38.sp
     val brandTracking = (-1).sp
     val big = 40.sp
     val bpm = 32.sp

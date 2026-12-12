@@ -88,7 +88,7 @@ fun HumTestCard(
             ) { Text("3", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
             Spacer(Modifier.width(Spacing.ml))
             Column(Modifier.weight(1f)) {
-                Text("Hum test", style = MaterialTheme.typography.titleLarge)
+                Text("Melody", style = MaterialTheme.typography.titleLarge)
                 Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = FontSizes.caption)
             }
             if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
