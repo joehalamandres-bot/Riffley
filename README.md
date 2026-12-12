@@ -3,6 +3,9 @@
 A phone demo maker for song ideas, for Android. Record your guitar through the
 phone mic against a visual metronome, then build the song up with more tracks.
 
+What Riffley is for, and how features are judged, is in
+[PRODUCT_VISION.md](PRODUCT_VISION.md).
+
 This is **step 1**: track 1 (guitar) with a visual metronome, count-in and
 tempo setting, recording and playback.
 
