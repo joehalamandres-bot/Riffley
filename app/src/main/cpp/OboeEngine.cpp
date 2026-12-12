@@ -143,6 +143,12 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream* stream, voi
         // keeps the input latency at its minimum.
         auto result = mIn->read(mInputBuffer.data(), static_cast<int32_t>(mInputBuffer.size()), 0);
         if (result) inputFrames = result.value();
+        // Mic boost. Unprocessed input has no automatic gain, so it is often quiet.
+        const float gain = mCore.inputGain();
+        if (gain != 1.0f) {
+            float* in = mInputBuffer.data();
+            for (int i = 0; i < inputFrames; ++i) in[i] = std::clamp(in[i] * gain, -1.0f, 1.0f);
+        }
     }
     mCore.render(mInputBuffer.data(), inputFrames, static_cast<float*>(audioData), numFrames,
                  stream->getChannelCount());

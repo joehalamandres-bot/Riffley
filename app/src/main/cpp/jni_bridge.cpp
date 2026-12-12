@@ -61,6 +61,10 @@ JNI_FN(void, nativeSetClickWhilePlaying)(JNIEnv*, jobject, jlong h, jboolean on)
     engine(h)->core().setClickWhilePlaying(on);
 }
 
+JNI_FN(void, nativeSetInputGainDb)(JNIEnv*, jobject, jlong h, jfloat db) {
+    engine(h)->core().setInputGainDb(db);
+}
+
 JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, jint userOffsetMs,
                                        jint maxSeconds) {
     if (!validTrack(track) || !engine(h)->hasInput()) return false;
