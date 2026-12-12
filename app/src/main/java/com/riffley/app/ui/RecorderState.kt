@@ -6,6 +6,7 @@ import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
+import com.riffley.app.data.TunerReading
 
 // The contract between the screens and the rest of the app: everything a
 // screen can show (this file) and everything it can ask for (RecorderActions).
@@ -37,6 +38,7 @@ data class RecorderUiState(
     /** Mute and solo of each lane. Play always plays the whole song through this. */
     val mix: Mix = Mix(),
     val drums: DrumUiState = DrumUiState(),
+    val tuner: TunerUiState = TunerUiState(),
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -44,6 +46,15 @@ data class RecorderUiState(
     /** Counting in for, or recording, a hum. */
     val recordingHum: Boolean get() = takingTake && recordingTrack == HUM_RAW_TRACK
 }
+
+/** The chromatic tuner. */
+data class TunerUiState(
+    val open: Boolean = false,
+    /** What the mic hears now; null when there is no clear note. */
+    val reading: TunerReading? = null,
+    /** The guitar string (0 = low E .. 5 = high E) the note is nearest to; -1 with no reading. */
+    val nearestString: Int = -1,
+)
 
 /** The drum track and the drum finder (tap pads and matching grooves). */
 data class DrumUiState(

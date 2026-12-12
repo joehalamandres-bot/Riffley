@@ -157,6 +157,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onVolume = actions::setVolume,
             )
             DrumCard(state, actions)
+            TunerCard(state, actions)
             ClickSettingsCard(
                 settings = state.settings,
                 onVolume = actions::setClickVolume,
