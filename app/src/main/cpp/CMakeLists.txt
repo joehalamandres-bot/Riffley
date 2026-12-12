@@ -13,6 +13,7 @@ add_library(riffley_core STATIC
         core/Metronome.cpp
         core/Track.cpp
         core/Synth.cpp
+        core/Drums.cpp
         core/HumAnalyzer.cpp
         core/WavFile.cpp)
 target_include_directories(riffley_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

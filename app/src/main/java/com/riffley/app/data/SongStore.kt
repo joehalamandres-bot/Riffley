@@ -41,6 +41,10 @@ class SongStore(context: Context, songId: String = "current") {
     fun trimEnd(track: Int): Long = prefs.getLong("trimEnd$track", -1L)
     fun saveTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("trimEnd$track", frames).apply()
 
+    /** The groove on the drum track (its id in the library), -1 for none. */
+    fun grooveId(): Int = prefs.getInt("grooveId", -1)
+    fun saveGrooveId(id: Int) = prefs.edit().putInt("grooveId", id).apply()
+
     fun loadMix(): Mix = Mix(
         Lane.entries.associateWith { LaneMix(
                 muted = prefs.getBoolean("mute_${it.name}", false),

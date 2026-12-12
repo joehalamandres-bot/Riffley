@@ -36,6 +36,7 @@ data class RecorderUiState(
     val undoLabel: String? = null,
     /** Mute and solo of each lane. Play always plays the whole song through this. */
     val mix: Mix = Mix(),
+    val drums: DrumUiState = DrumUiState(),
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -43,6 +44,38 @@ data class RecorderUiState(
     /** Counting in for, or recording, a hum. */
     val recordingHum: Boolean get() = takingTake && recordingTrack == HUM_RAW_TRACK
 }
+
+/** The drum track and the drum finder (tap pads and matching grooves). */
+data class DrumUiState(
+    /** The groove library and drum sounds are loaded. */
+    val ready: Boolean = false,
+    /** The finder (pads and matches) is showing. */
+    val finderOpen: Boolean = false,
+    /** Taps are being taken: the song is playing for you to tap along. */
+    val tapping: Boolean = false,
+    val kickTaps: Int = 0,
+    val snareTaps: Int = 0,
+    /** Best matches first. Empty until something has been tapped. */
+    val matches: List<GrooveUi> = emptyList(),
+    /** The groove playing as a preview, if any. */
+    val auditioningId: Int? = null,
+    /** The groove on the drum track, if any. */
+    val chosen: GrooveUi? = null,
+    /** The song isn't in 4/4: the library only has 4/4 grooves. */
+    val needsFourFour: Boolean = false,
+)
+
+/** A groove in the list. */
+data class GrooveUi(
+    val id: Int,
+    /** How well it matches the taps, 0..100; null for the chosen groove shown on its own. */
+    val percent: Int?,
+    /** "Rock", "Funk", "Hip-hop", ... */
+    val style: String,
+    /** The tempo the drummer played it at (it plays at the song's tempo). */
+    val originalBpm: Int,
+    val drummer: Int,
+)
 
 /** The headphone-free hum test. */
 data class HumUiState(

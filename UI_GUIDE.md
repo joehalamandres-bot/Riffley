@@ -55,6 +55,7 @@ own state and actions in the same way.
 | Guitar track | Waveform of `take.peaks` (whole take, `take.seconds`), the cut (`take.trimSeconds`, `take.autoTrimmed`), live recording (`take.live`, `recordingGuitar`), playhead, bar lines, mic level (`inputLevel`, 0..1, ≥0.98 is too loud), mic boost (`settings.micGainDb`), Undo (`undoLabel`), M and S buttons and volume fader (`mix[Lane.Guitar]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Guitar)`, `toggleSolo(Lane.Guitar)`, `setVolume(Lane.Guitar, v)`, `deleteTake`, `trimAt(seconds)` (drag the handle; snaps to bars), `undoTrim` (remove the cut), `undo`, `setMicGain` |
 | Transport | Record/Stop and Play/Stop, based on `transport` and `take.hasAudio`. Play plays every lane through `mix`; there is no per-source play picker | `onRecordPressed`, `onPlayPressed` |
 | Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound settings and the test-only "also play" chips (`hum.settings`), M and S buttons and volume fader (`mix[Lane.Melody]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Melody)`, `toggleSolo(Lane.Melody)`, `setVolume(Lane.Melody, v)`, `onHumRecordPressed`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
+| Drums card (`DrumCard.kt`) | `drums.chosen` (style, `originalBpm`), M/S/volume (`mix[Lane.Drums]`); when `drums.finderOpen`: two big tap pads, `drums.tapping`, tap counts, `drums.matches` (percent, style, `originalBpm`) with the one playing (`auditioningId`), `drums.needsFourFour`, and the credit line `DRUM_CREDITS` (must stay visible: CC BY) | `openDrumFinder`, `tapDrum(pad)` (on touch-down), `onDrumTapPlayPressed`, `clearDrumTaps`, `auditionGroove(id)`, `useGroove(id)`, `closeDrumFinder`, `removeDrums`, `toggleMute/toggleSolo/setVolume(Lane.Drums)` |
 | Click and timing | Click volume, click while recording/playing, sync adjust (`settings.*`) | `setClickVolume`, `setClickWhileRecording`, `setClickWhilePlaying`, `setLatencyOffset` |
 | Snackbar | `message` | `dismissMessage` after showing it |
 
@@ -75,10 +76,13 @@ Behaviour that must survive any redesign:
   and a volume fader,
   with DAW rules (`Mix.audible`): if any lane is soloed only soloed lanes
   play, and mute always wins. They work live while playing.
+- Drum pads call `tapDrum` the moment the finger lands (`detectTapGestures`
+  `onPress`), never on release: the tap's timing is read right then.
+- The drum credit line stays visible in the drum finder.
 
 ## Which files to change
 
-**Free to change:** `ui/RecorderScreen.kt`, `ui/HumTestCard.kt`, `ui/Previews.kt`,
+**Free to change:** `ui/RecorderScreen.kt`, `ui/HumTestCard.kt`, `ui/DrumCard.kt`, `ui/MuteSolo.kt`, `ui/Previews.kt`,
 anything in `ui/theme/`, new UI files under `ui/` (for example
 `ui/components/`), and `res/` drawables, mipmaps, fonts and `values/colors.xml`
 / `themes.xml`. Restructure the layout, split files and add components as you
@@ -91,6 +95,7 @@ like, as long as screens only use the state and the actions.
 - `ui/RiffleyViewModel.kt`, `ui/RecorderState.kt`, `ui/RecorderActions.kt`:
   the contract and its implementation
 - `MainActivity.kt`, `AndroidManifest.xml`, Gradle files, `.github/`
+- `assets/drums/**` and `tools/`: the groove library and drum sounds (built by scripts)
 - New libraries: ask first. Compose, Material 3 and core icons are already in.
 
 ## Branches and pull requests
