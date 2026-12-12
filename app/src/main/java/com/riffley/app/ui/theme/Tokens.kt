@@ -17,6 +17,8 @@ object Spacing {
     val m = 8.dp
     val ml = 10.dp
     val l = 12.dp
+    val sheetInset = 14.dp
+    val beatGap = 4.dp
     val xl = 16.dp
     val xxl = 20.dp
     val xxxl = 24.dp
@@ -24,20 +26,21 @@ object Spacing {
 
 /** Corner shapes. */
 object RiffleyShapes {
-    val card = RoundedCornerShape(20.dp)   // the big cards (metronome, tempo, tracks)
-    val panel = RoundedCornerShape(12.dp)  // waveform and piano roll panels
-    val badge = RoundedCornerShape(8.dp)   // track number badges
+    val card = RoundedCornerShape(12.dp)   // the big cards (metronome, tempo, tracks)
+    val panel = RoundedCornerShape(6.dp)   // waveform and piano roll panels
+    val badge = RoundedCornerShape(6.dp)   // track number badges
     val small = RoundedCornerShape(4.dp)   // stop square
     val meter = RoundedCornerShape(3.dp)   // level meter
 }
 
 /** Fixed component sizes. */
 object Sizes {
-    val beatDot = 34.dp
-    val beatDotAccent = 40.dp
+    val beatDot = 64.dp
+    val beatOutline = 2.dp
+    val tempoButton = 48.dp
     val trackBadge = 28.dp
     val recordingDot = 12.dp
-    val transportButton = 76.dp
+    val transportButton = 80.dp
     val recordGlyph = 26.dp
     val stopGlyph = 24.dp
     val playGlyph = 40.dp
@@ -57,13 +60,14 @@ object Sizes {
 /** Font sizes. */
 object FontSizes {
     val tiny = 11.sp
-    val caption = 12.sp
-    val small = 13.sp
-    val body = 14.sp
+    val caption = 13.sp
+    val small = 14.sp
+    val body = 16.sp
     val title = 22.sp
-    val brand = 28.sp
+    val brand = 34.sp
+    val brandTracking = (-1).sp
     val big = 40.sp
-    val bpm = 44.sp
+    val bpm = 32.sp
     val countIn = 64.sp
 }
 
@@ -73,5 +77,6 @@ object FontSizes {
  */
 object RiffleyFonts {
     val body: FontFamily = FontFamily.Default
-    val display: FontFamily = FontFamily.Default // big numbers and the app name
+    val display: FontFamily = FontFamily.Serif
+    val numbers = FontFamily.Monospace
 }

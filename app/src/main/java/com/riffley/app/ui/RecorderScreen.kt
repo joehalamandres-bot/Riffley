@@ -5,7 +5,19 @@ package com.riffley.app.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.riffley.app.ui.theme.Background
+import com.riffley.app.ui.theme.Cream
+import com.riffley.app.ui.theme.CutHandle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -111,6 +123,31 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // Keep the visual click in view even when recording from further down the page.
+        topBar = {
+            if (locked) {
+                Box(Modifier.statusBarsPadding().padding(horizontal = Spacing.xl)) {
+                    MetronomeCard(state, onClick = actions::onMetronomePressed)
+                }
+            }
+        },
+        bottomBar = {
+            Column(
+                Modifier.fillMaxWidth().background(Background).navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.transport == Transport.Idle) {
+                    state.undoLabel?.let { label ->
+                        TextButton(onClick = actions::undo) { Text(label) }
+                    }
+                }
+                TransportRow(
+                    state,
+                    onRecord = actions::onRecordPressed,
+                    onPlay = actions::onPlayPressed,
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
@@ -121,9 +158,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 .padding(horizontal = Spacing.xl, vertical = Spacing.l),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            Header()
+            if (!locked) Header()
             if (state.engineReady && !state.micReady) MicCard(onAskMic)
-            MetronomeCard(state, onClick = actions::onMetronomePressed)
             TempoCard(
                 settings = state.settings,
                 locked = locked,
@@ -134,6 +170,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onCountIn = actions::setCountInBars,
                 onRecordBars = actions::setRecordBars,
             )
+            if (!locked) MetronomeCard(state, onClick = actions::onMetronomePressed)
             TrackLane(
                 state,
                 onMute = actions::toggleMute,
@@ -143,9 +180,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onMicGain = actions::setMicGain,
                 onTrimAt = actions::trimAt,
                 onUndoTrim = actions::undoTrim,
-                onUndo = actions::undo,
             )
-            TransportRow(state, onRecord = actions::onRecordPressed, onPlay = actions::onPlayPressed)
             HumTestCard(
                 state = state,
                 onRecord = actions::onHumRecordPressed,
@@ -171,8 +206,12 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
 @Composable
 private fun Header() {
     Column {
-        Text("Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Accent)
-        Text("Song 1  ·  start with your guitar", color = TextDim, fontSize = FontSizes.body)
+        Text(
+            "Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black,
+            fontFamily = RiffleyFonts.display, fontStyle = FontStyle.Italic,
+            letterSpacing = FontSizes.brandTracking, color = Cream,
+        )
+        Text("Song 1", fontWeight = FontWeight.Bold, fontSize = FontSizes.title)
     }
 }
 
@@ -206,7 +245,7 @@ private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
         }
     }
     val flashColor = if (state.beatInBar == 0) Accent else Beat
-    val background = lerp(Surface, flashColor, flash.value * 0.35f)
+    val background = lerp(Surface, flashColor, flash.value * 0.18f)
 
     Card(
         modifier = Modifier
@@ -218,18 +257,22 @@ private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(Spacing.xxl),
+                .padding(Spacing.l),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MetronomeHeadline(state)
             Spacer(Modifier.height(Spacing.xl))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.ml, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.beatGap, Alignment.CenterHorizontally),
             ) {
                 val beats = state.settings.beatsPerBar
                 for (i in 0 until beats) {
-                    BeatDot(lit = i == state.beatInBar && state.transport != Transport.Idle, accent = i == 0)
+                    BeatDot(
+                        number = i + 1,
+                        lit = i == state.beatInBar && state.transport != Transport.Idle,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
             }
         }
@@ -266,7 +309,7 @@ private fun MetronomeHeadline(state: RecorderUiState) {
         }
         Transport.Idle -> {
             Text("${state.settings.bpm} BPM", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
-            Text("Tap here to hear the click", color = TextDim, fontSize = FontSizes.body)
+            Text("Tap for click", color = TextDim, fontSize = FontSizes.body)
         }
     }
 }
@@ -274,17 +317,20 @@ private fun MetronomeHeadline(state: RecorderUiState) {
 private fun barLabel(bar: Int) = if (bar > 0) "Bar $bar" else " "
 
 @Composable
-private fun BeatDot(lit: Boolean, accent: Boolean) {
-    val onColor = if (accent) Accent else Beat
-    val color by animateColorAsState(if (lit) onColor else SurfaceHigh, tween(60), label = "beat")
-    val scale by animateFloatAsState(if (lit) 1.15f else 0.85f, tween(60), label = "beatScale")
+private fun BeatDot(number: Int, lit: Boolean, modifier: Modifier) {
+    // Switch the fill on the beat. Only the size eases between states.
+    val scale by animateFloatAsState(if (lit) 1f else 0.9f, tween(60), label = "beatScale")
     Box(
-        Modifier
-            .size(if (accent) Sizes.beatDotAccent else Sizes.beatDot)
-            .scale(scale)
-            .clip(CircleShape)
-            .background(color)
-    )
+        modifier.widthIn(max = Sizes.beatDot).aspectRatio(1f).scale(scale)
+            .background(if (lit) Accent else Background, CircleShape)
+            .border(Sizes.beatOutline, if (lit) Accent else Beat, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            number.toString(), color = if (lit) Background else Cream,
+            fontFamily = RiffleyFonts.numbers, fontWeight = FontWeight.Bold,
+        )
+    }
 }
 
 // ---------------------------------------------------------------- tempo
@@ -300,14 +346,35 @@ private fun TempoCard(
     onCountIn: (Int) -> Unit,
     onRecordBars: (Int) -> Unit,
 ) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second ?: settings.beatsPerBar.toString()
+    val count = COUNT_INS.firstOrNull { it.first == settings.countInBars }?.second ?: settings.countInBars.toString()
+    val length = if (settings.recordBars > 0) " · ${settings.recordBars} bars" else ""
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !locked, role = Role.Button) { expanded = !expanded }
+            .padding(vertical = Spacing.l),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "${settings.bpm} bpm · $signature · Count-in $count$length",
+            modifier = Modifier.weight(1f), fontFamily = RiffleyFonts.numbers,
+            fontSize = FontSizes.small, color = TextDim,
+        )
+        if (!locked) Text(if (expanded) "Hide" else "Edit", color = Accent)
+    }
+    if (!expanded) return
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = { onNudge(-1) }, enabled = !locked) { Text("−", fontSize = FontSizes.title) }
+            FilledTonalButton(
+                modifier = Modifier.width(Sizes.tempoButton), contentPadding = PaddingValues(Spacing.xs),
+                shape = RiffleyShapes.badge, onClick = { onNudge(-1) }, enabled = !locked) { Text("−", fontSize = FontSizes.title) }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("${settings.bpm}", fontSize = FontSizes.bpm, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
+                Text("${settings.bpm}", fontSize = FontSizes.bpm, fontWeight = FontWeight.Bold, fontFamily = RiffleyFonts.numbers)
                 Text("BPM", color = TextDim, fontSize = FontSizes.caption)
             }
-            FilledTonalButton(onClick = { onNudge(1) }, enabled = !locked) { Text("+", fontSize = FontSizes.title) }
+            FilledTonalButton(
+                modifier = Modifier.width(Sizes.tempoButton), contentPadding = PaddingValues(Spacing.xs),
+                shape = RiffleyShapes.badge, onClick = { onNudge(1) }, enabled = !locked) { Text("+", fontSize = FontSizes.title) }
             Spacer(Modifier.width(Spacing.m))
             OutlinedButton(onClick = onTap, enabled = !locked) { Text("Tap") }
         }
@@ -354,7 +421,6 @@ private fun TrackLane(
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
-    onUndo: () -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
@@ -367,7 +433,7 @@ private fun TrackLane(
             ) { Text("1", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
             Spacer(Modifier.width(Spacing.ml))
             Column(Modifier.weight(1f)) {
-                Text("Guitar", fontWeight = FontWeight.Bold)
+                Text("Guitar", style = MaterialTheme.typography.titleLarge)
                 Text(
                     when {
                         recording -> "Recording through the phone mic"
@@ -382,11 +448,6 @@ private fun TrackLane(
                 TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
             }
             if (take.hasAudio) MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
-            // Undo stays in reach for any change to the take: a cut, a delete or a new take.
-            val undoLabel = state.undoLabel
-            if (undoLabel != null && state.transport == Transport.Idle) {
-                TextButton(onClick = onUndo) { Text(undoLabel) }
-            }
         }
         if (take.hasAudio) VolumeRow(state.mix, Lane.Guitar, onVolume)
         Spacer(Modifier.height(Spacing.ml))
@@ -518,7 +579,7 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
             if (n > 0) {
                 val bucketSeconds = take.seconds / n
                 val mid = size.height / 2f
-                val color = if (take.live) RecordRed else Accent
+                val color = if (take.live) RecordRed else Beat
                 val step = max(1, (n / size.width).toInt()) // at most one bar per pixel
                 var i = 0
                 while (i < n) {
@@ -542,13 +603,13 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
                 if (trim != null) {
                     drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
                 }
-                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
-                drawCircle(Accent, radius = 11f, center = Offset(x, size.height / 2f))
+                drawLine(CutHandle, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
+                drawCircle(CutHandle, radius = 11f, center = Offset(x, size.height / 2f))
             }
 
             if (state.transport == Transport.Playing && take.hasAudio) {
                 val x = (state.positionSeconds * pxPerSecond).toFloat().coerceAtMost(size.width)
-                drawLine(Beat, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
+                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
             }
         }
     }
@@ -595,23 +656,23 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
             enabled = !playing,
             onClick = onRecord,
         ) {
-            if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Color.White))
+            if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Background))
         }
         RoundButton(
             label = if (playing) "Stop" else "Play",
-            color = Beat,
+            color = Cream,
             enabled = state.take.hasAudio && !recordingOrCounting,
             onClick = onPlay,
         ) {
             if (playing) StopSquare() else Icon(Icons.Filled.PlayArrow, contentDescription = null,
-                tint = Color.Black, modifier = Modifier.size(Sizes.playGlyph))
+                tint = Background, modifier = Modifier.size(Sizes.playGlyph))
         }
     }
 }
 
 @Composable
 private fun StopSquare() {
-    Box(Modifier.size(Sizes.stopGlyph).clip(RiffleyShapes.small).background(Color.White))
+    Box(Modifier.size(Sizes.stopGlyph).clip(RiffleyShapes.small).background(Background))
 }
 
 @Composable
@@ -628,7 +689,8 @@ private fun RoundButton(
                 .size(Sizes.transportButton)
                 .clip(CircleShape)
                 .background(if (enabled) color else SurfaceHigh)
-                .clickable(enabled = enabled, onClick = onClick),
+                .semantics { contentDescription = label }
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) { content() }
         Spacer(Modifier.height(Sizes.meterHeight))
@@ -709,7 +771,7 @@ internal fun RCard(content: @Composable () -> Unit) {
         shape = RiffleyShapes.card,
         colors = CardDefaults.cardColors(containerColor = Surface),
     ) {
-        Column(Modifier.padding(Spacing.xl)) { content() }
+        Column(Modifier.padding(Spacing.sheetInset)) { content() }
     }
 }
 

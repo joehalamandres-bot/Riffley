@@ -41,6 +41,8 @@ import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_OPTIONS
 import com.riffley.app.data.Scale
 import com.riffley.app.data.noteName
+import androidx.compose.material3.MaterialTheme
+import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyFonts
@@ -86,7 +88,7 @@ fun HumTestCard(
             ) { Text("3", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
             Spacer(Modifier.width(Spacing.ml))
             Column(Modifier.weight(1f)) {
-                Text("Hum test", fontWeight = FontWeight.Bold)
+                Text("Hum test", style = MaterialTheme.typography.titleLarge)
                 Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = FontSizes.caption)
             }
             if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
@@ -99,7 +101,7 @@ fun HumTestCard(
             Button(
                 onClick = onRecord,
                 enabled = (idle && state.take.hasAudio && !hum.analysing) || recordingHum,
-                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Background),
             ) { Text(if (recordingHum) "Stop" else if (hum.hasTake) "Hum again" else "Record hum") }
             Spacer(Modifier.width(Spacing.l))
             when {
