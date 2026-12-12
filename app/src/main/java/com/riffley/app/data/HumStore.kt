@@ -11,8 +11,7 @@ data class HumSettings(
     val quantizeBeats: Double = 0.5,
     val octaveShift: Int = 0,
     val instrument: Int = 0, // 0 lead, 1 bass, 2 keys
-    val hearGuitar: Boolean = true,
-    val hearNotes: Boolean = true,
+    /** Test only: also play the cleaned hum, or what the mic heard, under the notes. */
     val hearCleanHum: Boolean = false,
     val hearRawHum: Boolean = false,
     /** Remove the playback from the mic with Riffley's own echo canceller. */
@@ -32,8 +31,6 @@ class HumStore(context: Context, songId: String = "current") {
         quantizeBeats = prefs.getFloat("quantize", 0.5f).toDouble(),
         octaveShift = prefs.getInt("octave", 0),
         instrument = prefs.getInt("instrument", 0),
-        hearGuitar = prefs.getBoolean("hearGuitar", true),
-        hearNotes = prefs.getBoolean("hearNotes", true),
         hearCleanHum = prefs.getBoolean("hearCleanHum", false),
         hearRawHum = prefs.getBoolean("hearRawHum", false),
         removeEcho = prefs.getBoolean("removeEcho", true),
@@ -47,8 +44,6 @@ class HumStore(context: Context, songId: String = "current") {
             .putFloat("quantize", s.quantizeBeats.toFloat())
             .putInt("octave", s.octaveShift)
             .putInt("instrument", s.instrument)
-            .putBoolean("hearGuitar", s.hearGuitar)
-            .putBoolean("hearNotes", s.hearNotes)
             .putBoolean("hearCleanHum", s.hearCleanHum)
             .putBoolean("hearRawHum", s.hearRawHum)
             .putBoolean("removeEcho", s.removeEcho)

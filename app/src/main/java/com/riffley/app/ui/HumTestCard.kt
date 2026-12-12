@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Lane
 import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_OPTIONS
 import com.riffley.app.data.Scale
@@ -67,6 +68,8 @@ fun HumTestCard(
     onChange: ((HumSettings) -> HumSettings) -> Unit,
     onGuessKey: () -> Unit,
     onDelete: () -> Unit,
+    onMute: (Lane) -> Unit,
+    onSolo: (Lane) -> Unit,
 ) {
     val hum = state.hum
     val s = hum.settings
@@ -86,6 +89,7 @@ fun HumTestCard(
                 Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = FontSizes.caption)
             }
             if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
+            if (analysis != null) MuteSoloButtons(state.mix, Lane.Melody, onMute, onSolo)
         }
         Spacer(Modifier.height(Spacing.ml))
 
@@ -181,10 +185,8 @@ fun HumTestCard(
                 }
             }
             Spacer(Modifier.height(Spacing.xs))
-            Label("Hear when you press Play")
+            Label("Test only: also play under the notes")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                FilterChip(selected = s.hearGuitar, onClick = { onChange { it.copy(hearGuitar = !it.hearGuitar) } }, label = { Text("Guitar") })
-                FilterChip(selected = s.hearNotes, onClick = { onChange { it.copy(hearNotes = !it.hearNotes) } }, label = { Text("Notes") })
                 FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
                 FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("What the mic heard") })
             }

@@ -1,6 +1,7 @@
 package com.riffley.app.ui
 
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Lane
 
 /**
  * Everything the screens can ask the app to do. RiffleyViewModel implements
@@ -10,7 +11,7 @@ interface RecorderActions {
     // Transport
     /** Record the guitar take, or stop the recording or count-in in progress. */
     fun onRecordPressed()
-    /** Play the song from the top, or stop. */
+    /** Play the song from the top (every lane, through the mix), or stop. */
     fun onPlayPressed()
     /** Start or stop the click on its own (when nothing else is running). */
     fun onMetronomePressed()
@@ -40,6 +41,10 @@ interface RecorderActions {
     fun undoTrim()
     /** Undo the last change to the guitar take: a cut, a delete or a new take. */
     fun undo()
+
+    // Mix: DAW-style M and S buttons, live while playing
+    fun toggleMute(lane: Lane)
+    fun toggleSolo(lane: Lane)
 
     // Hum test
     /** Record a hum over the guitar, or stop it. */

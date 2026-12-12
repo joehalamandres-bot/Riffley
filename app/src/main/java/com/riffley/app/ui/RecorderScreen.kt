@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.Lane
 import com.riffley.app.data.SongSettings
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
@@ -135,6 +136,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
             )
             TrackLane(
                 state,
+                onMute = actions::toggleMute,
+                onSolo = actions::toggleSolo,
                 onDelete = actions::deleteTake,
                 onMicGain = actions::setMicGain,
                 onTrimAt = actions::trimAt,
@@ -148,6 +151,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onChange = actions::updateHum,
                 onGuessKey = actions::guessKey,
                 onDelete = actions::deleteHum,
+                onMute = actions::toggleMute,
+                onSolo = actions::toggleSolo,
             )
             ClickSettingsCard(
                 settings = state.settings,
@@ -340,6 +345,8 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 @Composable
 private fun TrackLane(
     state: RecorderUiState,
+    onMute: (Lane) -> Unit,
+    onSolo: (Lane) -> Unit,
     onDelete: () -> Unit,
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
@@ -371,6 +378,7 @@ private fun TrackLane(
             if (take.hasAudio && state.transport == Transport.Idle) {
                 TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
             }
+            if (take.hasAudio) MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
             // Undo stays in reach for any change to the take: a cut, a delete or a new take.
             val undoLabel = state.undoLabel
             if (undoLabel != null && state.transport == Transport.Idle) {

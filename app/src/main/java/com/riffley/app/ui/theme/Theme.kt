@@ -15,6 +15,7 @@ val Accent = Color(0xFFFF7A3D)     // beat 1, record
 val Beat = Color(0xFF4FD1C5)       // other beats, playback
 val RecordRed = Color(0xFFFF4D5E)
 val TextDim = Color(0xFFA59FB3)
+val MuteOn = Color(0xFFFFC857)     // a lit M (mute) button
 
 private val colors = darkColorScheme(
     primary = Accent,

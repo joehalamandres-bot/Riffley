@@ -41,6 +41,18 @@ class SongStore(context: Context, songId: String = "current") {
     fun trimEnd(track: Int): Long = prefs.getLong("trimEnd$track", -1L)
     fun saveTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("trimEnd$track", frames).apply()
 
+    fun loadMix(): Mix = Mix(
+        Lane.entries.associateWith { LaneMix(prefs.getBoolean("mute_${it.name}", false), prefs.getBoolean("solo_${it.name}", false)) },
+    )
+
+    fun saveMix(mix: Mix) {
+        val e = prefs.edit()
+        for (lane in Lane.entries) {
+            e.putBoolean("mute_${lane.name}", mix[lane].muted).putBoolean("solo_${lane.name}", mix[lane].soloed)
+        }
+        e.apply()
+    }
+
     fun load(): SongSettings = SongSettings(
         bpm = prefs.getInt("bpm", 90),
         beatsPerBar = prefs.getInt("beatsPerBar", 4),
