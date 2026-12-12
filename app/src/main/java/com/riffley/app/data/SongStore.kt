@@ -27,6 +27,8 @@ class SongStore(context: Context, songId: String = "current") {
     private val dir = File(context.filesDir, "songs/$songId").apply { mkdirs() }
 
     fun trackFile(track: Int): File = File(dir, "track${track + 1}.wav")
+    /** What was playing while [track] was recorded. */
+    fun referenceFile(track: Int): File = File(dir, "track${track + 1}_playback.wav")
 
     fun load(): SongSettings = SongSettings(
         bpm = prefs.getInt("bpm", 90),

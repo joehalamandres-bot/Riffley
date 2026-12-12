@@ -7,6 +7,7 @@
 
 #include "core/Constants.h"
 #include "core/Metronome.h"
+#include "core/Synth.h"
 #include "core/Track.h"
 
 namespace riffley {
@@ -55,7 +56,9 @@ public:
 
     // Arms `track` and starts the count-in. Stops whatever was running first.
     // latencyFrames: round trip (output + input) latency to remove from the take.
-    bool startRecording(int track, int64_t latencyFrames, int maxSeconds);
+    // captureReference: keep what was played during the take (for removing
+    // the playback from the mic signal afterwards).
+    bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false);
     bool startPlayback();
     bool startClickOnly();
     // Stops the transport and waits until the audio thread no longer touches
@@ -65,6 +68,7 @@ public:
 
     // Track access for the control thread. Only change a track after stopAndWait().
     Track& track(int index) { return mTracks[static_cast<size_t>(index)]; }
+    NoteTrack& notes(int index) { return mNoteTracks[static_cast<size_t>(index)]; }
     std::mutex& controlMutex() { return mControlMutex; }
 
     EngineStatus status();
@@ -86,6 +90,7 @@ private:
     int mSampleRate = 48000;
     Metronome mMetronome;
     std::array<Track, kMaxTracks> mTracks;
+    std::array<NoteTrack, kMaxTracks> mNoteTracks;
     std::mutex mControlMutex;
 
     std::atomic<Command> mPending{Command::None};
@@ -104,6 +109,7 @@ private:
     // Set by the control thread before posting CountIn, read by the audio thread.
     std::atomic<int> mArmed{-1};
     std::atomic<int64_t> mArmLatency{0};
+    std::atomic<bool> mArmReference{false};
 
     // Audio-thread state (published through atomics for status()).
     std::atomic<int64_t> mTransportFrame{0};

@@ -1,0 +1,279 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.riffley.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.riffley.app.audio.Transport
+import com.riffley.app.data.HumSettings
+import com.riffley.app.data.NOTE_NAMES
+import com.riffley.app.data.QUANTIZE_OPTIONS
+import com.riffley.app.data.Scale
+import com.riffley.app.data.noteName
+import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.Beat
+import com.riffley.app.ui.theme.RecordRed
+import com.riffley.app.ui.theme.SurfaceHigh
+import com.riffley.app.ui.theme.TextDim
+import kotlin.math.max
+import kotlin.math.min
+
+private val INSTRUMENTS = listOf("Lead", "Bass", "Keys")
+
+/**
+ * Test-quality card for the headphone-free hum test: hum over the guitar
+ * playing out loud, see the notes that come out, snap and quantize them, and
+ * compare what the mic heard with the cleaned hum and the notes.
+ */
+@Composable
+fun HumTestCard(
+    state: RecorderUiState,
+    onRecord: () -> Unit,
+    onChange: ((HumSettings) -> HumSettings) -> Unit,
+    onGuessKey: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val hum = state.hum
+    val s = hum.settings
+    val analysis = hum.analysis
+    val recordingHum = state.recordingTrack == HUM_RAW_TRACK &&
+        (state.transport == Transport.Recording || state.transport == Transport.CountIn)
+    val idle = state.transport == Transport.Idle || state.transport == Transport.ClickOnly
+
+    RCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Beat),
+                contentAlignment = Alignment.Center,
+            ) { Text("3", fontWeight = FontWeight.Black, color = Color.Black) }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Hum test", fontWeight = FontWeight.Bold)
+                Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = 12.sp)
+            }
+            if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = onRecord,
+                enabled = (idle && state.take.hasAudio && !hum.analysing) || recordingHum,
+                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
+            ) { Text(if (recordingHum) "Stop" else if (hum.hasTake) "Hum again" else "Record hum") }
+            Spacer(Modifier.width(12.dp))
+            when {
+                hum.analysing -> {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Finding the notes…", color = TextDim, fontSize = 13.sp)
+                }
+                !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = 13.sp)
+                recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = 13.sp)
+                analysis != null -> {
+                    val echo = if (analysis.echoCancelled) {
+                        "  ·  guitar ${"%.0f".format(analysis.echoReductionDb)} dB quieter"
+                    } else ""
+                    Text(
+                        "${hum.notes.size} notes$echo",
+                        color = TextDim,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+
+        if (analysis != null) {
+            Spacer(Modifier.height(10.dp))
+            PianoRoll(state)
+            Spacer(Modifier.height(10.dp))
+
+            Label("Key")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
+                NOTE_NAMES.forEachIndexed { i, name ->
+                    FilterChip(
+                        selected = s.keyRoot == i,
+                        onClick = { onChange { it.copy(keyRoot = i) } },
+                        label = { Text(name) },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Scale.entries.forEach { scale ->
+                    FilterChip(
+                        selected = s.scale == scale,
+                        onClick = { onChange { it.copy(scale = scale) } },
+                        label = { Text(scale.label) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Label("Quantize")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                QUANTIZE_OPTIONS.forEach { (beats, label) ->
+                    FilterChip(
+                        selected = s.quantizeBeats == beats,
+                        onClick = { onChange { it.copy(quantizeBeats = beats) } },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Label("Octave")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
+                        Text(
+                            if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
+                            modifier = Modifier.width(36.dp),
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Label("Sound")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                INSTRUMENTS.forEachIndexed { i, name ->
+                    FilterChip(
+                        selected = s.instrument == i,
+                        onClick = { onChange { it.copy(instrument = i) } },
+                        label = { Text(name) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Label("Hear when you press Play")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = s.hearGuitar, onClick = { onChange { it.copy(hearGuitar = !it.hearGuitar) } }, label = { Text("Guitar") })
+                FilterChip(selected = s.hearNotes, onClick = { onChange { it.copy(hearNotes = !it.hearNotes) } }, label = { Text("Notes") })
+                FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
+                FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("What the mic heard") })
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        SwitchRow(
+            title = "Remove the guitar from the mic",
+            caption = "Riffley's own echo removal. Turn off to compare (the hum is analysed again).",
+            checked = s.removeEcho,
+            onChange = { on -> onChange { it.copy(removeEcho = on) } },
+        )
+        SwitchRow(
+            title = "Phone's echo canceller too",
+            caption = "Records in voice-call mode. Try a hum with this on and off. Affects new takes only.",
+            checked = s.phoneEchoCancel,
+            onChange = { on -> onChange { it.copy(phoneEchoCancel = on) } },
+        )
+    }
+}
+
+/** Hummed pitch (dots) and the notes made from it (bars), against the bar grid. */
+@Composable
+private fun PianoRoll(state: RecorderUiState) {
+    val hum = state.hum
+    val analysis = hum.analysis ?: return
+    val notes = hum.notes
+    val track = analysis.pitchTrack
+    val voiced = track.filter { it > 0f }
+    val octave = 12 * hum.settings.octaveShift
+    val lowest = min(voiced.minOrNull() ?: 60f, (notes.minOfOrNull { it.midi } ?: 60).toFloat() - octave)
+    val highest = max(voiced.maxOrNull() ?: 72f, (notes.maxOfOrNull { it.midi } ?: 72).toFloat() - octave)
+    val low = lowest - 2f
+    val high = max(highest + 2f, low + 12f)
+    val seconds = max(track.size * analysis.frameSeconds, notes.maxOfOrNull { it.end } ?: 1.0)
+    val barSeconds = state.settings.beatsPerBar * 60.0 / state.settings.bpm
+
+    Box(
+        Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)).background(SurfaceHigh),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val pxPerSecond = size.width / seconds.toFloat()
+            val pxPerSemitone = size.height / (high - low)
+            fun y(midi: Float) = size.height - (midi - low) * pxPerSemitone
+
+            // Bar lines.
+            var t = 0.0
+            var bar = 0
+            while (t <= seconds) {
+                val x = (t * pxPerSecond).toFloat()
+                drawLine(Color.White.copy(alpha = if (bar % 4 == 0) 0.18f else 0.07f), Offset(x, 0f), Offset(x, size.height))
+                bar++
+                t = bar * barSeconds
+            }
+            // C lines, for orientation.
+            var c = (kotlin.math.ceil(low / 12f) * 12f)
+            while (c < high) {
+                drawLine(Color.White.copy(alpha = 0.10f), Offset(0f, y(c)), Offset(size.width, y(c)))
+                c += 12f
+            }
+            // Notes, drawn at the hummed octave so they sit on the dots.
+            for (n in notes) {
+                val x0 = (n.start * pxPerSecond).toFloat()
+                val x1 = (n.end * pxPerSecond).toFloat()
+                val yy = y((n.midi - octave).toFloat())
+                drawRect(
+                    Accent.copy(alpha = 0.85f),
+                    topLeft = Offset(x0, yy - pxPerSemitone / 2),
+                    size = Size(max(2f, x1 - x0 - 1f), max(3f, pxPerSemitone)),
+                )
+            }
+            // Hummed pitch.
+            track.forEachIndexed { i, p ->
+                if (p > 0f) {
+                    drawCircle(Beat, radius = 2.2f, center = Offset((i * analysis.frameSeconds * pxPerSecond).toFloat(), y(p)))
+                }
+            }
+            if (state.transport == Transport.Playing) {
+                val x = (state.positionSeconds * pxPerSecond).toFloat().coerceAtMost(size.width)
+                drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 3f)
+            }
+        }
+        if (notes.isNotEmpty()) {
+            Text(
+                "${noteName(notes.minOf { it.midi })}–${noteName(notes.maxOf { it.midi })}",
+                color = TextDim,
+                fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+            )
+        }
+    }
+}
+

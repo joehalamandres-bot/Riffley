@@ -18,13 +18,19 @@ namespace riffley {
 class Track {
 public:
     // --- control thread, engine idle ---
-    void prepareRecording(int64_t capacityFrames);
+    // withReference: also keep a copy of what the engine played while
+    // recording, so the playback can later be removed from the mic signal.
+    void prepareRecording(int64_t capacityFrames, bool withReference = false);
     // Trims the latency offset off the take and frees the spare buffer.
     void compact();
     void setTake(std::vector<float>&& samples);
     void clear();
     // Copy of the take (latency offset already removed).
     std::vector<float> takeCopy() const;
+    // What was played while the last take was recorded. Index 0 is song
+    // frame 0, the same as the take after compact(). Empty if not captured.
+    std::vector<float> referenceCopy() const;
+    void setReference(std::vector<float>&& samples);
 
     // --- audio thread ---
     // latencyFrames: how late the input is compared with what we played, so
@@ -32,6 +38,13 @@ public:
     void beginRecording(int64_t latencyFrames);
     // Returns false when the record buffer is full.
     bool write(const float* input, int numFrames);
+    void writeReference(float sample) {
+        const int64_t n = mRefLength.load(std::memory_order_relaxed);
+        if (n < static_cast<int64_t>(mRef.size())) {
+            mRef[static_cast<size_t>(n)] = sample;
+            mRefLength.store(n + 1, std::memory_order_release);
+        }
+    }
     void finishRecording();
     void cancelRecording();
     float sampleAt(int64_t songFrame) const {
@@ -63,6 +76,8 @@ private:
     };
     Buffer mBuffers[2];
     std::atomic<int> mActive{0};     // index of the take buffer
+    std::vector<float> mRef;
+    std::atomic<int64_t> mRefLength{0};
     std::atomic<bool> mRecording{false};
 };
 

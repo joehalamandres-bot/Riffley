@@ -4,8 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.riffley.app.audio.EngineStatus
+import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.HumSettings
+import com.riffley.app.data.HumStore
+import com.riffley.app.data.NoteShaper
+import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.SongStore
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +44,18 @@ data class RecorderUiState(
     val take: TakeUi = TakeUi(),
     val inputLevel: Float = 0f,
     val message: String? = null,
+    val hum: HumUiState = HumUiState(),
+    /** Which track the recording in progress goes to, -1 if none. */
+    val recordingTrack: Int = -1,
+)
+
+/** The headphone-free hum test. */
+data class HumUiState(
+    val settings: HumSettings = HumSettings(),
+    val hasTake: Boolean = false,
+    val analysing: Boolean = false,
+    val analysis: HumAnalysis? = null,
+    val notes: List<PlayedNote> = emptyList(),
 )
 
 /** Track 1's take as drawn in its lane. */
@@ -52,18 +69,28 @@ data class TakeUi(
 }
 
 const val GUITAR_TRACK = 0
+/** Instrument track 1 (track 3 in the app): the cleaned hum and its notes. */
+const val HUM_TRACK = 2
+/** The hum as the mic heard it, guitar and all. A scratch slot for the test. */
+const val HUM_RAW_TRACK = 3
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
 
 class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SongStore(app)
+    private val humStore = HumStore(app)
     private val engine = NativeEngine()
-    private val _state = MutableStateFlow(RecorderUiState(settings = store.load()))
+    private val _state = MutableStateFlow(
+        RecorderUiState(settings = store.load(), hum = HumUiState(settings = humStore.loadSettings()))
+    )
     val state: StateFlow<RecorderUiState> = _state.asStateFlow()
 
     private var pollJob: Job? = null
     private var lastTransport = Transport.Idle
     private var recordingTrack = -1
+    private var reachedRecording = false
+    private var notesDirty = false
+    private var micPermission = false
     private var sampleRate = 48_000
     private var level = 0f
     private val tapTimes = ArrayDeque<Long>()
@@ -76,13 +103,28 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }
                 refreshTake()
             }
+            val analysis = withContext(Dispatchers.IO) {
+                for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
+                    val f = store.trackFile(t)
+                    if (f.exists()) engine.loadTrack(t, f.absolutePath)
+                }
+                val ref = store.referenceFile(HUM_RAW_TRACK)
+                if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
+                humStore.loadAnalysis()
+            }
+            _state.update {
+                it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
+            }
+            reshapeNotes()
+            applyMutes()
         }
     }
 
     // ---- lifecycle, called by the activity ----
 
     fun startEngine(micPermission: Boolean) {
-        val ok = engine.start(withInput = micPermission)
+        this.micPermission = micPermission
+        val ok = engine.start(withInput = micPermission, phoneEchoCancel = _state.value.hum.settings.phoneEchoCancel)
         val mic = ok && engine.hasInput
         _state.update {
             it.copy(
@@ -125,15 +167,47 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
                 val ok = engine.startRecording(GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS)
-                if (ok) recordingTrack = GUITAR_TRACK
+                if (ok) beginRecording(GUITAR_TRACK)
             }
         }
+    }
+
+    /** Hum over the guitar playing out loud, for the headphone-free test. */
+    fun onHumRecordPressed() {
+        val s = _state.value
+        when (s.transport) {
+            Transport.CountIn, Transport.Recording -> engine.stopTransport()
+            else -> {
+                if (!s.micReady) {
+                    _state.update { it.copy(message = "Riffley needs the microphone to record.") }
+                    return
+                }
+                if (!s.take.hasAudio) {
+                    _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
+                    return
+                }
+                // Only the guitar plays while humming: that's what gets removed later.
+                engine.setTrackMuted(GUITAR_TRACK, audioMuted = false, notesMuted = true)
+                engine.setTrackMuted(HUM_TRACK, audioMuted = true, notesMuted = true)
+                val ok = engine.startRecording(
+                    HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
+                )
+                if (ok) beginRecording(HUM_RAW_TRACK) else applyMutes()
+            }
+        }
+    }
+
+    private fun beginRecording(track: Int) {
+        recordingTrack = track
+        reachedRecording = false
+        _state.update { it.copy(recordingTrack = track) }
     }
 
     fun onPlayPressed() {
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
+                if (notesDirty) applyNotesToEngine()
                 if (!engine.startPlayback()) {
                     _state.update { it.copy(message = "Record something first.") }
                 }
@@ -198,6 +272,97 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(settings = next) }
         applySettingsToEngine(next)
         store.save(next)
+        if (next.bpm != tempoBefore.bpm) reshapeNotes() // quantize grid moved
+    }
+
+    // ---- hum test ----
+
+    fun updateHum(change: (HumSettings) -> HumSettings) {
+        val before = _state.value.hum.settings
+        val next = change(before)
+        if (next == before) return
+        _state.update { it.copy(hum = it.hum.copy(settings = next)) }
+        humStore.saveSettings(next)
+        if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
+            next.octaveShift != before.octaveShift || next.instrument != before.instrument
+        ) {
+            reshapeNotes()
+        }
+        applyMutes()
+        if (next.removeEcho != before.removeEcho && _state.value.hum.hasTake) analyseHum()
+        if (next.phoneEchoCancel != before.phoneEchoCancel && _state.value.transport == Transport.Idle) {
+            // Reopen the mic in (or out of) voice-call mode.
+            engine.stop()
+            startEngine(micPermission)
+        }
+    }
+
+    fun guessKey() {
+        val analysis = _state.value.hum.analysis ?: return
+        val (root, scale) = NoteShaper.guessKey(analysis.notes)
+        updateHum { it.copy(keyRoot = root, scale = scale) }
+    }
+
+    fun deleteHum() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
+                    engine.clearTrack(t)
+                    store.trackFile(t).delete()
+                }
+                store.referenceFile(HUM_RAW_TRACK).delete()
+                engine.setNotes(HUM_TRACK, FloatArray(0), 0)
+                humStore.clear()
+            }
+            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList())) }
+        }
+    }
+
+    private fun analyseHum() {
+        if (_state.value.hum.analysing) return
+        _state.update { it.copy(hum = it.hum.copy(analysing = true)) }
+        val removeEcho = _state.value.hum.settings.removeEcho
+        viewModelScope.launch {
+            val analysis = withContext(Dispatchers.Default) {
+                val a = engine.analyzeHum(HUM_RAW_TRACK, HUM_TRACK, cancelEcho = removeEcho)
+                if (a != null) {
+                    engine.saveTrack(HUM_TRACK, store.trackFile(HUM_TRACK).absolutePath)
+                    humStore.saveAnalysis(a)
+                }
+                a
+            }
+            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true)) }
+            if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
+            else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
+            reshapeNotes()
+            applyMutes()
+        }
+    }
+
+    /** Recomputes the playable notes from the hummed ones and the current settings. */
+    private fun reshapeNotes() {
+        val s = _state.value
+        val analysis = s.hum.analysis
+        val notes = if (analysis == null) emptyList() else NoteShaper.shape(
+            analysis.notes, s.hum.settings.keyRoot, s.hum.settings.scale, s.hum.settings.quantizeBeats,
+            s.settings.bpm, s.hum.settings.octaveShift,
+        )
+        _state.update { it.copy(hum = it.hum.copy(notes = notes)) }
+        // Changing the notes stops the transport, so wait until it is idle.
+        if (s.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
+    }
+
+    private fun applyNotesToEngine() {
+        val s = _state.value
+        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), s.hum.settings.instrument)
+        notesDirty = false
+    }
+
+    private fun applyMutes() {
+        val h = _state.value.hum.settings
+        engine.setTrackMuted(GUITAR_TRACK, audioMuted = !h.hearGuitar, notesMuted = false)
+        engine.setTrackMuted(HUM_TRACK, audioMuted = !h.hearCleanHum, notesMuted = !h.hearNotes)
+        engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !h.hearRawHum, notesMuted = false)
     }
 
     private fun applySettingsToEngine(s: SongSettings) {
@@ -239,6 +404,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         // Meter falls back slowly so short peaks stay visible.
         level = max(st.inputPeak, level * 0.85f)
 
+        if (st.transport == Transport.Recording) reachedRecording = true
+        if (st.transport == Transport.Idle && notesDirty) applyNotesToEngine()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
             if (st.transport != Transport.Recording && st.transport != Transport.CountIn) {
                 commitTake()
@@ -257,7 +424,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                 inputLevel = level,
             )
         }
-        if (st.transport == Transport.Recording && refreshLive) refreshLiveTake(st.recordedFrames)
+        if (st.transport == Transport.Recording && refreshLive && recordingTrack == GUITAR_TRACK) {
+            refreshLiveTake(st.recordedFrames)
+        }
     }
 
     private fun refreshLiveTake(recordedFrames: Long) {
@@ -271,7 +440,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun commitTake() {
         val track = recordingTrack
+        val recorded = reachedRecording
         recordingTrack = -1
+        _state.update { it.copy(recordingTrack = -1) }
         if (track < 0) return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
@@ -279,10 +450,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = engine.commitTake(track, file.absolutePath)
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
+                if (track == HUM_RAW_TRACK && recorded) {
+                    engine.saveReference(track, store.referenceFile(track).absolutePath)
+                }
                 saved
             }
             if (!ok) _state.update { it.copy(message = "Couldn't save the recording.") }
-            refreshTake()
+            if (track == GUITAR_TRACK) refreshTake()
+            if (track == HUM_RAW_TRACK) {
+                if (recorded && engine.trackLengthFrames(track) > 0) analyseHum() else applyMutes()
+            }
         }
     }
 

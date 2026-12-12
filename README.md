@@ -33,6 +33,24 @@ Takes are lined up so that bar 1 starts exactly where the count-in ends, with
 the phone's own audio delay measured and trimmed off. If a take still sounds
 late against the click, use **Sync adjust** under *Click and timing*.
 
+## Hum test (headphone-free)
+
+A test of the riskiest idea: humming a part over the guitar while it plays
+out loud, with no headphones.
+
+1. Record a guitar take, then lay the phone down and tap **Record hum** on the
+   Hum test card. The guitar plays through the speaker while you hum.
+2. Riffley keeps an exact copy of what it played and, after the take, removes
+   it from the mic signal with an adaptive echo canceller (`HumAnalyzer`).
+   It only learns the echo where you are not humming, then applies it fixed.
+3. The pitch of what is left is tracked (YIN) and split into notes.
+4. Pick the key (or **Guess**), scale and quantize (off, 1/4, 1/8, 1/16), shift
+   the octave, and choose a sound (lead, bass, keys). Notes lock to the
+   nearest note in the key, like autotune.
+5. Press **Play** and choose what to hear: guitar, notes, cleaned hum, or what
+   the mic heard. Compare with Riffley's echo removal off, and with the
+   phone's own echo canceller on (voice-call mode).
+
 ## How it is built
 
 ```
@@ -42,6 +60,8 @@ app/src/main/cpp/
     Metronome        sample-accurate click and beat grid
     Track            one mono track: take + record buffer
     WavFile          saving and loading takes
+    HumAnalyzer      echo removal, pitch tracking, note splitting (hum test)
+    Synth            simple monophonic instrument for note tracks
   OboeEngine         low-latency Oboe output + mic input, runs EngineCore
   jni_bridge.cpp     functions for NativeEngine.kt
 app/src/main/java/com/riffley/app/

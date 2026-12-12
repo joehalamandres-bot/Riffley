@@ -7,7 +7,10 @@
 
 #include "core/EngineCore.h"
 #include "core/Metronome.h"
+#include "core/HumAnalyzer.h"
+#include "core/Synth.h"
 #include "core/WavFile.h"
+#include <random>
 
 using namespace riffley;
 
@@ -144,7 +147,108 @@ static void testWavRoundTrip() {
     std::remove(path.c_str());
 }
 
+// A hum over guitar playback, as the phone mic would hear it without
+// headphones: the playback comes back delayed and coloured by the room.
+static void testHumOverPlaybackGivesRightNotes() {
+    const int rate = kRate;
+    const int len = rate * 5;
+    const double twoPi = 6.283185307179586;
+    std::mt19937 rng(42);
+    std::normal_distribution<float> noise(0.0f, 0.001f);
+
+    // Strummed chord every half second, with harmonics.
+    std::vector<float> ref(len, 0.0f);
+    const double chord[] = {110.0, 146.83, 196.0, 246.94, 329.63};
+    for (int i = 0; i < len; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double sinceStrum = std::fmod(t, 0.5);
+        double v = 0.0;
+        for (double f : chord) {
+            for (int h = 1; h <= 4; ++h) v += std::sin(twoPi * f * h * t) / (h * h);
+        }
+        ref[i] = static_cast<float>(0.12 * v * std::exp(-sinceStrum * 4.0));
+    }
+
+    // Echo path: 25 ms extra delay plus a few room reflections.
+    std::vector<float> mic(len, 0.0f);
+    const int taps[][2] = {{1200, 100}, {1260, 35}, {1400, 20}, {1700, 10}, {2100, 6}};
+    for (auto& tp : taps) {
+        for (int i = tp[0]; i < len; ++i) mic[i] += ref[i - tp[0]] * tp[1] / 200.0f;
+    }
+
+    // The hummed line: A3, C4, E4, D4 with a little vibrato.
+    struct { double start, end; int pitch; } hum[] = {{1.0, 1.6, 57}, {1.8, 2.4, 60}, {2.6, 3.4, 64}, {3.6, 4.2, 62}};
+    for (auto& n : hum) {
+        const double f0 = 440.0 * std::pow(2.0, (n.pitch - 69) / 12.0);
+        double phase = 0.0;
+        for (int i = static_cast<int>(n.start * rate); i < static_cast<int>(n.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate - n.start;
+            const double f = f0 * (1.0 + 0.004 * std::sin(twoPi * 5.5 * t));
+            phase += twoPi * f / rate;
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (n.end - n.start - t) / 0.03);
+            mic[i] += static_cast<float>(0.15 * env * (std::sin(phase) + 0.5 * std::sin(2 * phase) + 0.25 * std::sin(3 * phase)));
+        }
+    }
+    for (float& v : mic) v += noise(rng);
+
+    HumAnalysis a = analyzeHum(mic, ref, rate);
+    std::printf("echo reduced %.1f dB, delay %.1f ms, %zu notes:", a.echoReductionDb, a.delayMs, a.notes.size());
+    for (auto& n : a.notes) std::printf(" [%.2f-%.2f %.2f]", n.start, n.end, n.pitch);
+    std::printf("\n");
+    CHECK(a.echoCancelled);
+    CHECK(a.echoReductionDb > 12.0f);
+    CHECK(std::fabs(a.delayMs - 25.0f) < 5.0f);
+    CHECK(a.cleaned.size() == mic.size());
+    CHECK(a.notes.size() == 4);
+    for (size_t i = 0; i < std::min<size_t>(4, a.notes.size()); ++i) {
+        CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
+        CHECK(std::fabs(a.notes[i].start - hum[i].start) < 0.06);
+        CHECK(std::fabs(a.notes[i].end - hum[i].end) < 0.08);
+    }
+
+    // Without removing the playback, the guitar gets in the way.
+    HumOptions raw;
+    raw.cancelEcho = false;
+    HumAnalysis b = analyzeHum(mic, ref, rate, raw);
+    std::printf("without echo removal: %zu notes\n", b.notes.size());
+}
+
+static void testNoteTrackPlaysNotes() {
+    NoteTrack t;
+    t.setNotes({{20000, 30000, 69}, {0, 500, 57}}, Instrument::Lead, kRate);
+    CHECK(t.lengthFrames() == 30000);
+    float inFirst = 0, gap = 0, inSecond = 0;
+    for (int64_t f = 0; f < 31000; ++f) {
+        const float s = std::fabs(t.render(f));
+        if (f >= 100 && f < 500) inFirst = std::max(inFirst, s);
+        if (f >= 18000 && f < 20000) gap = std::max(gap, s);
+        if (f >= 21000 && f < 30000) inSecond = std::max(inSecond, s);
+    }
+    CHECK(inFirst > 0.05f);
+    CHECK(inSecond > 0.05f);
+    CHECK(gap < inSecond * 0.1f);  // released between the notes
+}
+
+static void testReferenceIsCaptured() {
+    Harness h;
+    h.core.setClickWhileRecording(false);
+    h.core.track(0).setTake(std::vector<float>(kRate, 0.5f));
+    h.core.setCountInBars(0);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(2).compact();
+    std::vector<float> ref = h.core.track(2).referenceCopy();
+    CHECK(ref.size() == static_cast<size_t>(10 * kBlock));
+    CHECK(!ref.empty() && std::fabs(ref[0] - 0.5f) < 1e-6f);
+}
+
 int main() {
+    testHumOverPlaybackGivesRightNotes();
+    testNoteTrackPlaysNotes();
+    testReferenceIsCaptured();
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();
     testCancelDuringCountInKeepsOldTake();
