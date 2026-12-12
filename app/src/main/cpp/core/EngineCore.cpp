@@ -1,0 +1,245 @@
+#include "core/EngineCore.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <thread>
+
+namespace riffley {
+
+EngineCore::EngineCore() { mMetronome.setSampleRate(mSampleRate); }
+
+void EngineCore::setSampleRate(int sampleRate) {
+    mSampleRate = sampleRate > 0 ? sampleRate : 48000;
+    mMetronome.setSampleRate(mSampleRate);
+}
+
+void EngineCore::setAudioRunning(bool running) { mAudioRunning.store(running); }
+
+void EngineCore::setTempo(double bpm) { mBpm.store(std::clamp(bpm, kMinBpm, kMaxBpm)); }
+
+void EngineCore::setBeatsPerBar(int beats) { mBeatsPerBar.store(std::clamp(beats, 1, 12)); }
+
+void EngineCore::setCountInBars(int bars) { mCountInBars.store(std::clamp(bars, 0, 4)); }
+
+void EngineCore::setClickVolume(float volume) { mClickVolume.store(std::clamp(volume, 0.0f, 1.0f)); }
+
+void EngineCore::post(Command command) {
+    if (mAudioRunning.load()) {
+        mPending.store(command, std::memory_order_release);
+    } else {
+        // No audio thread: we are the only one touching the engine.
+        applyCommand(command);
+    }
+}
+
+void EngineCore::stop() { post(Command::Stop); }
+
+void EngineCore::stopAndWait() {
+    stop();
+    if (!mAudioRunning.load()) return;
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(500);
+    while (mState.load() != TransportState::Idle || mPending.load() != Command::None) {
+        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+    // A block that began before the stop may still be running: wait for it.
+    const int64_t seen = mBlocksRendered.load();
+    while (mBlocksRendered.load() == seen) {
+        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+    if (mState.load() != TransportState::Idle) {
+        // The audio thread is stuck or gone; take over.
+        mPending.store(Command::None);
+        finishRecordingAndIdle();
+    }
+}
+
+bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds) {
+    if (track < 0 || track >= kMaxTracks) return false;
+    stopAndWait();
+    const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
+    mTracks[static_cast<size_t>(track)].prepareRecording(
+            static_cast<int64_t>(seconds) * mSampleRate + std::max<int64_t>(0, latencyFrames));
+    mArmed.store(track);
+    mArmLatency.store(latencyFrames);
+    post(Command::CountIn);
+    return true;
+}
+
+bool EngineCore::startPlayback() {
+    stopAndWait();
+    if (songLengthFrames() <= 0) return false;
+    post(Command::Play);
+    return true;
+}
+
+bool EngineCore::startClickOnly() {
+    stopAndWait();
+    post(Command::Click);
+    return true;
+}
+
+int64_t EngineCore::songLengthFrames() const {
+    int64_t longest = 0;
+    for (const Track& t : mTracks) longest = std::max(longest, t.lengthFrames());
+    return longest;
+}
+
+void EngineCore::finishRecordingAndIdle() {
+    const int armed = mArmed.load();
+    if (armed >= 0) {
+        Track& t = mTracks[static_cast<size_t>(armed)];
+        if (mState.load() == TransportState::Recording) {
+            t.finishRecording();
+        } else {
+            t.cancelRecording();
+        }
+    }
+    mArmed.store(-1);
+    mStopAtFrame = -1;
+    setStateFromAudio(TransportState::Idle);
+}
+
+void EngineCore::applyCommand(Command command) {
+    switch (command) {
+        case Command::None:
+            return;
+        case Command::Stop:
+            finishRecordingAndIdle();
+            return;
+        default:
+            break;
+    }
+    mRunFramesPerBeat = Metronome::framesPerBeat(mSampleRate, mBpm.load());
+    mRunBeatsPerBar = mBeatsPerBar.load();
+    mTransportFrame.store(0);
+    mStopAtFrame = -1;
+    switch (command) {
+        case Command::CountIn: {
+            const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
+            mCountInFrames.store(countIn);
+            if (countIn == 0) {
+                mTracks[static_cast<size_t>(mArmed.load())].beginRecording(mArmLatency.load());
+                setStateFromAudio(TransportState::Recording);
+            } else {
+                setStateFromAudio(TransportState::CountIn);
+            }
+            break;
+        }
+        case Command::Play:
+            mCountInFrames.store(0);
+            // Let the last note ring a moment before stopping.
+            mStopAtFrame = songLengthFrames() + mSampleRate / 2;
+            setStateFromAudio(TransportState::Playing);
+            break;
+        case Command::Click:
+            mCountInFrames.store(0);
+            setStateFromAudio(TransportState::ClickOnly);
+            break;
+        default:
+            break;
+    }
+}
+
+void EngineCore::render(const float* input, int inputFrames, float* output, int outputFrames,
+                        int channels) {
+    applyCommand(mPending.exchange(Command::None, std::memory_order_acq_rel));
+
+    // Input level meter, always on so the user can check the mic.
+    float peak = mInputPeak.load(std::memory_order_relaxed);
+    for (int i = 0; i < inputFrames; ++i) peak = std::max(peak, std::fabs(input[i]));
+    mInputPeak.store(peak, std::memory_order_relaxed);
+
+    TransportState state = mState.load(std::memory_order_relaxed);
+    if (state == TransportState::ClickOnly) {
+        // Follow tempo changes live while just listening to the click.
+        mRunFramesPerBeat = Metronome::framesPerBeat(mSampleRate, mBpm.load(std::memory_order_relaxed));
+        mRunBeatsPerBar = mBeatsPerBar.load(std::memory_order_relaxed);
+    }
+
+    const int armed = mArmed.load(std::memory_order_relaxed);
+    const int64_t countIn = mCountInFrames.load(std::memory_order_relaxed);
+    const float clickVolume = mClickVolume.load(std::memory_order_relaxed);
+    int64_t frame = mTransportFrame.load(std::memory_order_relaxed);
+    int recordFromInput = (state == TransportState::Recording) ? 0 : -1;
+
+    for (int i = 0; i < outputFrames; ++i) {
+        bool click = false;
+        float mix = 0.0f;
+        switch (state) {
+            case TransportState::Idle:
+                break;
+            case TransportState::ClickOnly:
+            case TransportState::CountIn:
+                click = true;
+                break;
+            case TransportState::Recording:
+                click = mClickWhileRecording.load(std::memory_order_relaxed);
+                break;
+            case TransportState::Playing:
+                click = mClickWhilePlaying.load(std::memory_order_relaxed);
+                break;
+        }
+        if (state == TransportState::Recording || state == TransportState::Playing) {
+            const int64_t songFrame = frame - countIn;
+            for (int t = 0; t < kMaxTracks; ++t) {
+                if (t == armed) continue;  // never play back what we are recording
+                const Track& track = mTracks[static_cast<size_t>(t)];
+                if (track.muted.load(std::memory_order_relaxed)) continue;
+                mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+            }
+        }
+        if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
+
+        mix = std::clamp(mix, -1.0f, 1.0f);
+        for (int c = 0; c < channels; ++c) output[i * channels + c] = mix;
+
+        if (state != TransportState::Idle) ++frame;
+        if (state == TransportState::CountIn && frame >= countIn) {
+            mTracks[static_cast<size_t>(armed)].beginRecording(mArmLatency.load(std::memory_order_relaxed));
+            state = TransportState::Recording;
+            setStateFromAudio(state);
+            // Input arrives in blocks too: start at the matching point of this block.
+            recordFromInput = static_cast<int>(static_cast<int64_t>(i + 1) * inputFrames / outputFrames);
+        } else if (state == TransportState::Playing && mStopAtFrame >= 0 && frame >= mStopAtFrame) {
+            finishRecordingAndIdle();
+            state = TransportState::Idle;
+        }
+    }
+
+    if (state == TransportState::Recording && recordFromInput >= 0 && armed >= 0) {
+        Track& track = mTracks[static_cast<size_t>(armed)];
+        if (!track.write(input + recordFromInput, inputFrames - recordFromInput)) {
+            finishRecordingAndIdle();  // buffer full
+        }
+    }
+
+    mTransportFrame.store(frame, std::memory_order_relaxed);
+    mBlocksRendered.fetch_add(1, std::memory_order_release);
+}
+
+EngineStatus EngineCore::status() {
+    EngineStatus s;
+    s.state = mState.load();
+    s.sampleRate = mSampleRate;
+    s.beatsPerBar = mBeatsPerBar.load();
+    const int64_t transport = mTransportFrame.load();
+    const int64_t countIn = mCountInFrames.load();
+    const double fpb = Metronome::framesPerBeat(mSampleRate, mBpm.load());
+    if (s.state != TransportState::Idle) {
+        const int64_t heard = transport - mOutputLatencyFrames.load();
+        s.beat = heard < 0 ? -1 : Metronome::beatAt(heard, fpb);
+        s.songFrame = heard - countIn;
+    }
+    s.countInBeats = static_cast<int>(std::llround(static_cast<double>(countIn) / fpb));
+    s.armedTrack = mArmed.load();
+    if (s.armedTrack >= 0) s.recordedFrames = mTracks[static_cast<size_t>(s.armedTrack)].recordedFrames();
+    s.inputPeak = mInputPeak.exchange(0.0f);
+    s.latencyFrames = static_cast<int>(mArmLatency.load());
+    return s;
+}
+
+}  // namespace riffley

@@ -1,0 +1,114 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+
+#include "core/Constants.h"
+#include "core/Metronome.h"
+#include "core/Track.h"
+
+namespace riffley {
+
+// Snapshot of the engine for the UI, read on any thread.
+struct EngineStatus {
+    TransportState state = TransportState::Idle;
+    int sampleRate = 48000;
+    // Beat number heard right now (output latency taken into account),
+    // counted from the start of the transport; -1 before the first beat.
+    int64_t beat = -1;
+    int beatsPerBar = 4;
+    int countInBeats = 0;       // beats of count-in in this run (0 when playing)
+    int64_t songFrame = 0;      // playhead in the song, negative during count-in
+    int64_t recordedFrames = 0; // length of the recording in progress
+    int armedTrack = -1;
+    float inputPeak = 0.0f;     // peak input level since the last status read
+    int latencyFrames = 0;      // round-trip latency used for the last recording
+};
+
+// The mixer, metronome and transport. Knows nothing about Oboe or Android:
+// OboeEngine feeds it input and asks it for output, one block at a time.
+class EngineCore {
+public:
+    EngineCore();
+
+    // --- control thread ---
+    // Must be called before audio starts (or while it is stopped).
+    void setSampleRate(int sampleRate);
+    int sampleRate() const { return mSampleRate; }
+    // The output latency, so the visual metronome lines up with the sound.
+    void setOutputLatencyFrames(int frames) { mOutputLatencyFrames.store(frames); }
+    // Is an audio thread calling render()? If not, commands apply at once.
+    void setAudioRunning(bool running);
+
+    void setTempo(double bpm);
+    double tempo() const { return mBpm.load(); }
+    void setBeatsPerBar(int beats);
+    void setCountInBars(int bars);
+    void setClickVolume(float volume);
+    void setClickWhileRecording(bool on) { mClickWhileRecording.store(on); }
+    void setClickWhilePlaying(bool on) { mClickWhilePlaying.store(on); }
+
+    // Arms `track` and starts the count-in. Stops whatever was running first.
+    // latencyFrames: round trip (output + input) latency to remove from the take.
+    bool startRecording(int track, int64_t latencyFrames, int maxSeconds);
+    bool startPlayback();
+    bool startClickOnly();
+    // Stops the transport and waits until the audio thread no longer touches
+    // the tracks, so the caller may then change them.
+    void stopAndWait();
+    void stop();
+
+    // Track access for the control thread. Only change a track after stopAndWait().
+    Track& track(int index) { return mTracks[static_cast<size_t>(index)]; }
+    std::mutex& controlMutex() { return mControlMutex; }
+
+    EngineStatus status();
+
+    // --- audio thread ---
+    // input: mono samples captured since the last call (count may vary).
+    // output: interleaved, `channels` per frame.
+    void render(const float* input, int inputFrames, float* output, int outputFrames, int channels);
+
+private:
+    enum class Command : int32_t { None, Stop, CountIn, Play, Click };
+
+    void post(Command command);
+    void applyCommand(Command command);
+    void finishRecordingAndIdle();
+    int64_t songLengthFrames() const;
+    void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
+
+    int mSampleRate = 48000;
+    Metronome mMetronome;
+    std::array<Track, kMaxTracks> mTracks;
+    std::mutex mControlMutex;
+
+    std::atomic<Command> mPending{Command::None};
+    std::atomic<TransportState> mState{TransportState::Idle};
+    std::atomic<bool> mAudioRunning{false};
+    std::atomic<int64_t> mBlocksRendered{0};
+
+    std::atomic<double> mBpm{90.0};
+    std::atomic<int> mBeatsPerBar{4};
+    std::atomic<int> mCountInBars{1};
+    std::atomic<float> mClickVolume{0.8f};
+    std::atomic<bool> mClickWhileRecording{false};
+    std::atomic<bool> mClickWhilePlaying{true};
+
+    // Set by the control thread before posting CountIn, read by the audio thread.
+    std::atomic<int> mArmed{-1};
+    std::atomic<int64_t> mArmLatency{0};
+
+    // Audio-thread state (published through atomics for status()).
+    std::atomic<int64_t> mTransportFrame{0};
+    std::atomic<int64_t> mCountInFrames{0};
+    std::atomic<int> mOutputLatencyFrames{0};
+    std::atomic<float> mInputPeak{0.0f};
+    double mRunFramesPerBeat = 32000.0;  // tempo locked for the current run
+    int mRunBeatsPerBar = 4;
+    int64_t mStopAtFrame = -1;          // auto-stop for playback
+};
+
+}  // namespace riffley

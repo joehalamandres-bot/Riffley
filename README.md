@@ -1,3 +1,84 @@
 # Riffley
 
-A phone demo maker for song ideas (Android).
+A phone demo maker for song ideas, for Android. Record your guitar through the
+phone mic against a visual metronome, then build the song up with more tracks.
+
+This is **step 1**: track 1 (guitar) with a visual metronome, count-in and
+tempo setting, recording and playback.
+
+## Install on your phone
+
+1. Open the repository's **Releases** page on your phone and tap the **Riffley
+   (latest build)** release. Each merge to `main` rebuilds it. (For a pull
+   request, the APK is under the PR's **Checks → Build APK → Artifacts**.)
+2. Tap `riffley.apk`. Android asks to allow installs from your browser the
+   first time: allow it, then tap **Install**.
+3. Open Riffley and allow the microphone.
+
+New builds install over the old one and keep your recording, because every
+build is signed with the same key (`app/debug.keystore`, a debug key that is
+fine to share and must not be used for a Play Store release).
+
+## Using it
+
+- Set the tempo with **−/+**, the slider or **Tap**. Pick a time signature and
+  a count-in (off, 1 or 2 bars).
+- Tap the metronome card to hear the click on its own.
+- Tap **Record**. The count-in clicks out loud; once recording starts the
+  click goes quiet (so the mic doesn't record it) and the lights keep showing
+  the beat. Turn on **Click while recording** if you wear headphones.
+- Tap **Stop**, then **Play** to hear the take, with the click if you like.
+
+Takes are lined up so that bar 1 starts exactly where the count-in ends, with
+the phone's own audio delay measured and trimmed off. If a take still sounds
+late against the click, use **Sync adjust** under *Click and timing*.
+
+## How it is built
+
+```
+app/src/main/cpp/
+  core/              plain C++, no Android: unit-tested on a desktop
+    EngineCore       transport (idle, click, count-in, record, play), mixer
+    Metronome        sample-accurate click and beat grid
+    Track            one mono track: take + record buffer
+    WavFile          saving and loading takes
+  OboeEngine         low-latency Oboe output + mic input, runs EngineCore
+  jni_bridge.cpp     functions for NativeEngine.kt
+app/src/main/java/com/riffley/app/
+  audio/NativeEngine.kt   Kotlin wrapper for the engine
+  data/                   song settings, track files, the 6 track slots
+  ui/                     Jetpack Compose screen and view model
+native-tests/             desktop tests for core/
+```
+
+- **Audio thread.** Oboe's output callback drives everything: each callback
+  reads all mic input that has arrived, then `EngineCore::render` makes the
+  click and the mix. Nothing on that thread allocates or locks.
+- **Timing.** The song runs at a fixed 48 kHz. The beat grid starts at the
+  first count-in click; song frame 0 is the downbeat of bar 1. The round-trip
+  latency (output + input, from Oboe's timestamps, plus the user's adjustment)
+  is cut from the start of each take, so takes sit on the grid and can later be
+  cut into bars, looped and arranged.
+- **Tracks.** The engine already holds and mixes 6 tracks by index and records
+  into any of them, while the others play along. Step 1 only turns on track 1.
+  A new recording goes into a spare buffer, so stopping during the count-in
+  keeps the previous take.
+
+### Planned next steps
+
+1. ~~Track 1: guitar, metronome, count-in, playback~~ (this)
+2. Headphone vocal track, mixer and per-track effects (reverb, delay, EQ,
+   compression, pan): add an effect chain per `Track` in `EngineCore::render`.
+3. Hum-to-MIDI and beatbox-to-drums with instrument sounds: instrument tracks
+   render notes from a synth/sampler instead of a take.
+4. Chord detection on track 1 and text prompts to edit or create parts.
+
+## Building
+
+GitHub Actions builds the APK on every push (`.github/workflows/android.yml`).
+Locally: Android Studio, or `./gradlew assembleDebug` with the Android SDK and
+NDK installed. Engine tests:
+
+```
+cmake -S native-tests -B native-tests/build && cmake --build native-tests/build && native-tests/build/engine_tests
+```

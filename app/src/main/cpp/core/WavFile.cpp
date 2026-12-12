@@ -1,0 +1,125 @@
+#include "core/WavFile.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+namespace riffley {
+
+namespace {
+struct FileCloser {
+    void operator()(FILE* f) const { if (f) std::fclose(f); }
+};
+using File = std::unique_ptr<FILE, FileCloser>;
+
+void put32(uint8_t* p, uint32_t v) {
+    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
+}
+void put16(uint8_t* p, uint16_t v) { p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; }
+uint32_t get32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (uint32_t(p[3]) << 24); }
+uint16_t get16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+}  // namespace
+
+bool writeWavMono(const std::string& path, const std::vector<float>& samples, int sampleRate) {
+    const std::string tmp = path + ".tmp";
+    File f(std::fopen(tmp.c_str(), "wb"));
+    if (!f) return false;
+    const uint32_t dataBytes = static_cast<uint32_t>(samples.size() * sizeof(float));
+    uint8_t h[44];
+    std::memcpy(h, "RIFF", 4);
+    put32(h + 4, 36 + dataBytes);
+    std::memcpy(h + 8, "WAVEfmt ", 8);
+    put32(h + 16, 16);
+    put16(h + 20, 3);  // IEEE float
+    put16(h + 22, 1);  // mono
+    put32(h + 24, static_cast<uint32_t>(sampleRate));
+    put32(h + 28, static_cast<uint32_t>(sampleRate) * 4);
+    put16(h + 32, 4);
+    put16(h + 34, 32);
+    std::memcpy(h + 36, "data", 4);
+    put32(h + 40, dataBytes);
+    bool ok = std::fwrite(h, 1, sizeof(h), f.get()) == sizeof(h);
+    if (ok && !samples.empty()) {
+        ok = std::fwrite(samples.data(), sizeof(float), samples.size(), f.get()) == samples.size();
+    }
+    ok = ok && std::fflush(f.get()) == 0;
+    f.reset();
+    if (!ok) { std::remove(tmp.c_str()); return false; }
+    // Replace the old file only once the new one is complete.
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+bool readWavMono(const std::string& path, int targetRate, std::vector<float>& out) {
+    File f(std::fopen(path.c_str(), "rb"));
+    if (!f) return false;
+    uint8_t riff[12];
+    if (std::fread(riff, 1, 12, f.get()) != 12 || std::memcmp(riff, "RIFF", 4) != 0 ||
+        std::memcmp(riff + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+    int format = 0, channels = 0, rate = 0, bits = 0;
+    std::vector<uint8_t> data;
+    uint8_t ch[8];
+    while (std::fread(ch, 1, 8, f.get()) == 8) {
+        const uint32_t size = get32(ch + 4);
+        if (std::memcmp(ch, "fmt ", 4) == 0) {
+            uint8_t fmt[40] = {};
+            const uint32_t n = size < sizeof(fmt) ? size : sizeof(fmt);
+            if (std::fread(fmt, 1, n, f.get()) != n) return false;
+            if (size > n) std::fseek(f.get(), static_cast<long>(size - n), SEEK_CUR);
+            format = get16(fmt);
+            channels = get16(fmt + 2);
+            rate = static_cast<int>(get32(fmt + 4));
+            bits = get16(fmt + 14);
+            if (format == 0xFFFE && size >= 26) format = get16(fmt + 24);  // extensible
+        } else if (std::memcmp(ch, "data", 4) == 0) {
+            data.resize(size);
+            data.resize(std::fread(data.data(), 1, size, f.get()));
+            break;
+        } else {
+            std::fseek(f.get(), static_cast<long>(size + (size & 1)), SEEK_CUR);
+        }
+    }
+    if (channels <= 0 || rate <= 0) return false;
+    const bool isFloat = format == 3 && bits == 32;
+    const bool isPcm16 = format == 1 && bits == 16;
+    if (!isFloat && !isPcm16) return false;
+
+    const size_t bytesPerFrame = static_cast<size_t>(channels) * (bits / 8);
+    const size_t frames = data.size() / bytesPerFrame;
+    std::vector<float> mono(frames);
+    for (size_t i = 0; i < frames; ++i) {
+        float sum = 0.0f;
+        for (int c = 0; c < channels; ++c) {
+            const uint8_t* p = data.data() + i * bytesPerFrame + c * (bits / 8);
+            if (isFloat) {
+                float v;
+                std::memcpy(&v, p, 4);
+                sum += v;
+            } else {
+                sum += static_cast<int16_t>(get16(p)) / 32768.0f;
+            }
+        }
+        mono[i] = sum / channels;
+    }
+
+    if (targetRate <= 0 || targetRate == rate || frames < 2) {
+        out = std::move(mono);
+        return true;
+    }
+    const double step = static_cast<double>(rate) / targetRate;
+    const size_t outFrames = static_cast<size_t>((frames - 1) / step) + 1;
+    out.resize(outFrames);
+    for (size_t i = 0; i < outFrames; ++i) {
+        const double pos = i * step;
+        const size_t j = static_cast<size_t>(pos);
+        const double frac = pos - j;
+        const float a = mono[j];
+        const float b = j + 1 < frames ? mono[j + 1] : a;
+        out[i] = static_cast<float>(a + (b - a) * frac);
+    }
+    return true;
+}
+
+}  // namespace riffley
