@@ -55,7 +55,10 @@ out loud, with no headphones.
 3. The pitch of what is left is tracked (YIN) and split into notes.
 4. Pick the key (or **Guess**), scale and quantize (off, 1/4, 1/8, 1/16), shift
    the octave, and choose a sound (piano, strings, bass, guitar or synth).
-   Notes lock to the nearest note in the key, like autotune.
+   Notes lock to the nearest note in the key, like autotune. On piano and
+   strings, **Chords** turns each note into a chord from the key, with your
+   note on top (the tune stays on top) or as the root; chords are picked to
+   favour the key's main chords and move smoothly (`data/Chords.kt`).
 5. Press **Play** to hear everything together. Each track has **M** (mute),
    **S** (solo) and a volume slider. Test-only chips also play the cleaned
    hum or what the mic heard. Compare with Riffley's echo removal off, and

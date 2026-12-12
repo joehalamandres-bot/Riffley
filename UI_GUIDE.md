@@ -83,6 +83,10 @@ Behaviour that must survive any redesign:
 - The sound picker offers every `Sound` (`hum.settings.sound`, set with
   `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
   `SOUND_CREDITS` visible near it (the piano is CC BY).
+- Only when `hum.settings.sound.canChord` (piano, strings): a **Chords**
+  toggle (`hum.settings.chords`) and, while it is on, the choice of
+  `ChordShape` (`chordShape`, `ChordShape.label`). All through `updateHum`.
+  The note preview still shows the tune, not the chord notes.
 
 ## Which files to change
 

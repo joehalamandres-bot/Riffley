@@ -7,6 +7,7 @@ import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.Chords
 import com.riffley.app.data.DrumFinder
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.DrumPiece
@@ -335,7 +336,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(hum = it.hum.copy(settings = next)) }
         humStore.saveSettings(next)
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
-            next.octaveShift != before.octaveShift || next.sound != before.sound
+            next.octaveShift != before.octaveShift || next.sound != before.sound ||
+            next.chords != before.chords || next.chordShape != before.chordShape
         ) {
             reshapeNotes()
         }
@@ -407,16 +409,18 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val s = _state.value
         val sound = s.hum.settings.sound
         notesDirty = false
+        val h = s.hum.settings
+        val played = if (sound.canChord && h.chords) Chords.build(s.hum.notes, h.keyRoot, h.scale, h.chordShape) else s.hum.notes
         if (sound.folder != null && sound !in loadedSounds) {
             // Load the samples once, then set the notes (the synth stands in meanwhile).
-            engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), sound.engineIndex)
+            engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
             viewModelScope.launch {
                 loadSound(sound)
                 if (_state.value.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
             }
             return
         }
-        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), sound.engineIndex)
+        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
     }
 
     private val loadedSounds = mutableSetOf<Sound>()

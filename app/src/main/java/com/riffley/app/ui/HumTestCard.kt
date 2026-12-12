@@ -52,6 +52,7 @@ import com.riffley.app.ui.theme.RiffleyFonts
 import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
+import com.riffley.app.data.ChordShape
 import com.riffley.app.data.SOUND_CREDITS
 import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.Beat
@@ -187,6 +188,24 @@ fun HumTestCard(
                             onClick = { onChange { it.copy(sound = sound) } },
                             label = { Text(sound.label) },
                         )
+                    }
+                }
+                if (s.sound.canChord) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                        FilterChip(
+                            selected = s.chords,
+                            onClick = { onChange { it.copy(chords = !it.chords) } },
+                            label = { Text("Chords") },
+                        )
+                        if (s.chords) {
+                            ChordShape.entries.forEach { shape ->
+                                FilterChip(
+                                    selected = s.chordShape == shape,
+                                    onClick = { onChange { it.copy(chordShape = shape) } },
+                                    label = { Text(shape.label) },
+                                )
+                            }
+                        }
                     }
                 }
                 Text(SOUND_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
