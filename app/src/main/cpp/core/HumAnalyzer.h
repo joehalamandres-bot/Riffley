@@ -34,6 +34,12 @@ struct HumOptions {
 // phone played, aligned to the take) from the mic signal with an adaptive
 // filter, tracks the pitch of what is left (YIN) and splits it into notes.
 // `sampleRate` should be a multiple of 16 kHz (the song runs at 48 kHz).
+// Moves notes the pitch tracker put in the wrong octave back into the line
+// (see HumAnalyzer.cpp). analyzeHum already does this; exposed for tests.
+void foldOctaves(std::vector<HumNote>& notes);
+// How common each interval of 0..12 semitones is in a hummed line.
+extern const float kIntervalOdds[13];
+
 HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& reference,
                        int sampleRate, const HumOptions& options = {});
 

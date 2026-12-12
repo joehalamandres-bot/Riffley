@@ -70,6 +70,7 @@ fun HumTestCard(
     onDelete: () -> Unit,
     onMute: (Lane) -> Unit,
     onSolo: (Lane) -> Unit,
+    onVolume: (Lane, Float) -> Unit,
 ) {
     val hum = state.hum
     val s = hum.settings
@@ -91,6 +92,7 @@ fun HumTestCard(
             if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
             if (analysis != null) MuteSoloButtons(state.mix, Lane.Melody, onMute, onSolo)
         }
+        if (analysis != null) VolumeRow(state.mix, Lane.Melody, onVolume)
         Spacer(Modifier.height(Spacing.ml))
 
         Row(verticalAlignment = Alignment.CenterVertically) {

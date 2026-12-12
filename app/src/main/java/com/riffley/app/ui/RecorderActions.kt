@@ -42,9 +42,11 @@ interface RecorderActions {
     /** Undo the last change to the guitar take: a cut, a delete or a new take. */
     fun undo()
 
-    // Mix: DAW-style M and S buttons, live while playing
+    // Mix: DAW-style M and S buttons and volume, live while playing
     fun toggleMute(lane: Lane)
     fun toggleSolo(lane: Lane)
+    /** Track volume, 0..MAX_VOLUME (1 = as recorded). */
+    fun setVolume(lane: Lane, volume: Float)
 
     // Hum test
     /** Record a hum over the guitar, or stop it. */

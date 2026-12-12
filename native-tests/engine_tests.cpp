@@ -1,4 +1,5 @@
 // Minimal test runner for the engine core.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -307,8 +308,104 @@ static void testHumOctaveErrorsAreCorrected() {
     for (size_t i = 0; i < std::min<size_t>(6, a.notes.size()); ++i) CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
 }
 
+// Random hummed lines, with intervals as common as in real ones, and an
+// octave error put in on purpose: a single note or a run of two, up or down.
+static void testOctaveFoldingFixesRandomLines() {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
+    float oddsTotal = 0.0f;
+    for (float o : kIntervalOdds) oddsTotal += o;
+    auto randomLine = [&](int count) {
+        std::vector<int> line;
+        int p = 47 + static_cast<int>(rng() % 12);
+        for (int i = 0; i < count; ++i) {
+            line.push_back(p);
+            float u = uniform(rng) * oddsTotal;
+            int interval = 0;
+            while (interval < 12 && u > kIntervalOdds[interval]) u -= kIntervalOdds[interval++];
+            const int sign = (rng() % 2) ? 1 : -1;
+            p = (p + sign * interval < 43 || p + sign * interval > 67) ? p - sign * interval : p + sign * interval;
+        }
+        return line;
+    };
+    auto toNotes = [](const std::vector<int>& line) {
+        std::vector<HumNote> notes;
+        for (size_t i = 0; i < line.size(); ++i) notes.push_back({i * 0.5, i * 0.5 + 0.4, line[i] + 0.1f});
+        return notes;
+    };
+    // A jump of 10 or more semitones that the real line doesn't have.
+    auto falseJumps = [](const std::vector<HumNote>& notes, const std::vector<int>& line) {
+        int jumps = 0;
+        for (size_t i = 1; i < notes.size(); ++i) {
+            if (std::fabs(notes[i].pitch - notes[i - 1].pitch) > 9.5f && std::abs(line[i] - line[i - 1]) < 10) ++jumps;
+        }
+        return jumps;
+    };
+
+    int wrongBefore = 0, wrongAfter = 0, jumpsBefore = 0, jumpsAfter = 0, cleanChanged = 0, total = 0;
+    for (int n = 0; n < 500; ++n) {
+        const std::vector<int> line = randomLine(6 + static_cast<int>(rng() % 14));
+        std::vector<HumNote> notes = toNotes(line);
+        const size_t at = rng() % line.size();
+        const size_t run = 1 + rng() % 2;
+        const float shift = (rng() % 2) ? 12.0f : -12.0f;
+        for (size_t i = at; i < std::min(line.size(), at + run); ++i) notes[i].pitch += shift, ++wrongBefore;
+        jumpsBefore += falseJumps(notes, line);
+        foldOctaves(notes);
+        CHECK(notes.size() == line.size());
+        if (notes.size() != line.size()) continue;
+        jumpsAfter += falseJumps(notes, line);
+        for (size_t i = 0; i < line.size(); ++i) wrongAfter += std::lround(notes[i].pitch - 0.1f) != line[i];
+        total += static_cast<int>(line.size());
+
+        // The same line without errors should come through untouched.
+        std::vector<HumNote> clean = toNotes(line);
+        foldOctaves(clean);
+        for (size_t i = 0; i < line.size() && i < clean.size(); ++i) cleanChanged += std::lround(clean[i].pitch - 0.1f) != line[i];
+    }
+    std::printf("octave folding: wrong notes %d -> %d, false octave jumps %d -> %d, clean lines changed %d of %d notes\n",
+                wrongBefore, wrongAfter, jumpsBefore, jumpsAfter, cleanChanged, total);
+    CHECK(jumpsAfter * 10 < jumpsBefore);   // over 90% of false jumps gone
+    CHECK(wrongAfter * 2 < wrongBefore);    // over half the wrong notes fixed outright
+    CHECK(cleanChanged * 50 < total);       // under 2% of correct notes moved
+}
+
+// Octave errors in the audio: part of a held note an octave low (strong
+// subharmonic), a whole note with no fundamental (reads an octave high).
+static void testHumWithOctaveErrorFramesGivesRightNotes() {
+    const int rate = kRate;
+    const double twoPi = 6.283185307179586;
+    std::vector<float> mic(rate * 6, 0.0f);
+    // sub: subharmonic strength for [subFrom, end); noFundamental: drop harmonic 1.
+    struct { double start, end; int pitch; float sub; double subFrom; bool noFundamental; } hum[] = {
+        {0.5, 1.3, 52, 0.0f, 0, false}, {1.5, 2.5, 55, 1.0f, 1.9, false}, {2.7, 3.3, 57, 0.0f, 0, true},
+        {3.5, 4.1, 59, 0.0f, 0, false}, {4.3, 5.0, 55, 1.0f, 4.3, false},
+    };
+    for (auto& n : hum) {
+        const double f0 = 440.0 * std::pow(2.0, (n.pitch - 69) / 12.0);
+        double phase = 0.0;
+        for (int i = static_cast<int>(n.start * rate); i < static_cast<int>(n.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate - n.start;
+            phase += twoPi * f0 * (1.0 + 0.006 * std::sin(twoPi * 5.0 * t)) / rate;
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (n.end - n.start - t) / 0.03);
+            const double sub = (t + n.start >= n.subFrom) ? n.sub : 0.0;
+            const double h1 = n.noFundamental ? 0.0 : 1.0;
+            mic[i] += static_cast<float>(0.2 * env * (sub * std::sin(phase / 2) + h1 * std::sin(phase) +
+                                                       0.8 * std::sin(2 * phase) + 0.4 * std::sin(4 * phase)));
+        }
+    }
+    HumAnalysis a = analyzeHum(mic, std::vector<float>(mic.size(), 0.0f), rate);
+    std::printf("octave error frames notes:");
+    for (auto& n : a.notes) std::printf(" %.1f", n.pitch);
+    std::printf("\n");
+    CHECK(a.notes.size() == 5);
+    for (size_t i = 0; i < std::min<size_t>(5, a.notes.size()); ++i) CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
+}
+
 int main() {
     testHumOctaveErrorsAreCorrected();
+    testOctaveFoldingFixesRandomLines();
+    testHumWithOctaveErrorFramesGivesRightNotes();
     testRecordNBarsStopsByItself();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();

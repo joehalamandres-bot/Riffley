@@ -39,6 +39,17 @@ class MixTest {
     }
 
     @Test
+    fun volumeIsPerLaneAndKeptInRange() {
+        val mix = Mix().setVolume(Lane.Melody, 0.5f)
+        assertEquals(0.5f, mix[Lane.Melody].volume, 0f)
+        assertEquals(1f, mix[Lane.Guitar].volume, 0f)
+        assertEquals(MAX_VOLUME, mix.setVolume(Lane.Guitar, 9f)[Lane.Guitar].volume, 0f)
+        assertEquals(0f, mix.setVolume(Lane.Guitar, -1f)[Lane.Guitar].volume, 0f)
+        // Changing the volume leaves mute and solo alone.
+        assertTrue(mix.toggleMute(Lane.Melody).setVolume(Lane.Melody, 1.2f)[Lane.Melody].muted)
+    }
+
+    @Test
     fun quietTakesAreBoostedUpToFourTimes() {
         assertEquals(1f, Levels.takeGain(floatArrayOf()), 0f)
         assertEquals(1f, Levels.takeGain(floatArrayOf(0.9f)), 0f) // never turned down
