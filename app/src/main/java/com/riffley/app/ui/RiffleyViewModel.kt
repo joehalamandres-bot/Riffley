@@ -13,6 +13,7 @@ import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.SongStore
+import com.riffley.app.data.TakeTrim
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,7 +61,12 @@ data class HumUiState(
 
 /** Track 1's take as drawn in its lane. */
 data class TakeUi(
+    /** Length of the whole recording, including any part trimmed off. */
     val seconds: Double = 0.0,
+    /** Where the take is cut, in seconds; null when it plays in full. */
+    val trimSeconds: Double? = null,
+    /** The cut was made automatically after recording: offer Undo. */
+    val autoTrimmed: Boolean = false,
     /** One peak per [PEAK_FRAMES] frames. */
     val peaks: FloatArray = FloatArray(0),
     val live: Boolean = false,
@@ -166,7 +172,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(message = "Riffley needs the microphone to record.") }
                     return
                 }
-                val ok = engine.startRecording(GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS)
+                val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
+                val ok = engine.startRecording(
+                    GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
+                )
                 if (ok) beginRecording(GUITAR_TRACK)
             }
         }
@@ -230,6 +239,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 engine.clearTrack(GUITAR_TRACK)
                 store.trackFile(GUITAR_TRACK).delete()
+                store.saveTrimEnd(GUITAR_TRACK, -1L)
             }
             refreshTake()
         }
@@ -250,6 +260,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     fun setClickWhileRecording(on: Boolean) = updateSettings { it.copy(clickWhileRecording = on) }
     fun setClickWhilePlaying(on: Boolean) = updateSettings { it.copy(clickWhilePlaying = on) }
     fun setLatencyOffset(ms: Int) = updateSettings { it.copy(latencyOffsetMs = ms) }
+    fun setRecordBars(bars: Int) = updateSettings { it.copy(recordBars = bars) }
     fun setMicGain(db: Int) = updateSettings { it.copy(micGainDb = db.coerceIn(0, 30)) }
 
     /** Tap tempo: averages the gaps between the last few taps. */
@@ -434,7 +445,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         val peaks = FloatArray(buckets)
         val n = engine.peaks(GUITAR_TRACK, PEAK_FRAMES, live = true, out = peaks)
         _state.update {
-            it.copy(take = TakeUi(recordedFrames.toDouble() / sampleRate, peaks.copyOf(n), live = true))
+            it.copy(take = TakeUi(recordedFrames.toDouble() / sampleRate, peaks = peaks.copyOf(n), live = true))
         }
     }
 
@@ -456,7 +467,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
                 saved
             }
             if (!ok) _state.update { it.copy(message = "Couldn't save the recording.") }
-            if (track == GUITAR_TRACK) refreshTake()
+            if (track == GUITAR_TRACK) {
+                if (recorded) store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
+                refreshTake()
+                if (recorded) autoTrimGuitar()
+            }
             if (track == HUM_RAW_TRACK) {
                 if (recorded && engine.trackLengthFrames(track) > 0) analyseHum() else applyMutes()
             }
@@ -465,11 +480,55 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshTake() {
         val take = withContext(Dispatchers.Default) {
-            val frames = engine.trackLengthFrames(GUITAR_TRACK)
+            val frames = engine.fullLengthFrames(GUITAR_TRACK)
             val peaks = FloatArray((frames / PEAK_FRAMES).toInt() + 1)
             val n = engine.peaks(GUITAR_TRACK, PEAK_FRAMES, live = false, out = peaks)
-            TakeUi(frames.toDouble() / sampleRate, peaks.copyOf(n), live = false)
+            TakeUi(frames.toDouble() / sampleRate, peaks = peaks.copyOf(n), live = false)
         }
         _state.update { it.copy(take = take) }
+        applyTrim(store.trimEnd(GUITAR_TRACK), auto = false)
+    }
+
+    // ---- trimming the end of the guitar take ----
+
+    private fun barFrames(): Double {
+        val s = _state.value.settings
+        return s.beatsPerBar * 60.0 / s.bpm * sampleRate
+    }
+
+    /** After a take: cut at the bar line where the playing ended (or after the N bars asked for). */
+    private fun autoTrimGuitar() {
+        val take = _state.value.take
+        val full = (take.seconds * sampleRate).toLong()
+        val bars = _state.value.settings.recordBars
+        val cut = if (bars > 0) {
+            TakeTrim.snapToBar(bars * barFrames(), barFrames(), full)
+        } else {
+            TakeTrim.autoTrim(take.peaks, PEAK_FRAMES, barFrames(), full)
+        }
+        applyTrim(cut ?: -1L, auto = cut != null && bars == 0)
+    }
+
+    /** Drag on the waveform: move the end to the nearest bar line. */
+    fun trimAt(seconds: Double) {
+        val take = _state.value.take
+        if (!take.hasAudio || _state.value.transport == Transport.Recording) return
+        val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
+        applyTrim(cut ?: -1L, auto = false)
+    }
+
+    fun undoTrim() = applyTrim(-1L, auto = false)
+
+    private fun applyTrim(frames: Long, auto: Boolean) {
+        engine.setPlayEnd(GUITAR_TRACK, frames)
+        store.saveTrimEnd(GUITAR_TRACK, frames)
+        _state.update {
+            it.copy(
+                take = it.take.copy(
+                    trimSeconds = if (frames >= 0) frames.toDouble() / sampleRate else null,
+                    autoTrimmed = auto,
+                ),
+            )
+        }
     }
 }

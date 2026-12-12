@@ -245,7 +245,42 @@ static void testReferenceIsCaptured() {
     CHECK(!ref.empty() && std::fabs(ref[0] - 0.5f) < 1e-6f);
 }
 
+static void testRecordNBarsStopsByItself() {
+    Harness h;
+    h.core.setTempo(120.0);  // a 4/4 bar is 96000 frames
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    const int64_t latency = 4800;
+    CHECK(h.core.startRecording(0, latency, 60, false, 2 * 96000));  // 2 bars
+    h.core.setAudioRunning(true);
+    h.run((96000 + 3 * 96000) / kBlock);  // count-in plus more than enough
+    h.core.setAudioRunning(false);
+    CHECK(h.core.status().state == TransportState::Idle);
+    h.core.track(0).compact();
+    const int64_t len = h.core.track(0).lengthFrames();
+    std::printf("2-bar take: %lld frames\n", static_cast<long long>(len));
+    CHECK(len >= 2 * 96000);
+    CHECK(len < 2 * 96000 + 4000);
+}
+
+static void testTrimCutsAndFades() {
+    Track t;
+    t.setTake(std::vector<float>(10000, 0.5f));
+    t.setPlayEnd(5000);
+    CHECK(t.lengthFrames() == 5000);
+    CHECK(t.fullLengthFrames() == 10000);
+    CHECK(t.sampleAt(1000) == 0.5f);
+    CHECK(t.sampleAt(4999) < 0.01f);  // faded at the cut
+    CHECK(t.sampleAt(4999) > 0.0f);
+    CHECK(t.sampleAt(6000) == 0.0f);
+    t.setPlayEnd(-1);  // undo
+    CHECK(t.lengthFrames() == 10000);
+    CHECK(t.sampleAt(6000) == 0.5f);
+}
+
 int main() {
+    testRecordNBarsStopsByItself();
+    testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
     testNoteTrackPlaysNotes();
     testReferenceIsCaptured();

@@ -28,6 +28,11 @@ fine to share and must not be used for a Play Store release).
   click goes quiet (so the mic doesn't record it) and the lights keep showing
   the beat. Turn on **Click while recording** if you wear headphones.
 - Tap **Stop**, then **Play** to hear the take, with the click if you like.
+- The silence after you stop playing is cut automatically at the bar line
+  where your playing ended (the last chord may ring a third of a bar past
+  it). **Undo cut** brings it back; drag on the waveform to move the cut to
+  another bar line. Nothing is deleted, the cut only changes what plays.
+- Or set **Record: 4 / 8 / 16 bars** and recording stops by itself.
 
 Takes are lined up so that bar 1 starts exactly where the count-in ends, with
 the phone's own audio delay measured and trimmed off. If a take still sounds

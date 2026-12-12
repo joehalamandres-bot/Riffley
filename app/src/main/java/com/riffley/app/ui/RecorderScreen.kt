@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +85,7 @@ import kotlin.math.roundToInt
 
 private val TIME_SIGNATURES = listOf(2 to "2/4", 3 to "3/4", 4 to "4/4", 5 to "5/4", 6 to "6/8", 7 to "7/8")
 private val COUNT_INS = listOf(0 to "Off", 1 to "1 bar", 2 to "2 bars")
+private val RECORD_LENGTHS = listOf(0 to "Until Stop", 4 to "4 bars", 8 to "8 bars", 16 to "16 bars")
 
 @Composable
 fun RecorderScreen(viewModel: RiffleyViewModel, onAskMic: () -> Unit) {
@@ -126,8 +130,15 @@ fun RecorderScreen(viewModel: RiffleyViewModel, onAskMic: () -> Unit) {
                 onTap = { viewModel.tapTempo(System.currentTimeMillis()) },
                 onBeats = viewModel::setBeatsPerBar,
                 onCountIn = viewModel::setCountInBars,
+                onRecordBars = viewModel::setRecordBars,
             )
-            TrackLane(state, onDelete = viewModel::deleteTake, onMicGain = viewModel::setMicGain)
+            TrackLane(
+                state,
+                onDelete = viewModel::deleteTake,
+                onMicGain = viewModel::setMicGain,
+                onTrimAt = viewModel::trimAt,
+                onUndoTrim = viewModel::undoTrim,
+            )
             TransportRow(state, onRecord = viewModel::onRecordPressed, onPlay = viewModel::onPlayPressed)
             HumTestCard(
                 state = state,
@@ -278,6 +289,7 @@ private fun TempoCard(
     onTap: () -> Unit,
     onBeats: (Int) -> Unit,
     onCountIn: (Int) -> Unit,
+    onRecordBars: (Int) -> Unit,
 ) {
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -301,6 +313,9 @@ private fun TempoCard(
         Spacer(Modifier.height(4.dp))
         Label("Count-in")
         ChipRow(COUNT_INS, settings.countInBars, !locked, onCountIn)
+        Spacer(Modifier.height(4.dp))
+        Label("Record")
+        ChipRow(RECORD_LENGTHS, settings.recordBars, !locked, onRecordBars)
     }
 }
 
@@ -321,7 +336,13 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 // ---------------------------------------------------------------- track lane
 
 @Composable
-private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (Int) -> Unit) {
+private fun TrackLane(
+    state: RecorderUiState,
+    onDelete: () -> Unit,
+    onMicGain: (Int) -> Unit,
+    onTrimAt: (Double) -> Unit,
+    onUndoTrim: () -> Unit,
+) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
     val recording = state.transport == Transport.Recording && state.recordingTrack == GUITAR_TRACK
@@ -337,7 +358,7 @@ private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (
                 Text(
                     when {
                         recording -> "Recording through the phone mic"
-                        take.hasAudio -> "Take  ${formatTime(take.seconds)}"
+                        take.hasAudio -> "Take  ${formatTime(take.trimSeconds ?: take.seconds)}  ·  ${barCount(state)}"
                         else -> "Phone mic  ·  no headphones needed"
                     },
                     color = TextDim,
@@ -349,8 +370,25 @@ private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (
             }
         }
         Spacer(Modifier.height(10.dp))
-        Waveform(state)
-        Spacer(Modifier.height(10.dp))
+        Waveform(state, onTrimAt = onTrimAt)
+        if (take.hasAudio && !recording) {
+            val trim = take.trimSeconds
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        trim == null -> "Drag on the waveform to cut the end at a bar line"
+                        take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
+                        else -> "Cut after bar ${barOf(state, trim)}. Drag to move it."
+                    },
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (trim != null) TextButton(onClick = onUndoTrim) { Text("Undo cut") }
+            }
+        } else {
+            Spacer(Modifier.height(10.dp))
+        }
         InputMeter(state.inputLevel, state.micReady)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -382,16 +420,38 @@ private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (
     }
 }
 
+private fun barSecondsOf(state: RecorderUiState) = state.settings.beatsPerBar * 60.0 / state.settings.bpm
+
+private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
+
+private fun barCount(state: RecorderUiState): String {
+    val seconds = state.take.trimSeconds ?: state.take.seconds
+    val bars = seconds / barSecondsOf(state)
+    val whole = bars.roundToInt()
+    return if (kotlin.math.abs(bars - whole) < 0.02) "$whole bars" else "%.1f bars".format(bars)
+}
+
 @Composable
-private fun Waveform(state: RecorderUiState) {
+private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
     val take = state.take
-    val barSeconds = state.settings.beatsPerBar * 60.0 / state.settings.bpm
+    val barSeconds = barSecondsOf(state)
+    val canTrim = take.hasAudio && !take.live && state.transport != Transport.Recording
+    val currentTake by rememberUpdatedState(take)
+    val currentOnTrim by rememberUpdatedState(onTrimAt)
     Box(
         Modifier
             .fillMaxWidth()
             .height(96.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceHigh),
+            .background(SurfaceHigh)
+            .pointerInput(canTrim) {
+                if (!canTrim) return@pointerInput
+                // Drag (or tap) to set where the take ends; it snaps to the nearest bar line.
+                detectHorizontalDragGestures { change, _ ->
+                    val seconds = change.position.x / size.width * currentTake.seconds
+                    currentOnTrim(seconds)
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (take.peaks.isEmpty()) {
@@ -439,6 +499,15 @@ private fun Waveform(state: RecorderUiState) {
                     )
                     i += step
                 }
+            }
+
+            // The part cut off is dimmed, with a handle at the cut.
+            val trim = take.trimSeconds
+            if (trim != null && !take.live) {
+                val x = (trim * pxPerSecond).toFloat()
+                drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
+                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
+                drawCircle(Accent, radius = 9f, center = Offset(x, size.height / 2f))
             }
 
             if (state.transport == Transport.Playing && take.hasAudio) {
