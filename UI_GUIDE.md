@@ -48,13 +48,16 @@ own state and actions in the same way.
 
 | Section | Shows | Actions |
 | --- | --- | --- |
-| Header | App name, song name | – |
+| Header | App name; song title `ideas.currentName` (`IdeaTitle`: tap to rename) | `renameIdea(ideas.currentId, name)` |
+| Idea buttons (`IdeasCard.kt`) | Save, New idea, Ideas; only enabled when `transport` is `Idle` | `saveIdea(name)` (asks for a name, then confirms with `message`), `newIdea`, `openIdeas` |
+| Ideas list (`IdeasCard.kt`) | When `ideas.listOpen`: `ideas.list` (name, `updatedMillis`), the open one (`currentId`) marked | `openIdea(id)`, `renameIdea(id, name)`, `deleteIdea(id)` (always confirm first), `newIdea`, `closeIdeas` |
 | Mic card | Only when the mic isn't allowed (`engineReady && !micReady`) | `onAskMic` (screen parameter), open app settings |
 | Metronome card | Beat lights (`settings.beatsPerBar`, `beatInBar`, flash on `beatCounter`), count-in number (`countInLeft`), recording/playing time (`positionSeconds`) and `bar`, BPM when idle | `onMetronomePressed` (click on/off, only when idle) |
 | Tempo card | `settings.bpm`, time signature (`beatsPerBar`), count-in bars, record length (`recordBars`); locked while recording/playing | `setBpm`, `nudgeBpm`, `tapTempo`, `setBeatsPerBar`, `setCountInBars`, `setRecordBars` |
 | Guitar track | Waveform of `take.peaks` (whole take, `take.seconds`), the cut (`take.trimSeconds`, `take.autoTrimmed`), live recording (`take.live`, `recordingGuitar`), playhead, bar lines, mic level (`inputLevel`, 0..1, ≥0.98 is too loud), mic boost (`settings.micGainDb`), Undo (`undoLabel`), M and S buttons and volume fader (`mix[Lane.Guitar]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Guitar)`, `toggleSolo(Lane.Guitar)`, `setVolume(Lane.Guitar, v)`, `deleteTake`, `trimAt(seconds)` (drag the handle; snaps to bars), `undoTrim` (remove the cut), `undo`, `setMicGain` |
-| Transport | Record/Stop and Play/Stop, based on `transport` and `take.hasAudio`. Play plays every lane through `mix`; there is no per-source play picker | `onRecordPressed`, `onPlayPressed` |
-| Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound settings and the test-only "also play" chips (`hum.settings`), M and S buttons and volume fader (`mix[Lane.Melody]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Melody)`, `toggleSolo(Lane.Melody)`, `setVolume(Lane.Melody, v)`, `onHumRecordPressed`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
+| Record arm | A red dot in the Guitar and Melody track headers (`ArmButton`), filled on the armed track (`armed`, one at a time; only once there is a guitar take). The Record button says what it will record ("Record guitar" / "Record melody") | `arm(Lane.Guitar)`, `arm(Lane.Melody)` |
+| Transport | Record/Stop (records onto `armed`) and Play/Stop, based on `transport` and `take.hasAudio`. Play plays every lane through `mix`; there is no per-source play picker | `onRecordPressed`, `onPlayPressed` |
+| Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound settings and the test-only "also play" chips (`hum.settings`), M and S buttons and volume fader (`mix[Lane.Melody]`, volume 0..`MAX_VOLUME`) | `toggleMute(Lane.Melody)`, `toggleSolo(Lane.Melody)`, `setVolume(Lane.Melody, v)`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
 | Drums card (`DrumCard.kt`) | `drums.chosen` (style, `originalBpm`), M/S/volume (`mix[Lane.Drums]`); when `drums.finderOpen`: two big tap pads, `drums.tapping`, tap counts, `drums.matches` (percent, style, `originalBpm`) with the one playing (`auditioningId`), `drums.needsFourFour`, and the credit line `DRUM_CREDITS` (must stay visible: CC BY) | `openDrumFinder`, `tapDrum(pad)` (on touch-down), `onDrumTapPlayPressed`, `clearDrumTaps`, `auditionGroove(id)`, `useGroove(id)`, `closeDrumFinder`, `removeDrums`, `toggleMute/toggleSolo/setVolume(Lane.Drums)` |
 | Tuner card (`TunerCard.kt`) | `tuner.open`; when open: `tuner.reading` (note `name`, `octave`, `cents` -50..50, `inTune`, `hz`; null = no clear note), `tuner.nearestString` (0 = low E .. 5 = high E) | `openTuner` (needs `micReady`, only when stopped), `closeTuner` |
 | Click and timing | Click volume, click while recording/playing, sync adjust (`settings.*`) | `setClickVolume`, `setClickWhileRecording`, `setClickWhilePlaying`, `setLatencyOffset` |
@@ -80,6 +83,12 @@ Behaviour that must survive any redesign:
 - Drum pads call `tapDrum` the moment the finger lands (`detectTapGestures`
   `onPress`), never on release: the tap's timing is read right then.
 - The drum credit line stays visible in the drum finder.
+- Recording is DAW-style: arm a track, press the one Record button. There is
+  no separate record button per track. Recording over a part replaces it, and
+  Undo (`undoLabel`) brings the old part back.
+- Everything saves as it happens; Save only names and confirms. Deleting an
+  idea always asks first (it removes its recordings for good). Idea actions
+  only work when stopped.
 - The sound picker offers every `Sound` (`hum.settings.sound`, set with
   `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
   `SOUND_CREDITS` visible near it (the piano is CC BY).

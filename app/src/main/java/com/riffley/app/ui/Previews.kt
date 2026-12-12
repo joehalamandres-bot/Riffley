@@ -41,10 +41,17 @@ object NoOpActions : RecorderActions {
     override fun trimAt(seconds: Double) {}
     override fun undoTrim() {}
     override fun undo() {}
-    override fun onHumRecordPressed() {}
+    override fun arm(lane: com.riffley.app.data.Lane) {}
     override fun updateHum(change: (HumSettings) -> HumSettings) {}
     override fun guessKey() {}
     override fun deleteHum() {}
+    override fun saveIdea(name: String?) {}
+    override fun newIdea() {}
+    override fun openIdeas() {}
+    override fun closeIdeas() {}
+    override fun openIdea(id: String) {}
+    override fun renameIdea(id: String, name: String) {}
+    override fun deleteIdea(id: String) {}
     override fun dismissMessage() {}
 }
 

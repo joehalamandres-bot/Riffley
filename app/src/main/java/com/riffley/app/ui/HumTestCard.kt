@@ -70,7 +70,7 @@ import kotlin.math.min
 @Composable
 fun HumTestCard(
     state: RecorderUiState,
-    onRecord: () -> Unit,
+    onArm: () -> Unit,
     onChange: ((HumSettings) -> HumSettings) -> Unit,
     onGuessKey: () -> Unit,
     onDelete: () -> Unit,
@@ -96,12 +96,14 @@ fun HumTestCard(
         Spacer(Modifier.height(Spacing.ml))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                onClick = onRecord,
-                enabled = (idle && state.take.hasAudio && !hum.analysing) || recordingHum,
-                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Background),
-            ) { Text(if (recordingHum) "Stop" else if (hum.hasTake) "Hum again" else "Record hum") }
-            Spacer(Modifier.width(Spacing.l))
+            // Recording goes through the main Record button, onto the armed track.
+            if (state.armed != Lane.Melody && idle && state.take.hasAudio) {
+                Button(
+                    onClick = onArm,
+                    colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Background),
+                ) { Text("Arm melody") }
+                Spacer(Modifier.width(Spacing.l))
+            }
             when {
                 hum.analysing -> {
                     CircularProgressIndicator(Modifier.size(Sizes.progress), strokeWidth = Sizes.progressStroke)
@@ -110,6 +112,11 @@ fun HumTestCard(
                 }
                 !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
                 recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
+                state.armed == Lane.Melody && idle -> Text(
+                    if (hum.hasTake) "Armed. Record hums a new melody (Undo brings this one back)."
+                    else "Armed. Press Record and hum over the guitar.",
+                    color = TextDim, fontSize = FontSizes.small,
+                )
                 analysis != null -> {
                     val echo = if (analysis.echoCancelled) {
                         "  ·  guitar ${"%.0f".format(analysis.echoReductionDb)} dB quieter"

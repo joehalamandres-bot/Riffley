@@ -10,7 +10,11 @@ import com.riffley.app.data.Lane
  */
 interface RecorderActions {
     // Transport
-    /** Record the guitar take, or stop the recording or count-in in progress. */
+    /**
+     * Record onto the armed track (a guitar take, or a hum that becomes the
+     * melody's notes), or stop the recording or count-in in progress.
+     * Recording over a part replaces it; Undo brings the old one back.
+     */
     fun onRecordPressed()
     /** Play the song from the top (every lane, through the mix), or stop. */
     fun onPlayPressed()
@@ -69,11 +73,24 @@ interface RecorderActions {
     fun removeDrums()
 
     // Hum test
-    /** Record a hum over the guitar, or stop it. */
-    fun onHumRecordPressed()
     fun updateHum(change: (HumSettings) -> HumSettings)
     fun guessKey()
     fun deleteHum()
+
+    /** Record-arm a track (Guitar or Melody; one at a time). Only when stopped. */
+    fun arm(lane: Lane)
+
+    // Ideas (songs). All only when stopped (transport Idle).
+    /** Everything already saves as it goes; this names the idea (if [name] is given) and confirms. */
+    fun saveIdea(name: String? = null)
+    /** Starts a blank idea and opens it. The current one stays saved. */
+    fun newIdea()
+    fun openIdeas()
+    fun closeIdeas()
+    fun openIdea(id: String)
+    fun renameIdea(id: String, name: String)
+    /** Deletes for good: confirm first. Deleting the open idea opens the next one. */
+    fun deleteIdea(id: String)
 
     /** The message in [RecorderUiState.message] has been shown. */
     fun dismissMessage()

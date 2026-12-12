@@ -42,13 +42,22 @@ Takes are lined up so that bar 1 starts exactly where the count-in ends, with
 the phone's own audio delay measured and trimmed off. If a take still sounds
 late against the click, use **Sync adjust** under *Click and timing*.
 
+## Ideas
+
+Each song idea is saved on the phone as you go (takes, hum, drums, settings).
+**Save** names it, **New idea** starts a blank one, **Ideas** lists them to
+open, rename or delete. Tap the song title to rename it. Each idea lives in
+`files/songs/<id>/` with its own settings (`data/Ideas.kt`).
+
 ## Hum test (headphone-free)
 
 A test of the riskiest idea: humming a part over the guitar while it plays
 out loud, with no headphones.
 
-1. Record a guitar take, then lay the phone down and tap **Record hum** on the
-   Hum test card. The guitar plays through the speaker while you hum.
+1. Record a guitar take, then arm the Melody track (the red dot, or
+   **Arm melody**), lay the phone down and press **Record**. The guitar plays
+   through the speaker while you hum. Recording again replaces the melody;
+   **Undo** brings the old one back.
 2. Riffley keeps an exact copy of what it played and, after the take, removes
    it from the mic signal with an adaptive echo canceller (`HumAnalyzer`).
    It only learns the echo where you are not humming, then applies it fixed.

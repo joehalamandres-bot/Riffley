@@ -67,6 +67,9 @@ internal fun TrackHeading(
     instrument: Instrument,
     open: Boolean,
     toggle: () -> Unit,
+    /** Record arm: null hides the button (lanes that can't be recorded). */
+    armed: Boolean? = null,
+    onArm: () -> Unit = {},
     preview: @Composable () -> Unit,
 ) {
     val mix = state.mix[lane]
@@ -86,6 +89,7 @@ internal fun TrackHeading(
             }
         }
         Box(Modifier.weight(1f).alpha(if (mix.muted) 0.48f else 1f)) { preview() }
+        if (armed != null) ArmButton(armed, enabled = state.transport == Transport.Idle, onArm)
         Text(if (open) "−" else "⌄", color = TextDim)
     }
 }

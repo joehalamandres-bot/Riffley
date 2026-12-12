@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Lane
 import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -39,6 +40,9 @@ data class RecorderUiState(
     val mix: Mix = Mix(),
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
+    val ideas: IdeasUiState = IdeasUiState(),
+    /** The track Record records onto (DAW-style record arm): Guitar or Melody. */
+    val armed: Lane = Lane.Guitar,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -46,6 +50,19 @@ data class RecorderUiState(
     /** Counting in for, or recording, a hum. */
     val recordingHum: Boolean get() = takingTake && recordingTrack == HUM_RAW_TRACK
 }
+
+/** The open idea and the list of saved ideas. Everything saves as it happens. */
+data class IdeasUiState(
+    val currentId: String = "",
+    /** The open idea's name, shown as the song title (tap to rename). */
+    val currentName: String = "",
+    /** The Ideas list is showing. */
+    val listOpen: Boolean = false,
+    /** Most recently changed first. */
+    val list: List<IdeaUi> = emptyList(),
+)
+
+data class IdeaUi(val id: String, val name: String, val updatedMillis: Long)
 
 /** The chromatic tuner. */
 data class TunerUiState(
