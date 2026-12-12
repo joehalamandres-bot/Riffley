@@ -62,8 +62,14 @@ class NativeEngine {
     fun setInputGainDb(db: Float) = nativeSetInputGainDb(handle, db)
 
     /** [captureReference] keeps what was played during the take, so it can be removed from the mic later. */
-    fun startRecording(track: Int, latencyOffsetMs: Int, maxSeconds: Int, captureReference: Boolean = false): Boolean =
-        nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference)
+    /** [stopAtSongFrame]: stop by itself there (e.g. after N bars); -1 to run until stopped. */
+    fun startRecording(
+        track: Int,
+        latencyOffsetMs: Int,
+        maxSeconds: Int,
+        captureReference: Boolean = false,
+        stopAtSongFrame: Long = -1,
+    ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame)
     fun startPlayback(): Boolean = nativeStartPlayback(handle)
     fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
     fun stopTransport() = nativeStopTransport(handle)
@@ -85,7 +91,12 @@ class NativeEngine {
         )
     }
 
+    /** Length as it plays, after any trim. */
     fun trackLengthFrames(track: Int): Long = nativeTrackLength(handle, track)
+    /** Length of the whole recording, ignoring the trim. */
+    fun fullLengthFrames(track: Int): Long = nativeFullLength(handle, track)
+    /** Trim: play the take only up to [frames]; -1 plays all of it. */
+    fun setPlayEnd(track: Int, frames: Long) = nativeSetPlayEnd(handle, track, frames)
 
     /** Waveform peaks, one per [framesPerBucket] frames. Returns the number of filled values. */
     fun peaks(track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int =
@@ -143,7 +154,11 @@ class NativeEngine {
     private external fun nativeSetClickWhileRecording(h: Long, on: Boolean)
     private external fun nativeSetClickWhilePlaying(h: Long, on: Boolean)
     private external fun nativeSetInputGainDb(h: Long, db: Float)
-    private external fun nativeStartRecording(h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int, captureReference: Boolean): Boolean
+    private external fun nativeStartRecording(
+        h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int, captureReference: Boolean, stopAtSongFrame: Long,
+    ): Boolean
+    private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
+    private external fun nativeFullLength(h: Long, track: Int): Long
     private external fun nativeStartPlayback(h: Long): Boolean
     private external fun nativeStartClickOnly(h: Long): Boolean
     private external fun nativeStopTransport(h: Long)

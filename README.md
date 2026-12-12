@@ -3,6 +3,9 @@
 A phone demo maker for song ideas, for Android. Record your guitar through the
 phone mic against a visual metronome, then build the song up with more tracks.
 
+What Riffley is for, and how features are judged, is in
+[PRODUCT_VISION.md](PRODUCT_VISION.md).
+
 This is **step 1**: track 1 (guitar) with a visual metronome, count-in and
 tempo setting, recording and playback.
 
@@ -28,6 +31,11 @@ fine to share and must not be used for a Play Store release).
   click goes quiet (so the mic doesn't record it) and the lights keep showing
   the beat. Turn on **Click while recording** if you wear headphones.
 - Tap **Stop**, then **Play** to hear the take, with the click if you like.
+- The silence after you stop playing is cut automatically at the bar line
+  where your playing ended (the last chord may ring a third of a bar past
+  it). **Undo cut** brings it back; drag on the waveform to move the cut to
+  another bar line. Nothing is deleted, the cut only changes what plays.
+- Or set **Record: 4 / 8 / 16 bars** and recording stops by itself.
 
 Takes are lined up so that bar 1 starts exactly where the count-in ends, with
 the phone's own audio delay measured and trimmed off. If a take still sounds

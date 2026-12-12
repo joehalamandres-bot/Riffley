@@ -51,9 +51,11 @@ void Track::setTake(std::vector<float>&& samples) {
     take.data = std::move(samples);
     take.offset = 0;
     take.length.store(static_cast<int64_t>(take.data.size()));
+    mPlayEnd.store(-1);
 }
 
 void Track::clear() {
+    mPlayEnd.store(-1);
     mRef.clear();
     mRef.shrink_to_fit();
     mRefLength.store(0);
@@ -103,6 +105,7 @@ bool Track::write(const float* input, int numFrames) {
 
 void Track::finishRecording() {
     if (!mRecording.load(std::memory_order_relaxed)) return;
+    mPlayEnd.store(-1, std::memory_order_relaxed);
     mActive.store(1 - mActive.load(std::memory_order_relaxed), std::memory_order_release);
     mRecording.store(false, std::memory_order_release);
 }
@@ -111,9 +114,15 @@ void Track::cancelRecording() {
     mRecording.store(false, std::memory_order_release);
 }
 
-int64_t Track::lengthFrames() const {
+int64_t Track::fullLengthFrames() const {
     const Buffer& take = mBuffers[mActive.load(std::memory_order_acquire)];
     return std::max<int64_t>(0, take.length.load(std::memory_order_acquire) - take.offset);
+}
+
+int64_t Track::lengthFrames() const {
+    const int64_t full = fullLengthFrames();
+    const int64_t end = mPlayEnd.load();
+    return end >= 0 ? std::min(full, end) : full;
 }
 
 int64_t Track::recordedFrames() const {

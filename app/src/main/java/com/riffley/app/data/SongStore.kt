@@ -16,6 +16,8 @@ data class SongSettings(
     val latencyOffsetMs: Int = 0,
     /** Mic boost in dB. The raw (unprocessed) mic input is quiet on most phones. */
     val micGainDb: Int = 12,
+    /** Stop recording by itself after this many bars; 0 = record until Stop. */
+    val recordBars: Int = 0,
 )
 
 /**
@@ -30,6 +32,10 @@ class SongStore(context: Context, songId: String = "current") {
     /** What was playing while [track] was recorded. */
     fun referenceFile(track: Int): File = File(dir, "track${track + 1}_playback.wav")
 
+    /** Where a track's take is cut, in frames; -1 when it plays in full. */
+    fun trimEnd(track: Int): Long = prefs.getLong("trimEnd$track", -1L)
+    fun saveTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("trimEnd$track", frames).apply()
+
     fun load(): SongSettings = SongSettings(
         bpm = prefs.getInt("bpm", 90),
         beatsPerBar = prefs.getInt("beatsPerBar", 4),
@@ -39,6 +45,7 @@ class SongStore(context: Context, songId: String = "current") {
         clickWhilePlaying = prefs.getBoolean("clickWhilePlaying", true),
         latencyOffsetMs = prefs.getInt("latencyOffsetMs", 0),
         micGainDb = prefs.getInt("micGainDb", 12),
+        recordBars = prefs.getInt("recordBars", 0),
     )
 
     fun save(s: SongSettings) {
@@ -51,6 +58,7 @@ class SongStore(context: Context, songId: String = "current") {
             .putBoolean("clickWhilePlaying", s.clickWhilePlaying)
             .putInt("latencyOffsetMs", s.latencyOffsetMs)
             .putInt("micGainDb", s.micGainDb)
+            .putInt("recordBars", s.recordBars)
             .apply()
     }
 }

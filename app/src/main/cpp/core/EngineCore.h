@@ -58,7 +58,10 @@ public:
     // latencyFrames: round trip (output + input) latency to remove from the take.
     // captureReference: keep what was played during the take (for removing
     // the playback from the mic signal afterwards).
-    bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false);
+    // stopAtSongFrame: stop by itself once the song reaches this frame
+    // (e.g. after N bars); -1 to keep going until stopped.
+    bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
+                        int64_t stopAtSongFrame = -1);
     bool startPlayback();
     bool startClickOnly();
     // Stops the transport and waits until the audio thread no longer touches
@@ -110,6 +113,7 @@ private:
     std::atomic<int> mArmed{-1};
     std::atomic<int64_t> mArmLatency{0};
     std::atomic<bool> mArmReference{false};
+    std::atomic<int64_t> mArmStopAt{-1};
 
     // Audio-thread state (published through atomics for status()).
     std::atomic<int64_t> mTransportFrame{0};

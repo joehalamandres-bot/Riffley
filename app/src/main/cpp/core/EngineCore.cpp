@@ -61,7 +61,8 @@ void EngineCore::stopAndWait() {
     }
 }
 
-bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference) {
+bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference,
+                                int64_t stopAtSongFrame) {
     if (track < 0 || track >= kMaxTracks) return false;
     stopAndWait();
     const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
@@ -70,6 +71,9 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
             captureReference);
     mArmed.store(track);
     mArmReference.store(captureReference);
+    // The take loses latencyFrames at its start when it is trimmed, so run on
+    // for that long (plus a block of margin) to keep the full length.
+    mArmStopAt.store(stopAtSongFrame >= 0 ? stopAtSongFrame + std::max<int64_t>(0, latencyFrames) + 1024 : -1);
     mArmLatency.store(latencyFrames);
     post(Command::CountIn);
     return true;
@@ -172,6 +176,7 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
     const int64_t countIn = mCountInFrames.load(std::memory_order_relaxed);
     const float clickVolume = mClickVolume.load(std::memory_order_relaxed);
     const bool captureReference = mArmReference.load(std::memory_order_relaxed);
+    const int64_t armStopAt = mArmStopAt.load(std::memory_order_relaxed);
     int64_t frame = mTransportFrame.load(std::memory_order_relaxed);
     int recordFromInput = (state == TransportState::Recording) ? 0 : -1;
 
@@ -223,6 +228,14 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
             setStateFromAudio(state);
             // Input arrives in blocks too: start at the matching point of this block.
             recordFromInput = static_cast<int>(static_cast<int64_t>(i + 1) * inputFrames / outputFrames);
+        } else if (state == TransportState::Recording && armStopAt >= 0 && frame - countIn >= armStopAt) {
+            // Record N bars: done. Keep this block's input first.
+            if (armed >= 0 && recordFromInput >= 0) {
+                mTracks[static_cast<size_t>(armed)].write(input + recordFromInput, inputFrames - recordFromInput);
+            }
+            finishRecordingAndIdle();
+            state = TransportState::Idle;
+            recordFromInput = -1;
         } else if (state == TransportState::Playing && mStopAtFrame >= 0 && frame >= mStopAtFrame) {
             finishRecordingAndIdle();
             state = TransportState::Idle;

@@ -51,12 +51,25 @@ public:
         const Buffer& b = mBuffers[mActive.load(std::memory_order_acquire)];
         const int64_t i = songFrame + b.offset;
         if (songFrame < 0 || i >= b.length.load(std::memory_order_relaxed)) return 0.0f;
+        const int64_t end = mPlayEnd.load(std::memory_order_relaxed);
+        if (end >= 0) {
+            if (songFrame >= end) return 0.0f;
+            // Short fade into the cut so it doesn't click.
+            const int64_t left = end - songFrame;
+            if (left < kCutFadeFrames) return b.data[static_cast<size_t>(i)] * static_cast<float>(left) / kCutFadeFrames;
+        }
         return b.data[static_cast<size_t>(i)];
     }
 
     // --- any thread ---
-    // Usable length of the take in frames.
+    // Length of the take as it plays, in frames (after any trim).
     int64_t lengthFrames() const;
+    // Length of the whole recorded take, ignoring the trim.
+    int64_t fullLengthFrames() const;
+    // Non-destructive trim: the take plays only up to `frames` (song frames).
+    // -1 plays it all. Safe on any thread.
+    void setPlayEnd(int64_t frames) { mPlayEnd.store(frames); }
+    int64_t playEnd() const { return mPlayEnd.load(); }
     // Frames captured so far by the recording in progress.
     int64_t recordedFrames() const;
     bool isRecording() const { return mRecording.load(std::memory_order_acquire); }
@@ -75,7 +88,9 @@ private:
         int64_t offset = 0;
     };
     Buffer mBuffers[2];
+    static constexpr int64_t kCutFadeFrames = 960;  // 20 ms at 48 kHz
     std::atomic<int> mActive{0};     // index of the take buffer
+    std::atomic<int64_t> mPlayEnd{-1};
     std::vector<float> mRef;
     std::atomic<int64_t> mRefLength{0};
     std::atomic<bool> mRecording{false};

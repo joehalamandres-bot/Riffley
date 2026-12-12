@@ -68,12 +68,12 @@ JNI_FN(void, nativeSetInputGainDb)(JNIEnv*, jobject, jlong h, jfloat db) {
 }
 
 JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, jint userOffsetMs,
-                                       jint maxSeconds, jboolean captureReference) {
+                                       jint maxSeconds, jboolean captureReference, jlong stopAtSongFrame) {
     if (!validTrack(track) || !engine(h)->hasInput()) return false;
     const int64_t latency = engine(h)->estimateRoundTripFrames(userOffsetMs);
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    return core.startRecording(track, latency, maxSeconds, captureReference);
+    return core.startRecording(track, latency, maxSeconds, captureReference, stopAtSongFrame);
 }
 
 JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h) {
@@ -262,4 +262,15 @@ JNI_FN(jboolean, nativeLoadReference)(JNIEnv* env, jobject, jlong h, jint track,
     core.stopAndWait();
     core.track(track).setReference(std::move(samples));
     return true;
+}
+
+// Trim: the take plays up to `frames` (-1 for all of it).
+JNI_FN(void, nativeSetPlayEnd)(JNIEnv*, jobject, jlong h, jint track, jlong frames) {
+    if (!validTrack(track)) return;
+    engine(h)->core().track(track).setPlayEnd(frames);
+}
+
+JNI_FN(jlong, nativeFullLength)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return 0;
+    return engine(h)->core().track(track).fullLengthFrames();
 }
