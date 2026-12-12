@@ -1,0 +1,111 @@
+package com.riffley.app.data
+
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+/** A note as it was hummed: exact times and pitch with cents. */
+data class HumNote(val start: Double, val end: Double, val pitch: Float)
+
+/** A note ready to play: snapped to the key and the grid. */
+data class PlayedNote(val start: Double, val end: Double, val midi: Int)
+
+enum class Scale(val label: String, val degrees: Set<Int>) {
+    Major("Major", setOf(0, 2, 4, 5, 7, 9, 11)),
+    Minor("Minor", setOf(0, 2, 3, 5, 7, 8, 10)),
+    Chromatic("Any note", (0..11).toSet()),
+}
+
+val NOTE_NAMES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+
+fun noteName(midi: Int): String = NOTE_NAMES[((midi % 12) + 12) % 12] + (floor(midi / 12.0).toInt() - 1)
+
+/** Quantize choices, in beats (0 = off). */
+val QUANTIZE_OPTIONS = listOf(0.0 to "Off", 1.0 to "1/4", 0.5 to "1/8", 0.25 to "1/16")
+
+/**
+ * Turns hummed notes into playable ones: pitch locked to the nearest note of
+ * the key (like autotune), timing snapped to the beat grid, octave shifted.
+ */
+object NoteShaper {
+    /** Nearest MIDI note to [pitch] that is in [scale] with root [keyRoot] (0 = C). */
+    fun snap(pitch: Float, keyRoot: Int, scale: Scale): Int {
+        val nearest = pitch.roundToInt()
+        var best = nearest
+        var bestDistance = Float.MAX_VALUE
+        for (candidate in nearest - 2..nearest + 2) {
+            val degree = ((candidate - keyRoot) % 12 + 12) % 12
+            if (degree !in scale.degrees) continue
+            val d = abs(candidate - pitch)
+            if (d < bestDistance) {
+                bestDistance = d
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    fun shape(
+        notes: List<HumNote>,
+        keyRoot: Int,
+        scale: Scale,
+        quantizeBeats: Double,
+        bpm: Int,
+        octaveShift: Int,
+    ): List<PlayedNote> {
+        val grid = if (quantizeBeats > 0) quantizeBeats * 60.0 / bpm else 0.0
+        val shaped = notes.map { n ->
+            var start = n.start
+            var end = n.end
+            if (grid > 0) {
+                start = (start / grid).roundToInt() * grid
+                end = (end / grid).roundToInt() * grid
+                if (end <= start) end = start + grid
+            }
+            PlayedNote(start.coerceAtLeast(0.0), end, snap(n.pitch, keyRoot, scale) + 12 * octaveShift)
+        }.sortedWith(compareBy<PlayedNote> { it.start }.thenByDescending { it.end - it.start })
+
+        // One note at a time: drop notes that land on the same start, trim overlaps.
+        val out = ArrayList<PlayedNote>(shaped.size)
+        for (n in shaped) {
+            val last = out.lastOrNull()
+            if (last != null && n.start <= last.start + 1e-9) continue
+            if (last != null && last.end > n.start) out[out.size - 1] = last.copy(end = n.start)
+            out.add(n)
+        }
+        return out
+    }
+
+    /** Best-fitting major or minor key for the notes, weighting by length. Returns (root, scale). */
+    fun guessKey(notes: List<HumNote>): Pair<Int, Scale> {
+        if (notes.isEmpty()) return 0 to Scale.Major
+        val weight = DoubleArray(12)
+        for (n in notes) weight[((n.pitch.roundToInt() % 12) + 12) % 12] += n.end - n.start
+        var best = 0 to Scale.Major
+        var bestScore = -1.0
+        for (scale in listOf(Scale.Major, Scale.Minor)) {
+            for (root in 0..11) {
+                var score = 0.0
+                for (pc in 0..11) if (((pc - root + 12) % 12) in scale.degrees) score += weight[pc]
+                // Favour keys whose root is actually sung.
+                score += 0.3 * weight[root]
+                if (score > bestScore + 1e-9) {
+                    bestScore = score
+                    best = root to scale
+                }
+            }
+        }
+        return best
+    }
+
+    /** Flattens notes for the native engine: (start, end, midi) triples. */
+    fun toEngine(notes: List<PlayedNote>): FloatArray {
+        val out = FloatArray(notes.size * 3)
+        notes.forEachIndexed { i, n ->
+            out[i * 3] = n.start.toFloat()
+            out[i * 3 + 1] = n.end.toFloat()
+            out[i * 3 + 2] = n.midi.toFloat()
+        }
+        return out
+    }
+}

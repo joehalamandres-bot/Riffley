@@ -129,6 +129,13 @@ fun RecorderScreen(viewModel: RiffleyViewModel, onAskMic: () -> Unit) {
             )
             TrackLane(state, onDelete = viewModel::deleteTake, onMicGain = viewModel::setMicGain)
             TransportRow(state, onRecord = viewModel::onRecordPressed, onPlay = viewModel::onPlayPressed)
+            HumTestCard(
+                state = state,
+                onRecord = viewModel::onHumRecordPressed,
+                onChange = viewModel::updateHum,
+                onGuessKey = viewModel::guessKey,
+                onDelete = viewModel::deleteHum,
+            )
             ClickSettingsCard(
                 settings = state.settings,
                 onVolume = viewModel::setClickVolume,
@@ -317,7 +324,7 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (Int) -> Unit) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
-    val recording = state.transport == Transport.Recording
+    val recording = state.transport == Transport.Recording && state.recordingTrack == GUITAR_TRACK
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -578,7 +585,7 @@ private fun ClickSettingsCard(
 }
 
 @Composable
-private fun SwitchRow(title: String, caption: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, caption: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title)
@@ -591,7 +598,7 @@ private fun SwitchRow(title: String, caption: String?, checked: Boolean, onChang
 // ---------------------------------------------------------------- bits
 
 @Composable
-private fun RCard(content: @Composable () -> Unit) {
+internal fun RCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -602,11 +609,11 @@ private fun RCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Label(text: String) {
+internal fun Label(text: String) {
     Text(text, color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
 }
 
-private fun formatTime(seconds: Double): String {
+internal fun formatTime(seconds: Double): String {
     val total = seconds.toInt()
     return "%d:%02d".format(total / 60, total % 60)
 }

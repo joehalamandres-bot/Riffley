@@ -61,13 +61,15 @@ void EngineCore::stopAndWait() {
     }
 }
 
-bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds) {
+bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference) {
     if (track < 0 || track >= kMaxTracks) return false;
     stopAndWait();
     const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
     mTracks[static_cast<size_t>(track)].prepareRecording(
-            static_cast<int64_t>(seconds) * mSampleRate + std::max<int64_t>(0, latencyFrames));
+            static_cast<int64_t>(seconds) * mSampleRate + std::max<int64_t>(0, latencyFrames),
+            captureReference);
     mArmed.store(track);
+    mArmReference.store(captureReference);
     mArmLatency.store(latencyFrames);
     post(Command::CountIn);
     return true;
@@ -89,6 +91,7 @@ bool EngineCore::startClickOnly() {
 int64_t EngineCore::songLengthFrames() const {
     int64_t longest = 0;
     for (const Track& t : mTracks) longest = std::max(longest, t.lengthFrames());
+    for (const NoteTrack& n : mNoteTracks) longest = std::max(longest, n.lengthFrames());
     return longest;
 }
 
@@ -121,6 +124,7 @@ void EngineCore::applyCommand(Command command) {
     mRunBeatsPerBar = mBeatsPerBar.load();
     mTransportFrame.store(0);
     mStopAtFrame = -1;
+    for (NoteTrack& n : mNoteTracks) n.reset();
     switch (command) {
         case Command::CountIn: {
             const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
@@ -167,6 +171,7 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
     const int armed = mArmed.load(std::memory_order_relaxed);
     const int64_t countIn = mCountInFrames.load(std::memory_order_relaxed);
     const float clickVolume = mClickVolume.load(std::memory_order_relaxed);
+    const bool captureReference = mArmReference.load(std::memory_order_relaxed);
     int64_t frame = mTransportFrame.load(std::memory_order_relaxed);
     int recordFromInput = (state == TransportState::Recording) ? 0 : -1;
 
@@ -192,13 +197,23 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
             for (int t = 0; t < kMaxTracks; ++t) {
                 if (t == armed) continue;  // never play back what we are recording
                 const Track& track = mTracks[static_cast<size_t>(t)];
-                if (track.muted.load(std::memory_order_relaxed)) continue;
-                mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+                if (!track.muted.load(std::memory_order_relaxed)) {
+                    mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+                }
+            }
+            for (int t = 0; t < kMaxTracks; ++t) {
+                if (t == armed) continue;
+                NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
+                if (notes.muted.load(std::memory_order_relaxed)) continue;
+                mix += notes.render(songFrame);
             }
         }
         if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
 
         mix = std::clamp(mix, -1.0f, 1.0f);
+        if (state == TransportState::Recording && captureReference) {
+            mTracks[static_cast<size_t>(armed)].writeReference(mix);
+        }
         for (int c = 0; c < channels; ++c) output[i * channels + c] = mix;
 
         if (state != TransportState::Idle) ++frame;

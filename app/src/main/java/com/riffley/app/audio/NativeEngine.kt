@@ -1,5 +1,7 @@
 package com.riffley.app.audio
 
+import com.riffley.app.data.HumNote
+
 /** Transport states, matching riffley::TransportState in the native engine. */
 enum class Transport { Idle, ClickOnly, CountIn, Recording, Playing;
 
@@ -7,6 +9,17 @@ enum class Transport { Idle, ClickOnly, CountIn, Recording, Playing;
         fun fromNative(value: Int): Transport = entries.getOrElse(value) { Idle }
     }
 }
+
+/** Result of analysing a hum take. */
+data class HumAnalysis(
+    val notes: List<HumNote>,
+    val frameSeconds: Double,
+    /** MIDI pitch per frame, 0 where there was no pitch. */
+    val pitchTrack: FloatArray,
+    val echoReductionDb: Float,
+    val delayMs: Float,
+    val echoCancelled: Boolean,
+)
 
 /** A snapshot of the native engine, read many times a second by the UI. */
 data class EngineStatus(
@@ -34,7 +47,9 @@ class NativeEngine {
     private val statusBuffer = DoubleArray(10)
 
     /** Opens the audio streams. [withInput] needs the RECORD_AUDIO permission. */
-    fun start(withInput: Boolean): Boolean = nativeStart(handle, withInput)
+    /** [phoneEchoCancel] opens the mic in voice-call mode, which turns on the phone's own echo canceller. */
+    fun start(withInput: Boolean, phoneEchoCancel: Boolean = false): Boolean =
+        nativeStart(handle, withInput, phoneEchoCancel)
     fun stop() = nativeStop(handle)
     val hasInput: Boolean get() = nativeHasInput(handle)
 
@@ -46,8 +61,9 @@ class NativeEngine {
     fun setClickWhilePlaying(on: Boolean) = nativeSetClickWhilePlaying(handle, on)
     fun setInputGainDb(db: Float) = nativeSetInputGainDb(handle, db)
 
-    fun startRecording(track: Int, latencyOffsetMs: Int, maxSeconds: Int): Boolean =
-        nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds)
+    /** [captureReference] keeps what was played during the take, so it can be removed from the mic later. */
+    fun startRecording(track: Int, latencyOffsetMs: Int, maxSeconds: Int, captureReference: Boolean = false): Boolean =
+        nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference)
     fun startPlayback(): Boolean = nativeStartPlayback(handle)
     fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
     fun stopTransport() = nativeStopTransport(handle)
@@ -79,6 +95,34 @@ class NativeEngine {
     fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     fun clearTrack(track: Int) = nativeClearTrack(handle, track)
+    fun saveTrack(track: Int, path: String): Boolean = nativeSaveTrack(handle, track, path)
+    fun saveReference(track: Int, path: String): Boolean = nativeSaveReference(handle, track, path)
+    fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
+    fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
+        nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
+
+    /** Notes as (start s, end s, MIDI pitch) triples. Stops the transport. */
+    fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
+
+    /**
+     * Removes the playback from the hum take on [rawTrack], puts the cleaned
+     * audio on [cleanTrack] and finds the notes. Takes a few seconds: call off
+     * the main thread.
+     */
+    fun analyzeHum(rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): HumAnalysis? {
+        val a = nativeAnalyzeHum(handle, rawTrack, cleanTrack, cancelEcho)
+        if (a.size < 5) return null
+        val count = a[0].toInt()
+        val notes = List(count) { i -> HumNote(a[5 + i * 3].toDouble(), a[6 + i * 3].toDouble(), a[7 + i * 3]) }
+        return HumAnalysis(
+            notes = notes,
+            frameSeconds = a[1].toDouble(),
+            pitchTrack = a.copyOfRange(5 + count * 3, a.size),
+            echoReductionDb = a[2],
+            delayMs = a[3],
+            echoCancelled = a[4] > 0.5f,
+        )
+    }
 
     fun release() {
         if (handle != 0L) {
@@ -89,7 +133,7 @@ class NativeEngine {
 
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(h: Long)
-    private external fun nativeStart(h: Long, withInput: Boolean): Boolean
+    private external fun nativeStart(h: Long, withInput: Boolean, phoneEchoCancel: Boolean): Boolean
     private external fun nativeStop(h: Long)
     private external fun nativeHasInput(h: Long): Boolean
     private external fun nativeSetTempo(h: Long, bpm: Double)
@@ -99,7 +143,7 @@ class NativeEngine {
     private external fun nativeSetClickWhileRecording(h: Long, on: Boolean)
     private external fun nativeSetClickWhilePlaying(h: Long, on: Boolean)
     private external fun nativeSetInputGainDb(h: Long, db: Float)
-    private external fun nativeStartRecording(h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int): Boolean
+    private external fun nativeStartRecording(h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int, captureReference: Boolean): Boolean
     private external fun nativeStartPlayback(h: Long): Boolean
     private external fun nativeStartClickOnly(h: Long): Boolean
     private external fun nativeStopTransport(h: Long)
@@ -109,6 +153,12 @@ class NativeEngine {
     private external fun nativeCommitTake(h: Long, track: Int, path: String): Boolean
     private external fun nativeLoadTrack(h: Long, track: Int, path: String): Boolean
     private external fun nativeClearTrack(h: Long, track: Int)
+    private external fun nativeSaveTrack(h: Long, track: Int, path: String): Boolean
+    private external fun nativeSaveReference(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
+    private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
+    private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 
     companion object {
         init {

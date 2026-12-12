@@ -6,7 +6,14 @@
 
 namespace riffley {
 
-void Track::prepareRecording(int64_t capacityFrames) {
+void Track::prepareRecording(int64_t capacityFrames, bool withReference) {
+    if (withReference) {
+        mRef.assign(static_cast<size_t>(capacityFrames), 0.0f);
+    } else {
+        mRef.clear();
+        mRef.shrink_to_fit();
+    }
+    mRefLength.store(0);
     Buffer& rec = mBuffers[1 - mActive.load()];
     // assign() writes every sample, so the pages are resident before the
     // audio thread touches them.
@@ -30,6 +37,8 @@ void Track::compact() {
     }
     take.data.resize(static_cast<size_t>(take.length.load()));
     take.data.shrink_to_fit();
+    mRef.resize(static_cast<size_t>(mRefLength.load()));
+    mRef.shrink_to_fit();
     Buffer& spare = mBuffers[1 - active];
     spare.data.clear();
     spare.data.shrink_to_fit();
@@ -45,6 +54,9 @@ void Track::setTake(std::vector<float>&& samples) {
 }
 
 void Track::clear() {
+    mRef.clear();
+    mRef.shrink_to_fit();
+    mRefLength.store(0);
     for (Buffer& b : mBuffers) {
         b.data.clear();
         b.data.shrink_to_fit();
@@ -58,6 +70,16 @@ std::vector<float> Track::takeCopy() const {
     const int64_t len = take.length.load();
     if (len <= take.offset) return {};
     return std::vector<float>(take.data.begin() + take.offset, take.data.begin() + len);
+}
+
+std::vector<float> Track::referenceCopy() const {
+    const int64_t n = mRefLength.load();
+    return std::vector<float>(mRef.begin(), mRef.begin() + n);
+}
+
+void Track::setReference(std::vector<float>&& samples) {
+    mRef = std::move(samples);
+    mRefLength.store(static_cast<int64_t>(mRef.size()));
 }
 
 void Track::beginRecording(int64_t latencyFrames) {

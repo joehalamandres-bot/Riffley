@@ -21,7 +21,9 @@ public:
     ~OboeEngine() override;
 
     // Open and start the streams. withInput needs the RECORD_AUDIO permission.
-    bool start(bool withInput);
+    // phoneEchoCancel: open the mic in voice-call mode, which turns on the
+    // phone's own echo canceller (and usually its automatic gain).
+    bool start(bool withInput, bool phoneEchoCancel = false);
     void stop();
     bool hasInput() const { return mIn != nullptr; }
 
@@ -36,7 +38,7 @@ public:
     void onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error) override;
 
 private:
-    bool openStreams(bool withInput);
+    bool openStreams(bool withInput, bool phoneEchoCancel);
     void closeStreams();
     void updateOutputLatency();
 
@@ -46,6 +48,7 @@ private:
     std::shared_ptr<OboeEngine> mSelf;  // non-owning, for Oboe's shared_ptr callbacks
     std::vector<float> mInputBuffer;
     bool mWantInput = false;
+    bool mPhoneEchoCancel = false;
     EngineCore mCore;
 };
 

@@ -2,10 +2,12 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include "OboeEngine.h"
+#include "core/HumAnalyzer.h"
 #include "core/WavFile.h"
 
 using riffley::EngineCore;
@@ -31,8 +33,8 @@ JNI_FN(jlong, nativeCreate)(JNIEnv*, jobject) {
 
 JNI_FN(void, nativeDestroy)(JNIEnv*, jobject, jlong h) { delete engine(h); }
 
-JNI_FN(jboolean, nativeStart)(JNIEnv*, jobject, jlong h, jboolean withInput) {
-    return engine(h)->start(withInput);
+JNI_FN(jboolean, nativeStart)(JNIEnv*, jobject, jlong h, jboolean withInput, jboolean phoneEchoCancel) {
+    return engine(h)->start(withInput, phoneEchoCancel);
 }
 
 JNI_FN(void, nativeStop)(JNIEnv*, jobject, jlong h) { engine(h)->stop(); }
@@ -66,12 +68,12 @@ JNI_FN(void, nativeSetInputGainDb)(JNIEnv*, jobject, jlong h, jfloat db) {
 }
 
 JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, jint userOffsetMs,
-                                       jint maxSeconds) {
+                                       jint maxSeconds, jboolean captureReference) {
     if (!validTrack(track) || !engine(h)->hasInput()) return false;
     const int64_t latency = engine(h)->estimateRoundTripFrames(userOffsetMs);
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    return core.startRecording(track, latency, maxSeconds);
+    return core.startRecording(track, latency, maxSeconds, captureReference);
 }
 
 JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h) {
@@ -152,4 +154,112 @@ JNI_FN(void, nativeClearTrack)(JNIEnv*, jobject, jlong h, jint track) {
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();
     core.track(track).clear();
+}
+
+JNI_FN(void, nativeSetTrackMuted)(JNIEnv*, jobject, jlong h, jint track, jboolean audioMuted, jboolean notesMuted) {
+    if (!validTrack(track)) return;
+    engine(h)->core().track(track).muted.store(audioMuted);
+    engine(h)->core().notes(track).muted.store(notesMuted);
+}
+
+JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> take;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        take = core.track(track).takeCopy();
+    }
+    return riffley::writeWavMono(toString(env, path), take, core.sampleRate());
+}
+
+// notes: [startSeconds, endSeconds, midiPitch] per note.
+JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
+    if (!validTrack(track)) return;
+    EngineCore& core = engine(h)->core();
+    const jsize n = env->GetArrayLength(notes) / 3;
+    std::vector<float> raw(static_cast<size_t>(n) * 3);
+    env->GetFloatArrayRegion(notes, 0, n * 3, raw.data());
+    std::vector<riffley::Note> out;
+    const double rate = core.sampleRate();
+    for (jsize i = 0; i < n; ++i) {
+        const int64_t start = std::llround(raw[i * 3] * rate);
+        const int64_t end = std::llround(raw[i * 3 + 1] * rate);
+        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(raw[i * 3 + 2]))});
+    }
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(std::clamp(instrument, 0, 2)),
+                               core.sampleRate());
+}
+
+// After a hum take on rawTrack: removes the playback, writes the cleaned
+// audio to cleanTrack and returns
+// [noteCount, frameSeconds, echoReductionDb, delayMs, echoCancelled,
+//  notes (start, end, pitch) x noteCount, pitch track...].
+JNI_FN(jfloatArray, nativeAnalyzeHum)(JNIEnv* env, jobject, jlong h, jint rawTrack, jint cleanTrack,
+                                       jboolean cancelEcho) {
+    if (!validTrack(rawTrack) || !validTrack(cleanTrack)) return env->NewFloatArray(0);
+    EngineCore& core = engine(h)->core();
+    std::vector<float> mic, ref;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        core.stopAndWait();
+        core.track(rawTrack).compact();
+        mic = core.track(rawTrack).takeCopy();
+        ref = core.track(rawTrack).referenceCopy();
+    }
+    riffley::HumOptions options;
+    options.cancelEcho = cancelEcho;
+    riffley::HumAnalysis a = riffley::analyzeHum(mic, ref, core.sampleRate(), options);
+
+    // Bring the cleaned hum up to a comfortable level for listening.
+    float peak = 0.0f;
+    for (float v : a.cleaned) peak = std::max(peak, std::fabs(v));
+    if (peak > 1e-4f) {
+        const float g = std::min(20.0f, 0.8f / peak);
+        for (float& v : a.cleaned) v *= g;
+    }
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        core.stopAndWait();
+        core.track(cleanTrack).setTake(std::move(a.cleaned));
+    }
+
+    std::vector<float> out = {static_cast<float>(a.notes.size()), static_cast<float>(a.frameSeconds),
+                              a.echoReductionDb, a.delayMs, a.echoCancelled ? 1.0f : 0.0f};
+    for (const riffley::HumNote& n : a.notes) {
+        out.push_back(static_cast<float>(n.start));
+        out.push_back(static_cast<float>(n.end));
+        out.push_back(n.pitch);
+    }
+    out.insert(out.end(), a.pitchTrack.begin(), a.pitchTrack.end());
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(out.size()));
+    env->SetFloatArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+    return result;
+}
+
+// The playback captured with a hum take, saved so the take can be analysed
+// again after the app restarts.
+JNI_FN(jboolean, nativeSaveReference)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> ref;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        ref = core.track(track).referenceCopy();
+    }
+    if (ref.empty()) return false;
+    return riffley::writeWavMono(toString(env, path), ref, core.sampleRate());
+}
+
+JNI_FN(jboolean, nativeLoadReference)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> samples;
+    if (!riffley::readWavMono(toString(env, path), core.sampleRate(), samples)) return false;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setReference(std::move(samples));
+    return true;
 }

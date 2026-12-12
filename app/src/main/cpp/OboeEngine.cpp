@@ -15,11 +15,12 @@ OboeEngine::OboeEngine() : mSelf(this, [](OboeEngine*) {}) {}
 
 OboeEngine::~OboeEngine() { stop(); }
 
-bool OboeEngine::start(bool withInput) {
+bool OboeEngine::start(bool withInput, bool phoneEchoCancel) {
     std::lock_guard<std::mutex> lock(mStreamLock);
     mWantInput = withInput;
+    mPhoneEchoCancel = phoneEchoCancel;
     closeStreams();
-    return openStreams(withInput);
+    return openStreams(withInput, phoneEchoCancel);
 }
 
 void OboeEngine::stop() {
@@ -27,7 +28,7 @@ void OboeEngine::stop() {
     closeStreams();
 }
 
-bool OboeEngine::openStreams(bool withInput) {
+bool OboeEngine::openStreams(bool withInput, bool phoneEchoCancel) {
     oboe::AudioStreamBuilder out;
     out.setDirection(oboe::Direction::Output)
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
@@ -56,9 +57,10 @@ bool OboeEngine::openStreams(bool withInput) {
     if (withInput) {
         // Unprocessed = no automatic gain or noise suppression, best for
         // instruments. Not every phone has it, so fall back step by step.
-        const oboe::InputPreset presets[] = {oboe::InputPreset::Unprocessed,
-                                             oboe::InputPreset::VoiceRecognition,
-                                             oboe::InputPreset::Generic};
+        std::vector<oboe::InputPreset> presets;
+        if (phoneEchoCancel) presets.push_back(oboe::InputPreset::VoiceCommunication);
+        presets.insert(presets.end(), {oboe::InputPreset::Unprocessed, oboe::InputPreset::VoiceRecognition,
+                                       oboe::InputPreset::Generic});
         for (oboe::InputPreset preset : presets) {
             oboe::AudioStreamBuilder in;
             in.setDirection(oboe::Direction::Input)
@@ -164,7 +166,7 @@ void OboeEngine::onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error
     std::lock_guard<std::mutex> lock(mStreamLock);
     if (stream != mOut.get() && stream != mIn.get()) return;  // already handled
     closeStreams();
-    openStreams(mWantInput);
+    openStreams(mWantInput, mPhoneEchoCancel);
 }
 
 }  // namespace riffley
