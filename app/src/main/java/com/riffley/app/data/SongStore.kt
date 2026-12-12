@@ -1,0 +1,50 @@
+package com.riffley.app.data
+
+import android.content.Context
+import java.io.File
+
+/** Tempo, metre and click settings of a song. */
+data class SongSettings(
+    val bpm: Int = 90,
+    val beatsPerBar: Int = 4,
+    val countInBars: Int = 1,
+    val clickVolume: Float = 0.8f,
+    /** Off by default: without headphones the phone mic would record the click. */
+    val clickWhileRecording: Boolean = false,
+    val clickWhilePlaying: Boolean = true,
+    /** Manual nudge on top of the measured latency, in ms. Positive moves the take earlier. */
+    val latencyOffsetMs: Int = 0,
+)
+
+/**
+ * Stores the current song on the phone: its settings and one WAV file per
+ * track. Step 1 has a single song; a song list can be built on this later.
+ */
+class SongStore(context: Context, songId: String = "current") {
+    private val prefs = context.getSharedPreferences("song_$songId", Context.MODE_PRIVATE)
+    private val dir = File(context.filesDir, "songs/$songId").apply { mkdirs() }
+
+    fun trackFile(track: Int): File = File(dir, "track${track + 1}.wav")
+
+    fun load(): SongSettings = SongSettings(
+        bpm = prefs.getInt("bpm", 90),
+        beatsPerBar = prefs.getInt("beatsPerBar", 4),
+        countInBars = prefs.getInt("countInBars", 1),
+        clickVolume = prefs.getFloat("clickVolume", 0.8f),
+        clickWhileRecording = prefs.getBoolean("clickWhileRecording", false),
+        clickWhilePlaying = prefs.getBoolean("clickWhilePlaying", true),
+        latencyOffsetMs = prefs.getInt("latencyOffsetMs", 0),
+    )
+
+    fun save(s: SongSettings) {
+        prefs.edit()
+            .putInt("bpm", s.bpm)
+            .putInt("beatsPerBar", s.beatsPerBar)
+            .putInt("countInBars", s.countInBars)
+            .putFloat("clickVolume", s.clickVolume)
+            .putBoolean("clickWhileRecording", s.clickWhileRecording)
+            .putBoolean("clickWhilePlaying", s.clickWhilePlaying)
+            .putInt("latencyOffsetMs", s.latencyOffsetMs)
+            .apply()
+    }
+}

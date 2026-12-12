@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Riffley" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/riffley_background</item>
+        <item name="android:statusBarColor">@color/riffley_background</item>
+        <item name="android:navigationBarColor">@color/riffley_background</item>
+    </style>
+</resources>
