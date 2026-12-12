@@ -11,6 +11,7 @@
 #include "core/Metronome.h"
 #include "core/HumAnalyzer.h"
 #include "core/Synth.h"
+#include "core/Tuner.h"
 #include "core/WavFile.h"
 #include <random>
 
@@ -437,9 +438,33 @@ static void testDrumTrackPlaysHitsOnTime() {
     CHECK(core.songLengthFrames() == 481);
 }
 
+// The tuner reads guitar strings to within a cent, from the engine's recent
+// mic input, and stays quiet on silence.
+static void testTunerFindsStringPitches() {
+    const double twoPi = 6.283185307179586;
+    for (double hz : {82.41, 110.0, 146.83, 196.0, 246.94, 329.63, 440.0}) {
+        EngineCore core;
+        std::vector<float> in(480), out(960);
+        double phase = 0.0;
+        for (int block = 0; block < 20; ++block) {
+            for (float& v : in) {
+                phase += twoPi * hz / kRate;
+                v = static_cast<float>(0.3 * std::sin(phase) + 0.2 * std::sin(2 * phase) + 0.1 * std::sin(3 * phase));
+            }
+            core.render(in.data(), 480, out.data(), 480, 2);
+        }
+        const float got = detectTunerPitch(core.recentInput(4800), kRate);
+        const double cents = 1200.0 * std::log2(got / hz);
+        CHECK(std::fabs(cents) < 1.0);
+        if (std::fabs(cents) >= 1.0) std::printf("tuner: %.2f Hz read as %.2f Hz\n", hz, got);
+    }
+    CHECK(detectTunerPitch(std::vector<float>(4800, 0.0f), kRate) == 0.0f);
+}
+
 int main() {
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();
+    testTunerFindsStringPitches();
     testOctaveFoldingFixesRandomLines();
     testHumWithOctaveErrorFramesGivesRightNotes();
     testRecordNBarsStopsByItself();

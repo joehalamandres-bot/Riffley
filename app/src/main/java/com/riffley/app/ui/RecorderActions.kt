@@ -49,6 +49,10 @@ interface RecorderActions {
     /** Track volume, 0..MAX_VOLUME (1 = as recorded). */
     fun setVolume(lane: Lane, volume: Float)
 
+    // Tuner (listens to the mic; only while nothing is playing)
+    fun openTuner()
+    fun closeTuner()
+
     // Drums
     /** Open the drum finder and start the song so you can tap along. */
     fun openDrumFinder()

@@ -14,6 +14,7 @@ import com.riffley.app.data.DrumTap
 import com.riffley.app.data.Groove
 import com.riffley.app.data.GrooveLibrary
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
 import com.riffley.app.data.Levels
@@ -785,5 +786,38 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             updateDrums { it.copy(tapping = false) }
             applyMutes()
         }
+    }
+
+    // ---- tuner ----
+
+    private var tunerJob: Job? = null
+
+    override fun openTuner() {
+        if (!_state.value.micReady) {
+            _state.update { it.copy(message = "The tuner needs the microphone.") }
+            return
+        }
+        engine.stopTransport()
+        _state.update { it.copy(tuner = TunerUiState(open = true)) }
+        tunerJob?.cancel()
+        tunerJob = viewModelScope.launch {
+            val recent = ArrayDeque<Float>()
+            while (isActive) {
+                val hz = withContext(Dispatchers.Default) { engine.tunerPitch() }
+                recent.addLast(hz)
+                if (recent.size > 5) recent.removeFirst()
+                val reading = Tuning.reading(Tuning.smooth(recent.toList()))
+                _state.update {
+                    it.copy(tuner = it.tuner.copy(reading = reading, nearestString = reading?.let { r -> Tuning.nearestString(r.midi) } ?: -1))
+                }
+                delay(60)
+            }
+        }
+    }
+
+    override fun closeTuner() {
+        tunerJob?.cancel()
+        tunerJob = null
+        _state.update { it.copy(tuner = TunerUiState()) }
     }
 }
