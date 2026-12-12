@@ -5,7 +5,21 @@ package com.riffley.app.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.riffley.app.ui.theme.Background
+import com.riffley.app.ui.theme.Cream
+import com.riffley.app.ui.theme.CutHandle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -109,72 +123,145 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         }
     }
 
+    // The finder owns playback and its own Stop button while the pads are open.
+    if (state.drums.finderOpen) {
+        androidx.activity.compose.BackHandler(onBack = actions::closeDrumFinder)
+        Scaffold(
+            containerColor = Background,
+            snackbarHost = { SnackbarHost(snackbar) },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(Spacing.l)) {
+                DrumCard(state, actions)
+            }
+        }
+        return
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // Keep the visual click in view even when recording from further down the page.
+        topBar = {
+            if (locked) {
+                Box(Modifier.statusBarsPadding().padding(horizontal = Spacing.xl)) {
+                    MetronomeCard(state, onClick = actions::onMetronomePressed)
+                }
+            }
+        },
+        bottomBar = {
+            Column(
+                Modifier.fillMaxWidth().background(Background).navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.transport == Transport.Idle) {
+                    state.undoLabel?.let { label ->
+                        TextButton(onClick = actions::undo) { Text(label) }
+                    }
+                }
+                TransportRow(
+                    state,
+                    onRecord = actions::onRecordPressed,
+                    onPlay = actions::onPlayPressed,
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.xl, vertical = Spacing.l),
-            verticalArrangement = Arrangement.spacedBy(Spacing.l),
-        ) {
-            Header()
-            if (state.engineReady && !state.micReady) MicCard(onAskMic)
-            MetronomeCard(state, onClick = actions::onMetronomePressed)
-            TempoCard(
-                settings = state.settings,
-                locked = locked,
-                onNudge = actions::nudgeBpm,
-                onBpm = actions::setBpm,
-                onTap = { actions.tapTempo(System.currentTimeMillis()) },
-                onBeats = actions::setBeatsPerBar,
-                onCountIn = actions::setCountInBars,
-                onRecordBars = actions::setRecordBars,
-            )
-            TrackLane(
-                state,
-                onMute = actions::toggleMute,
-                onSolo = actions::toggleSolo,
-                onVolume = actions::setVolume,
-                onDelete = actions::deleteTake,
-                onMicGain = actions::setMicGain,
-                onTrimAt = actions::trimAt,
-                onUndoTrim = actions::undoTrim,
-                onUndo = actions::undo,
-            )
-            TransportRow(state, onRecord = actions::onRecordPressed, onPlay = actions::onPlayPressed)
-            HumTestCard(
-                state = state,
-                onRecord = actions::onHumRecordPressed,
-                onChange = actions::updateHum,
-                onGuessKey = actions::guessKey,
-                onDelete = actions::deleteHum,
-                onMute = actions::toggleMute,
-                onSolo = actions::toggleSolo,
-                onVolume = actions::setVolume,
-            )
-            DrumCard(state, actions)
-            TunerCard(state, actions)
-            ClickSettingsCard(
-                settings = state.settings,
-                onVolume = actions::setClickVolume,
-                onClickWhileRecording = actions::setClickWhileRecording,
-                onClickWhilePlaying = actions::setClickWhilePlaying,
-                onLatency = actions::setLatencyOffset,
-            )
-            Spacer(Modifier.height(Spacing.xxxl))
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            // Leave room below the tracks rather than stretching both gaps around the beat lights.
+            // Taller content can still use the entire viewport before it needs to scroll.
+            val minimumContentHeight = maxHeight * 0.8f
+            var humOpen by rememberSaveable { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = minimumContentHeight).padding(horizontal = Spacing.xxl, vertical = Spacing.xl),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Header(hasTake = state.take.hasAudio || state.hum.hasTake || state.drums.chosen != null)
+                        if (!state.tuner.open && state.transport == Transport.Idle) {
+                            TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner") }
+                        }
+                    }
+                    if (state.tuner.open) TunerCard(state, actions)
+                    TempoCard(
+                        settings = state.settings,
+                        locked = locked,
+                        onNudge = actions::nudgeBpm,
+                        onBpm = actions::setBpm,
+                        onTap = { actions.tapTempo(System.currentTimeMillis()) },
+                        onBeats = actions::setBeatsPerBar,
+                        onCountIn = actions::setCountInBars,
+                        onRecordBars = actions::setRecordBars,
+                    ) {
+                        ClickSettingsCard(
+                            settings = state.settings,
+                            onVolume = actions::setClickVolume,
+                            onClickWhileRecording = actions::setClickWhileRecording,
+                            onClickWhilePlaying = actions::setClickWhilePlaying,
+                            onLatency = actions::setLatencyOffset,
+                        )
+                    }
+                    if (state.engineReady && !state.micReady) MicCard(onAskMic)
+                }
+                if (!locked) MetronomeCard(state, onClick = actions::onMetronomePressed)
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                    TrackLane(
+                        state,
+                        onMute = actions::toggleMute,
+                        onSolo = actions::toggleSolo,
+                        onVolume = actions::setVolume,
+                        onDelete = actions::deleteTake,
+                        onMicGain = actions::setMicGain,
+                        onTrimAt = actions::trimAt,
+                        onUndoTrim = actions::undoTrim,
+                    )
+                    if (state.drums.chosen != null) {
+                        DrumCard(state, actions)
+                    } else if (state.transport == Transport.Idle) {
+                        TextButton(onClick = actions::openDrumFinder, enabled = state.drums.ready) {
+                            Text("+  Find a beat")
+                        }
+                    }
+                    if (state.take.hasAudio || state.hum.hasTake || state.hum.analysing) {
+                        if (state.hum.hasTake || state.hum.analysing) {
+                            TrackHeading(state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen }) {
+                                MelodyStrip(state)
+                            }
+                        } else {
+                            TextButton(onClick = { humOpen = !humOpen }) {
+                                Text(if (humOpen) "Hide melody" else "+  Hum a part")
+                            }
+                        }
+                        if (humOpen) {
+                            HumTestCard(
+                                state = state,
+                                onRecord = actions::onHumRecordPressed,
+                                onChange = actions::updateHum,
+                                onGuessKey = actions::guessKey,
+                                onDelete = actions::deleteHum,
+                                onMute = actions::toggleMute,
+                                onSolo = actions::toggleSolo,
+                                onVolume = actions::setVolume,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun Header() {
+private fun Header(hasTake: Boolean) {
     Column {
-        Text("Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Accent)
-        Text("Song 1  ·  start with your guitar", color = TextDim, fontSize = FontSizes.body)
+        Text(
+            "Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black,
+            fontFamily = RiffleyFonts.display, fontStyle = FontStyle.Italic,
+            letterSpacing = FontSizes.brandTracking, color = Cream,
+        )
+        Spacer(Modifier.height(Spacing.l))
+        Text(if (hasTake) "Song 1" else "New song", fontWeight = FontWeight.Bold, fontSize = FontSizes.title)
     }
 }
 
@@ -208,7 +295,7 @@ private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
         }
     }
     val flashColor = if (state.beatInBar == 0) Accent else Beat
-    val background = lerp(Surface, flashColor, flash.value * 0.35f)
+    val background = lerp(Background, flashColor, flash.value * 0.18f)
 
     Card(
         modifier = Modifier
@@ -220,20 +307,24 @@ private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(Spacing.xxl),
+                .padding(vertical = Spacing.l),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MetronomeHeadline(state)
-            Spacer(Modifier.height(Spacing.xl))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.ml, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.beatGap, Alignment.CenterHorizontally),
             ) {
                 val beats = state.settings.beatsPerBar
                 for (i in 0 until beats) {
-                    BeatDot(lit = i == state.beatInBar && state.transport != Transport.Idle, accent = i == 0)
+                    BeatDot(
+                        number = i + 1,
+                        lit = i == state.beatInBar && state.transport != Transport.Idle,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
             }
+            Spacer(Modifier.height(Spacing.l))
+            MetronomeHeadline(state)
         }
     }
 }
@@ -267,8 +358,7 @@ private fun MetronomeHeadline(state: RecorderUiState) {
             Text("Tap to stop", color = TextDim, fontSize = FontSizes.body)
         }
         Transport.Idle -> {
-            Text("${state.settings.bpm} BPM", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
-            Text("Tap here to hear the click", color = TextDim, fontSize = FontSizes.body)
+            Text("Tap for click", color = TextDim, fontSize = FontSizes.body)
         }
     }
 }
@@ -276,17 +366,21 @@ private fun MetronomeHeadline(state: RecorderUiState) {
 private fun barLabel(bar: Int) = if (bar > 0) "Bar $bar" else " "
 
 @Composable
-private fun BeatDot(lit: Boolean, accent: Boolean) {
-    val onColor = if (accent) Accent else Beat
-    val color by animateColorAsState(if (lit) onColor else SurfaceHigh, tween(60), label = "beat")
-    val scale by animateFloatAsState(if (lit) 1.15f else 0.85f, tween(60), label = "beatScale")
+private fun BeatDot(number: Int, lit: Boolean, modifier: Modifier) {
+    // Switch the fill on the beat. Only the size eases between states.
+    val light = if (number == 1) Accent else Cream
+    val scale by animateFloatAsState(if (lit) 1f else 0.9f, tween(60), label = "beatScale")
     Box(
-        Modifier
-            .size(if (accent) Sizes.beatDotAccent else Sizes.beatDot)
-            .scale(scale)
-            .clip(CircleShape)
-            .background(color)
-    )
+        modifier.widthIn(max = Sizes.beatDot).aspectRatio(1f).scale(scale)
+            .background(if (lit) light else Background, CircleShape)
+            .border(Sizes.beatOutline, if (lit) light else Beat, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            number.toString(), fontSize = FontSizes.title, color = if (lit) Background else Cream,
+            fontFamily = RiffleyFonts.numbers, fontWeight = FontWeight.Bold,
+        )
+    }
 }
 
 // ---------------------------------------------------------------- tempo
@@ -301,15 +395,37 @@ private fun TempoCard(
     onBeats: (Int) -> Unit,
     onCountIn: (Int) -> Unit,
     onRecordBars: (Int) -> Unit,
+    timing: @Composable () -> Unit,
 ) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second ?: settings.beatsPerBar.toString()
+    val count = COUNT_INS.firstOrNull { it.first == settings.countInBars }?.second ?: settings.countInBars.toString()
+    val length = if (settings.recordBars > 0) " · ${settings.recordBars} bars" else ""
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !locked, role = Role.Button) { expanded = !expanded }
+            .padding(vertical = Spacing.l),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "${settings.bpm} bpm · $signature · Count-in $count$length",
+            modifier = Modifier.weight(1f), fontFamily = RiffleyFonts.numbers,
+            fontSize = FontSizes.small, color = TextDim,
+        )
+        if (!locked) Text(if (expanded) "Hide" else "Edit", color = Accent)
+    }
+    if (!expanded) return
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = { onNudge(-1) }, enabled = !locked) { Text("−", fontSize = FontSizes.title) }
+            FilledTonalButton(
+                modifier = Modifier.width(Sizes.tempoButton), contentPadding = PaddingValues(Spacing.xs),
+                shape = RiffleyShapes.badge, onClick = { onNudge(-1) }, enabled = !locked) { Text("−", fontSize = FontSizes.title) }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("${settings.bpm}", fontSize = FontSizes.bpm, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
+                Text("${settings.bpm}", fontSize = FontSizes.bpm, fontWeight = FontWeight.Bold, fontFamily = RiffleyFonts.numbers)
                 Text("BPM", color = TextDim, fontSize = FontSizes.caption)
             }
-            FilledTonalButton(onClick = { onNudge(1) }, enabled = !locked) { Text("+", fontSize = FontSizes.title) }
+            FilledTonalButton(
+                modifier = Modifier.width(Sizes.tempoButton), contentPadding = PaddingValues(Spacing.xs),
+                shape = RiffleyShapes.badge, onClick = { onNudge(1) }, enabled = !locked) { Text("+", fontSize = FontSizes.title) }
             Spacer(Modifier.width(Spacing.m))
             OutlinedButton(onClick = onTap, enabled = !locked) { Text("Tap") }
         }
@@ -328,6 +444,7 @@ private fun TempoCard(
         Label("Record")
         ChipRow(RECORD_LENGTHS, settings.recordBars, !locked, onRecordBars)
     }
+    timing()
 }
 
 @Composable
@@ -356,78 +473,70 @@ private fun TrackLane(
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
-    onUndo: () -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
     val recording = state.recordingGuitar && state.transport == Transport.Recording
-    RCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(Sizes.trackBadge).clip(RiffleyShapes.badge).background(Accent),
-                contentAlignment = Alignment.Center,
-            ) { Text("1", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
-            Spacer(Modifier.width(Spacing.ml))
-            Column(Modifier.weight(1f)) {
-                Text("Guitar", fontWeight = FontWeight.Bold)
-                Text(
-                    when {
-                        recording -> "Recording through the phone mic"
-                        take.hasAudio -> "Take  ${formatTime(take.trimSeconds ?: take.seconds)}  ·  ${barCount(state)}"
-                        else -> "Phone mic  ·  no headphones needed"
-                    },
-                    color = TextDim,
-                    fontSize = FontSizes.caption,
-                )
-            }
-            if (take.hasAudio && state.transport == Transport.Idle) {
-                TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
-            }
-            if (take.hasAudio) MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
-            // Undo stays in reach for any change to the take: a cut, a delete or a new take.
-            val undoLabel = state.undoLabel
-            if (undoLabel != null && state.transport == Transport.Idle) {
-                TextButton(onClick = onUndo) { Text(undoLabel) }
+    var details by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        TrackHeading(state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details }) {
+            if (take.hasAudio && !details && !recording) {
+                Waveform(state, onTrimAt, compact = true)
+            } else {
+                Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
             }
         }
-        if (take.hasAudio) VolumeRow(state.mix, Lane.Guitar, onVolume)
-        Spacer(Modifier.height(Spacing.ml))
-        Waveform(state, onTrimAt = onTrimAt)
-        if (take.hasAudio && !recording) {
-            val trim = take.trimSeconds
+        if (details || recording || !take.hasAudio) Waveform(state, onTrimAt)
+        if (details || recording || state.inputLevel >= 0.98f) {
+            Spacer(Modifier.height(Spacing.ml))
+            InputMeter(state.inputLevel, state.micReady)
+        }
+        if (details) {
+            if (take.hasAudio) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
+                    Spacer(Modifier.weight(1f))
+                    if (state.transport == Transport.Idle) {
+                        TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                    }
+                }
+                VolumeRow(state.mix, Lane.Guitar, onVolume)
+            }
+            if (take.hasAudio && !recording) {
+                val trim = take.trimSeconds
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            trim == null -> "Drag the orange handle to cut the end at a bar line"
+                            take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
+                            else -> "Cut after bar ${barOf(state, trim)}. Drag the handle to move it."
+                        },
+                        color = TextDim,
+                        fontSize = FontSizes.caption,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (trim != null) TextButton(onClick = onUndoTrim) { Text("Remove cut") }
+                }
+            } else {
+                Spacer(Modifier.height(Spacing.ml))
+            }
+            Spacer(Modifier.height(Sizes.meterHeight))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        trim == null -> "Drag the orange handle to cut the end at a bar line"
-                        take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
-                        else -> "Cut after bar ${barOf(state, trim)}. Drag the handle to move it."
-                    },
-                    color = TextDim,
-                    fontSize = FontSizes.caption,
+                Text("Mic boost", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
+                Slider(
+                    value = state.settings.micGainDb.toFloat(),
+                    onValueChange = { onMicGain(it.roundToInt()) },
+                    valueRange = 0f..30f,
                     modifier = Modifier.weight(1f),
                 )
-                if (trim != null) TextButton(onClick = onUndoTrim) { Text("Remove cut") }
+                Text("+${state.settings.micGainDb} dB", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
             }
-        } else {
-            Spacer(Modifier.height(Spacing.ml))
-        }
-        InputMeter(state.inputLevel, state.micReady)
-        Spacer(Modifier.height(Sizes.meterHeight))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Mic boost", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
-            Slider(
-                value = state.settings.micGainDb.toFloat(),
-                onValueChange = { onMicGain(it.roundToInt()) },
-                valueRange = 0f..30f,
-                modifier = Modifier.weight(1f),
+            Text(
+                "Play loud and set it so the meter gets near the end but doesn't say \"Too loud\".",
+                color = TextDim,
+                fontSize = FontSizes.caption,
             )
-            Text("+${state.settings.micGainDb} dB", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
         }
-        Text(
-            "Play loud and set it so the meter gets near the end but doesn't say \"Too loud\".",
-            color = TextDim,
-            fontSize = FontSizes.caption,
-        )
     }
     if (confirmDelete) {
         AlertDialog(
@@ -446,26 +555,18 @@ private fun barSecondsOf(state: RecorderUiState) = state.settings.beatsPerBar * 
 
 private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
 
-private fun barCount(state: RecorderUiState): String {
-    val seconds = state.take.trimSeconds ?: state.take.seconds
-    val bars = seconds / barSecondsOf(state)
-    val whole = bars.roundToInt()
-    return if (abs(bars - whole) < 0.02) "$whole bars" else "%.1f bars".format(bars)
-}
-
 @Composable
-private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
+private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit, compact: Boolean = false) {
     val take = state.take
     val barSeconds = barSecondsOf(state)
-    val canTrim = take.hasAudio && !take.live && state.transport != Transport.Recording
+    val canTrim = !compact && take.hasAudio && !take.live && state.transport != Transport.Recording
     val currentTake by rememberUpdatedState(take)
     val currentOnTrim by rememberUpdatedState(onTrimAt)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(Sizes.waveformHeight)
+            .height(if (compact) Sizes.noteStrip else Sizes.waveformHeight)
             .clip(RiffleyShapes.panel)
-            .background(SurfaceHigh)
             .pointerInput(canTrim) {
                 if (!canTrim) return@pointerInput
                 // Drag the end handle to move the cut; it snaps to the nearest bar line.
@@ -490,12 +591,16 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (take.peaks.isEmpty()) {
-            Text("Your guitar take will appear here", color = TextDim, fontSize = FontSizes.small)
-        }
         Canvas(Modifier.fillMaxSize()) {
+            // A blank ruled lane gives the first take a home without implying tab detection.
+            if (take.peaks.isEmpty()) {
+                repeat(6) { line ->
+                    val y = size.height * (line + 0.5f) / 6f
+                    drawLine(Beat.copy(alpha = 0.42f), Offset(0f, y), Offset(size.width, y))
+                }
+            }
             // While recording, the view grows from a 16-second window.
-            val totalSeconds = if (take.live) max(take.seconds, 16.0) else max(take.seconds, 0.001)
+            val totalSeconds = if (compact) max(0.001, take.trimSeconds ?: take.seconds) else if (take.live) max(take.seconds, 16.0) else max(take.seconds, 0.001)
             val pxPerSecond = size.width / totalSeconds.toFloat()
 
             // Bar lines, so the take reads against the grid (bars 1, 5, 9... stronger).
@@ -520,7 +625,7 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
             if (n > 0) {
                 val bucketSeconds = take.seconds / n
                 val mid = size.height / 2f
-                val color = if (take.live) RecordRed else Accent
+                val color = if (take.live) RecordRed else Beat
                 val step = max(1, (n / size.width).toInt()) // at most one bar per pixel
                 var i = 0
                 while (i < n) {
@@ -539,18 +644,18 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
 
             // The part cut off is dimmed, with a handle at the cut.
             val trim = take.trimSeconds
-            if (take.hasAudio && !take.live) {
+            if (!compact && take.hasAudio && !take.live) {
                 val x = ((trim ?: take.seconds) * pxPerSecond).toFloat().coerceAtMost(size.width - 6f)
                 if (trim != null) {
                     drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
                 }
-                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
-                drawCircle(Accent, radius = 11f, center = Offset(x, size.height / 2f))
+                drawLine(CutHandle, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
+                drawCircle(CutHandle, radius = 11f, center = Offset(x, size.height / 2f))
             }
 
             if (state.transport == Transport.Playing && take.hasAudio) {
                 val x = (state.positionSeconds * pxPerSecond).toFloat().coerceAtMost(size.width)
-                drawLine(Beat, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
+                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
             }
         }
     }
@@ -591,29 +696,29 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.m),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        RoundButton(
+        if (!playing) RoundButton(
             label = if (recordingOrCounting) "Stop" else if (state.take.hasAudio) "Record again" else "Record",
             color = RecordRed,
             enabled = !playing,
             onClick = onRecord,
         ) {
-            if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Color.White))
+            if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Cream))
         }
-        RoundButton(
+        if (playing || (state.take.hasAudio && !recordingOrCounting)) RoundButton(
             label = if (playing) "Stop" else "Play",
-            color = Beat,
-            enabled = state.take.hasAudio && !recordingOrCounting,
+            color = Cream,
+            enabled = playing || (state.take.hasAudio && !recordingOrCounting),
             onClick = onPlay,
         ) {
             if (playing) StopSquare() else Icon(Icons.Filled.PlayArrow, contentDescription = null,
-                tint = Color.Black, modifier = Modifier.size(Sizes.playGlyph))
+                tint = Background, modifier = Modifier.size(Sizes.playGlyph))
         }
     }
 }
 
 @Composable
 private fun StopSquare() {
-    Box(Modifier.size(Sizes.stopGlyph).clip(RiffleyShapes.small).background(Color.White))
+    Box(Modifier.size(Sizes.stopGlyph).clip(RiffleyShapes.small).background(Background))
 }
 
 @Composable
@@ -630,11 +735,12 @@ private fun RoundButton(
                 .size(Sizes.transportButton)
                 .clip(CircleShape)
                 .background(if (enabled) color else SurfaceHigh)
-                .clickable(enabled = enabled, onClick = onClick),
+                .semantics { contentDescription = label }
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) { content() }
         Spacer(Modifier.height(Sizes.meterHeight))
-        Text(label, color = if (enabled) MaterialTheme.colorScheme.onBackground else TextDim, fontSize = FontSizes.small)
+        Text(label, color = if (enabled) MaterialTheme.colorScheme.onBackground else TextDim, fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -711,7 +817,7 @@ internal fun RCard(content: @Composable () -> Unit) {
         shape = RiffleyShapes.card,
         colors = CardDefaults.cardColors(containerColor = Surface),
     ) {
-        Column(Modifier.padding(Spacing.xl)) { content() }
+        Column(Modifier.padding(Spacing.sheetInset)) { content() }
     }
 }
 

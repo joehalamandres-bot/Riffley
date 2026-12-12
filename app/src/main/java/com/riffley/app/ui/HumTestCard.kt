@@ -41,6 +41,11 @@ import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_OPTIONS
 import com.riffley.app.data.Scale
 import com.riffley.app.data.noteName
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyFonts
@@ -78,19 +83,13 @@ fun HumTestCard(
     val recordingHum = state.recordingHum
     val idle = state.transport == Transport.Idle || state.transport == Transport.ClickOnly
 
-    RCard {
+    var editNotes by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(Sizes.trackBadge).clip(RiffleyShapes.badge).background(Beat),
-                contentAlignment = Alignment.Center,
-            ) { Text("3", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
-            Spacer(Modifier.width(Spacing.ml))
-            Column(Modifier.weight(1f)) {
-                Text("Hum test", fontWeight = FontWeight.Bold)
-                Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = FontSizes.caption)
-            }
-            if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
             if (analysis != null) MuteSoloButtons(state.mix, Lane.Melody, onMute, onSolo)
+            Spacer(Modifier.weight(1f))
+            if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
         }
         if (analysis != null) VolumeRow(state.mix, Lane.Melody, onVolume)
         Spacer(Modifier.height(Spacing.ml))
@@ -99,7 +98,7 @@ fun HumTestCard(
             Button(
                 onClick = onRecord,
                 enabled = (idle && state.take.hasAudio && !hum.analysing) || recordingHum,
-                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Background),
             ) { Text(if (recordingHum) "Stop" else if (hum.hasTake) "Hum again" else "Record hum") }
             Spacer(Modifier.width(Spacing.l))
             when {
@@ -128,85 +127,97 @@ fun HumTestCard(
             PianoRoll(state)
             Spacer(Modifier.height(Spacing.ml))
 
-            Label("Key")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
-                NOTE_NAMES.forEachIndexed { i, name ->
-                    FilterChip(
-                        selected = s.keyRoot == i,
-                        onClick = { onChange { it.copy(keyRoot = i) } },
-                        label = { Text(name) },
-                    )
-                }
+            TextButton(onClick = { editNotes = !editNotes }) {
+                Text(if (editNotes) "Hide note settings" else "Key, timing and sound")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                Scale.entries.forEach { scale ->
-                    FilterChip(
-                        selected = s.scale == scale,
-                        onClick = { onChange { it.copy(scale = scale) } },
-                        label = { Text(scale.label) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(Spacing.xs))
-            Label("Quantize")
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                QUANTIZE_OPTIONS.forEach { (beats, label) ->
-                    FilterChip(
-                        selected = s.quantizeBeats == beats,
-                        onClick = { onChange { it.copy(quantizeBeats = beats) } },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(Spacing.xs))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Label("Octave")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
-                        Text(
-                            if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
-                            modifier = Modifier.width(Sizes.octaveValueWidth),
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
+            if (editNotes) {
+                Label("Key")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
+                    NOTE_NAMES.forEachIndexed { i, name ->
+                        FilterChip(
+                            selected = s.keyRoot == i,
+                            onClick = { onChange { it.copy(keyRoot = i) } },
+                            label = { Text(name) },
                         )
-                        FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
                     }
                 }
-            }
-            Spacer(Modifier.height(Spacing.xs))
-            Label("Sound")
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                INSTRUMENTS.forEachIndexed { i, name ->
-                    FilterChip(
-                        selected = s.instrument == i,
-                        onClick = { onChange { it.copy(instrument = i) } },
-                        label = { Text(name) },
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Scale.entries.forEach { scale ->
+                        FilterChip(
+                            selected = s.scale == scale,
+                            onClick = { onChange { it.copy(scale = scale) } },
+                            label = { Text(scale.label) },
+                        )
+                    }
                 }
-            }
-            Spacer(Modifier.height(Spacing.xs))
-            Label("Test only: also play under the notes")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
-                FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("What the mic heard") })
+                Spacer(Modifier.height(Spacing.xs))
+                Label("Quantize")
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    QUANTIZE_OPTIONS.forEach { (beats, label) ->
+                        FilterChip(
+                            selected = s.quantizeBeats == beats,
+                            onClick = { onChange { it.copy(quantizeBeats = beats) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Spacing.xs))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Label("Octave")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
+                            Text(
+                                if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
+                                modifier = Modifier.width(Sizes.octaveValueWidth),
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                            )
+                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Spacing.xs))
+                Label("Sound")
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    INSTRUMENTS.forEachIndexed { i, name ->
+                        FilterChip(
+                            selected = s.instrument == i,
+                            onClick = { onChange { it.copy(instrument = i) } },
+                            label = { Text(name) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Spacing.xs))
             }
         }
+        TextButton(onClick = { advanced = !advanced }) {
+            Text(if (advanced) "Hide recording options" else "Recording options")
+        }
+        if (advanced) {
+            if (analysis != null) {
+                Label("Test only: also play under the notes")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
+                    FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("What the mic heard") })
+                }
+            }
 
-        Spacer(Modifier.height(Spacing.m))
-        SwitchRow(
-            title = "Remove the guitar from the mic",
-            caption = "Riffley's own echo removal. Turn off to compare (the hum is analysed again).",
-            checked = s.removeEcho,
-            onChange = { on -> onChange { it.copy(removeEcho = on) } },
-        )
-        SwitchRow(
-            title = "Phone's echo canceller too",
-            caption = "Records in voice-call mode. Try a hum with this on and off. Affects new takes only.",
-            checked = s.phoneEchoCancel,
-            onChange = { on -> onChange { it.copy(phoneEchoCancel = on) } },
-        )
+            Spacer(Modifier.height(Spacing.m))
+            SwitchRow(
+                title = "Remove the guitar from the mic",
+                caption = "Riffley's own echo removal. Turn off to compare (the hum is analysed again).",
+                checked = s.removeEcho,
+                onChange = { on -> onChange { it.copy(removeEcho = on) } },
+            )
+            SwitchRow(
+                title = "Phone's echo canceller too",
+                caption = "Records in voice-call mode. Try a hum with this on and off. Affects new takes only.",
+                checked = s.phoneEchoCancel,
+                onChange = { on -> onChange { it.copy(phoneEchoCancel = on) } },
+            )
+        }
     }
 }
 

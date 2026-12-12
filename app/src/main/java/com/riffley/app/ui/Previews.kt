@@ -68,14 +68,52 @@ object SampleStates {
     )
 }
 
-@Preview(showBackground = true, heightDp = 1600)
+@Preview(showBackground = true, widthDp = 390, heightDp = 820)
 @Composable
 private fun EmptyPreview() {
     RiffleyTheme { RecorderScreen(SampleStates.empty, NoOpActions, onAskMic = {}) }
 }
 
-@Preview(showBackground = true, heightDp = 1600)
+@Preview(showBackground = true, widthDp = 390, heightDp = 820)
 @Composable
 private fun PlayingPreview() {
     RiffleyTheme { RecorderScreen(SampleStates.playing, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Take and undo", widthDp = 360, heightDp = 760)
+@Composable
+private fun ReviewPreview() {
+    RiffleyTheme {
+        RecorderScreen(SampleStates.withTake.copy(undoLabel = "Undo cut"), NoOpActions, onAskMic = {})
+    }
+}
+
+@Preview(name = "Count-in", widthDp = 360, heightDp = 760)
+@Composable
+private fun CountInPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.countIn, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Seven beats on a small phone", widthDp = 320, heightDp = 640)
+@Composable
+private fun RecordingPreview() {
+    val sample = SampleStates.withTake
+    val recording = sample.copy(
+        settings = sample.settings.copy(beatsPerBar = 7),
+        transport = Transport.Recording, recordingTrack = GUITAR_TRACK,
+        beatInBar = 6, beatCounter = 6, bar = 1, positionSeconds = 3.0,
+        take = TakeUi(seconds = 3.0, peaks = sample.take.peaks.copyOf(300), live = true),
+    )
+    RiffleyTheme { RecorderScreen(recording, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Drum pads", widthDp = 360, heightDp = 800)
+@Composable
+private fun PadPreview() {
+    RiffleyTheme {
+        RecorderScreen(
+            SampleStates.empty.copy(drums = DrumUiState(ready = true, finderOpen = true)),
+            NoOpActions, onAskMic = {},
+        )
+    }
 }
