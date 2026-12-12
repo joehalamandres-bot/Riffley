@@ -138,6 +138,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 state,
                 onMute = actions::toggleMute,
                 onSolo = actions::toggleSolo,
+                onVolume = actions::setVolume,
                 onDelete = actions::deleteTake,
                 onMicGain = actions::setMicGain,
                 onTrimAt = actions::trimAt,
@@ -153,6 +154,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onDelete = actions::deleteHum,
                 onMute = actions::toggleMute,
                 onSolo = actions::toggleSolo,
+                onVolume = actions::setVolume,
             )
             ClickSettingsCard(
                 settings = state.settings,
@@ -347,6 +349,7 @@ private fun TrackLane(
     state: RecorderUiState,
     onMute: (Lane) -> Unit,
     onSolo: (Lane) -> Unit,
+    onVolume: (Lane, Float) -> Unit,
     onDelete: () -> Unit,
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
@@ -385,6 +388,7 @@ private fun TrackLane(
                 TextButton(onClick = onUndo) { Text(undoLabel) }
             }
         }
+        if (take.hasAudio) VolumeRow(state.mix, Lane.Guitar, onVolume)
         Spacer(Modifier.height(Spacing.ml))
         Waveform(state, onTrimAt = onTrimAt)
         if (take.hasAudio && !recording) {

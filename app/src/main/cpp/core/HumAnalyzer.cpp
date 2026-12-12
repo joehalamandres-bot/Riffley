@@ -1,6 +1,7 @@
 #include "core/HumAnalyzer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 
@@ -14,7 +15,6 @@ constexpr int kHop = 160;     // 10 ms
 constexpr int kWindow = 512;  // YIN integration window (32 ms)
 constexpr int kMinTau = kRate / 1100;  // highest pitch ~1100 Hz
 constexpr int kMaxTau = kRate / 65;    // lowest pitch ~65 Hz
-constexpr float kOctaveThreshold = 0.35f;
 
 // Windowed-sinc low-pass, cutoff as a fraction of the sample rate.
 std::vector<float> lowpassKernel(int taps, double cutoff) {
@@ -234,20 +234,6 @@ float yinPitch(const std::vector<float>& x, size_t start, std::vector<float>& d)
         tau = static_cast<int>(std::min_element(d.begin() + kMinTau, d.end()) - d.begin());
         if (d[static_cast<size_t>(tau)] > 0.3f) return 0.0f;
     }
-    // Octave check: a voice often has a weak "subharmonic" (a slight
-    // difference between every other cycle), which makes the period look twice
-    // as long and the note an octave too low. If half the period is nearly as
-    // good a match, it is the real one.
-    {
-        const int half = tau / 2;
-        if (half >= kMinTau) {
-            int best = half;
-            for (int t = std::max(kMinTau, half - 2); t <= std::min(kMaxTau, half + 2); ++t) {
-                if (d[static_cast<size_t>(t)] < d[static_cast<size_t>(best)]) best = t;
-            }
-            if (d[static_cast<size_t>(best)] < kOctaveThreshold) tau = best;
-        }
-    }
     // Parabolic interpolation around the dip.
     double t = tau;
     if (tau > kMinTau && tau < kMaxTau) {
@@ -327,36 +313,78 @@ std::vector<HumNote> segment(const std::vector<float>& pitch, double frameSecond
     return notes;
 }
 
-// A hummed line moves by steps and small leaps; a single note that lands
-// about an octave below everything around it is almost always the pitch
-// tracker's mistake, not the singer's. Lift such notes back up.
-void fixOctaveDrops(std::vector<HumNote>& notes) {
-    if (notes.size() < 2) return;
-    std::vector<float> original;
-    for (const HumNote& n : notes) original.push_back(n.pitch);
-    for (size_t i = 0; i < notes.size(); ++i) {
-        const float p = original[i];
-        // The notes either side (one at the ends of the line) must both sit
-        // well above this one, and on average about an octave above.
-        float sum = 0.0f;
-        int count = 0;
-        bool isolated = true;
-        for (size_t k : {i - 1, i + 1}) {
-            if (k >= notes.size()) continue;  // also catches i - 1 wrapping at i == 0
-            sum += original[k];
-            ++count;
-            if (original[k] - p < 7.0f) isolated = false;
-        }
-        if (!isolated || count == 0) continue;
-        const float drop = sum / count - p;
-        // With only one neighbour (first or last note) a real leap is more
-        // likely, so only an almost exact octave counts there.
-        const float tolerance = count == 2 ? 2.5f : 1.0f;
-        if (std::fabs(drop - 12.0f) < tolerance) notes[i].pitch = p + 12.0f;
-    }
-}
-
 }  // namespace
+
+// How common each melodic interval (0..12 semitones) is in a hummed line,
+// roughly: mostly steps, fewer leaps, an octave rarely. Shared with the tests.
+const float kIntervalOdds[13] = {0.12f, 0.18f, 0.22f, 0.10f, 0.08f, 0.08f, 0.01f,
+                                 0.06f, 0.02f, 0.02f, 0.005f, 0.005f, 0.01f};
+
+// Pitch trackers often land an octave off (a weak fundamental reads an
+// octave up, a "subharmonic" reads an octave down), while a hummed line moves
+// mostly by steps. So pick, for every note, the octave that makes the whole
+// phrase the most likely line: a dynamic-programming (Viterbi) pass over
+// octave moves of -2..+2, where each leap costs -log(its odds), moving a note
+// costs a little, and straying far from the phrase's middle costs a little.
+// Octave jumps that are the tracker's mistake come back into line; the
+// octave-shift control stays for moving the whole part on purpose.
+void foldOctaves(std::vector<HumNote>& notes) {
+    if (notes.size() < 2) return;
+    constexpr int kMoves = 5;            // -2..+2 octaves
+    constexpr float kMoveCost = 2.5f;    // per octave moved
+    constexpr float kFreeRange = 9.0f;   // semitones from the middle of the phrase
+    constexpr float kRangeCost = 0.25f;  // per semitone beyond that
+    auto leapCost = [](float semitones) {
+        const long i = std::lround(semitones);
+        return -std::log(i <= 12 ? kIntervalOdds[i] : 0.0005f);
+    };
+
+    std::vector<float> pitches;
+    for (const HumNote& n : notes) pitches.push_back(n.pitch);
+    const float middle = median(pitches);
+    auto pitchOf = [&](size_t i, int m) { return notes[i].pitch + 12.0f * (m - 2); };
+    auto nodeCost = [&](size_t i, int m) {
+        const float away = std::fabs(pitchOf(i, m) - middle) - kFreeRange;
+        return kMoveCost * std::abs(m - 2) + (away > 0.0f ? kRangeCost * away : 0.0f);
+    };
+
+    const size_t n = notes.size();
+    std::vector<std::array<float, kMoves>> cost(n);
+    std::vector<std::array<int, kMoves>> from(n);
+    for (int m = 0; m < kMoves; ++m) cost[0][m] = nodeCost(0, m);
+    for (size_t i = 1; i < n; ++i) {
+        for (int m = 0; m < kMoves; ++m) {
+            float best = 1e30f;
+            int bestFrom = 2;
+            for (int k = 0; k < kMoves; ++k) {
+                const float c = cost[i - 1][k] + leapCost(std::fabs(pitchOf(i, m) - pitchOf(i - 1, k)));
+                if (c < best) { best = c; bestFrom = k; }
+            }
+            cost[i][m] = best + nodeCost(i, m);
+            from[i][m] = bestFrom;
+        }
+    }
+    int m = static_cast<int>(std::min_element(cost[n - 1].begin(), cost[n - 1].end()) - cost[n - 1].begin());
+    for (size_t i = n; i-- > 0;) {
+        notes[i].pitch = pitchOf(i, m);
+        if (i > 0) m = from[i][m];
+    }
+
+    // A wrong stretch inside a held note split it in two: join the halves.
+    std::vector<HumNote> joined;
+    for (const HumNote& note : notes) {
+        if (!joined.empty() && note.start - joined.back().end < 0.02 &&
+            std::fabs(note.pitch - joined.back().pitch) < 0.5f) {
+            HumNote& last = joined.back();
+            const double a = last.end - last.start, b = note.end - note.start;
+            last.pitch = static_cast<float>((last.pitch * a + note.pitch * b) / (a + b));
+            last.end = note.end;
+        } else {
+            joined.push_back(note);
+        }
+    }
+    notes = joined;
+}
 
 HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& reference, int sampleRate,
                        const HumOptions& options) {
@@ -411,7 +439,7 @@ HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& 
     // A frame's pitch belongs to the middle of its window.
     const double offset = 0.5 * kWindow / kRate;
     result.notes = segment(result.pitchTrack, result.frameSeconds, offset - 0.5 * result.frameSeconds);
-    fixOctaveDrops(result.notes);
+    foldOctaves(result.notes);
 
     result.cleaned = interpolate(clean16, factor, mic.size());
     return result;

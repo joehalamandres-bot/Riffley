@@ -3,8 +3,10 @@ package com.riffley.app.data
 /** The lanes with their own mute and solo buttons. */
 enum class Lane { Guitar, Melody }
 
-/** One lane's M and S buttons. */
-data class LaneMix(val muted: Boolean = false, val soloed: Boolean = false)
+/** One lane's M and S buttons and its volume fader (0..[MAX_VOLUME], 1 = as recorded). */
+data class LaneMix(val muted: Boolean = false, val soloed: Boolean = false, val volume: Float = 1f)
+
+const val MAX_VOLUME = 1.5f
 
 /**
  * Mute and solo for every lane, with the usual DAW rules: when any lane is
@@ -24,6 +26,7 @@ data class Mix(val lanes: Map<Lane, LaneMix> = emptyMap()) {
 
     fun toggleMute(lane: Lane) = with(lane, this[lane].copy(muted = !this[lane].muted))
     fun toggleSolo(lane: Lane) = with(lane, this[lane].copy(soloed = !this[lane].soloed))
+    fun setVolume(lane: Lane, volume: Float) = with(lane, this[lane].copy(volume = volume.coerceIn(0f, MAX_VOLUME)))
 
     private fun with(lane: Lane, m: LaneMix) = Mix(lanes + (lane to m))
 }

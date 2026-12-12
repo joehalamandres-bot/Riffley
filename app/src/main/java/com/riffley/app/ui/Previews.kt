@@ -15,6 +15,7 @@ object NoOpActions : RecorderActions {
     override fun onMetronomePressed() {}
     override fun toggleMute(lane: com.riffley.app.data.Lane) {}
     override fun toggleSolo(lane: com.riffley.app.data.Lane) {}
+    override fun setVolume(lane: com.riffley.app.data.Lane, volume: Float) {}
     override fun setBpm(bpm: Int) {}
     override fun nudgeBpm(delta: Int) {}
     override fun tapTempo(nowMillis: Long) {}

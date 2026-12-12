@@ -59,10 +59,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var micPermission = false
     private var sampleRate = 48_000
     private var level = 0f
+    /** Automatic playback boost of the guitar take (see Levels.takeGain). */
+    private var guitarBoost = 1f
     private val tapTimes = ArrayDeque<Long>()
 
     init {
         applySettingsToEngine(_state.value.settings)
+        applyGains()
         viewModelScope.launch {
             val file = store.trackFile(GUITAR_TRACK)
             if (file.exists()) {
@@ -383,7 +386,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun applyNotesToEngine() {
         val s = _state.value
-        engine.setTrackGain(HUM_TRACK, 1f, notesGain = Levels.NOTES_GAIN)
         engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), s.hum.settings.instrument)
         notesDirty = false
     }
@@ -392,6 +394,22 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun toggleMute(lane: Lane) = changeMix(_state.value.mix.toggleMute(lane))
     override fun toggleSolo(lane: Lane) = changeMix(_state.value.mix.toggleSolo(lane))
+    override fun setVolume(lane: Lane, volume: Float) {
+        val mix = _state.value.mix.setVolume(lane, volume)
+        _state.update { it.copy(mix = mix) }
+        store.saveMix(mix)
+        applyGains()
+    }
+
+    /** Track levels: the guitar's automatic boost and the synth's level, times each fader. Live. */
+    private fun applyGains() {
+        val mix = _state.value.mix
+        val guitar = mix[Lane.Guitar].volume
+        val melody = mix[Lane.Melody].volume
+        engine.setTrackGain(GUITAR_TRACK, guitarBoost * guitar, notesGain = 0f)
+        engine.setTrackGain(HUM_TRACK, melody, notesGain = Levels.NOTES_GAIN * melody)
+        engine.setTrackGain(HUM_RAW_TRACK, melody, notesGain = 0f)
+    }
 
     private fun changeMix(mix: Mix) {
         _state.update { it.copy(mix = mix) }
@@ -527,7 +545,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             TakeUi(frames.toDouble() / sampleRate, peaks = peaks.copyOf(n), live = false)
         }
         _state.update { it.copy(take = take) }
-        engine.setTrackGain(GUITAR_TRACK, Levels.takeGain(take.peaks), notesGain = Levels.NOTES_GAIN)
+        guitarBoost = Levels.takeGain(take.peaks)
+        applyGains()
         applyTrim(store.trimEnd(GUITAR_TRACK), auto = false)
     }
 
