@@ -14,6 +14,7 @@ add_executable(engine_tests
         ${SRC}/core/Metronome.cpp
         ${SRC}/core/Track.cpp
         ${SRC}/core/Synth.cpp
+        ${SRC}/core/Drums.cpp
         ${SRC}/core/HumAnalyzer.cpp
         ${SRC}/core/WavFile.cpp)
 target_include_directories(engine_tests PRIVATE ${SRC})

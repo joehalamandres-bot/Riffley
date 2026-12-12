@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/Drums.h"
 #include "core/EngineCore.h"
 #include "core/Metronome.h"
 #include "core/HumAnalyzer.h"
@@ -402,8 +403,43 @@ static void testHumWithOctaveErrorFramesGivesRightNotes() {
     for (size_t i = 0; i < std::min<size_t>(5, a.notes.size()); ++i) CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
 }
 
+// Drum hits play their samples at the right frames, pick velocity layers,
+// a closed hi-hat chokes an open one, and pad taps sound while stopped.
+static void testDrumTrackPlaysHitsOnTime() {
+    DrumKit kit;
+    kit.setLayer(kKick, 0, std::vector<float>(100, 0.25f));
+    kit.setLayer(kKick, 1, std::vector<float>(100, 0.5f));
+    kit.setLayer(kHihatOpen, 0, std::vector<float>(10000, 0.1f));
+    kit.setLayer(kHihatClosed, 0, std::vector<float>(10, 0.0f));
+    DrumTrack drums;
+    drums.setHits({{1000, kKick, 1.0f}, {50, kKick, 0.1f}, {3000, kHihatOpen, 1.0f}, {3500, kHihatClosed, 1.0f}}, &kit);
+    std::vector<float> out(8000);
+    for (int i = 0; i < 8000; ++i) out[i] = drums.render(i, true);
+    CHECK(out[49] == 0.0f);
+    CHECK(out[50] > 0.12f && out[50] < 0.25f);           // soft hit: soft layer, a bit quieter
+    CHECK(std::fabs(out[1000] - 0.5f) < 1e-6f);          // full velocity: hard layer, full level
+    CHECK(out[1100] == 0.0f);                             // sample over
+    CHECK(out[3400] > 0.09f);                             // open hi-hat ringing
+    CHECK(out[7000] < 0.001f);                            // ... choked by the closed hi-hat
+    CHECK(drums.lengthFrames() == 3501);
+
+    // Pad taps play even when the transport is stopped.
+    DrumTrack pads;
+    pads.setKit(&kit);
+    CHECK(pads.render(-1, false) == 0.0f);
+    pads.trigger(kKick, 1.0f);
+    CHECK(pads.render(-1, false) > 0.4f);
+
+    // And through the engine: a drum track adds to the song's length and mix.
+    EngineCore core;
+    core.kit().setLayer(kSnare, 0, std::vector<float>(200, 0.3f));
+    core.drums(4).setHits({{480, kSnare, 1.0f}}, &core.kit());
+    CHECK(core.songLengthFrames() == 481);
+}
+
 int main() {
     testHumOctaveErrorsAreCorrected();
+    testDrumTrackPlaysHitsOnTime();
     testOctaveFoldingFixesRandomLines();
     testHumWithOctaveErrorFramesGivesRightNotes();
     testRecordNBarsStopsByItself();

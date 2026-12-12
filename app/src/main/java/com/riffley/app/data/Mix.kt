@@ -1,7 +1,7 @@
 package com.riffley.app.data
 
 /** The lanes with their own mute and solo buttons. */
-enum class Lane { Guitar, Melody }
+enum class Lane { Guitar, Melody, Drums }
 
 /** One lane's M and S buttons and its volume fader (0..[MAX_VOLUME], 1 = as recorded). */
 data class LaneMix(val muted: Boolean = false, val soloed: Boolean = false, val volume: Float = 1f)

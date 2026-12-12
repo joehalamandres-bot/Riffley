@@ -56,9 +56,33 @@ out loud, with no headphones.
 4. Pick the key (or **Guess**), scale and quantize (off, 1/4, 1/8, 1/16), shift
    the octave, and choose a sound (lead, bass, keys). Notes lock to the
    nearest note in the key, like autotune.
-5. Press **Play** and choose what to hear: guitar, notes, cleaned hum, or what
-   the mic heard. Compare with Riffley's echo removal off, and with the
-   phone's own echo canceller on (voice-call mode).
+5. Press **Play** to hear everything together. Each track has **M** (mute),
+   **S** (solo) and a volume slider. Test-only chips also play the cleaned
+   hum or what the mic heard. Compare with Riffley's echo removal off, and
+   with the phone's own echo canceller on (voice-call mode).
+
+## Drum finder
+
+No beatboxing: tap a rough beat and pick a real drummer's groove.
+
+1. On the Drums card tap **Find drums**. The song starts playing (or just the
+   click, before there is a guitar take).
+2. Tap the **Kick** and **Snare** pads along with it, for a bar or two or
+   over and over. Taps snap to 16ths; a step tapped in only one pass out of
+   several is ignored.
+3. Matches update as you tap: grooves ranked by % match of their accented
+   kicks and snares (a hit one 16th off counts half), with a style tag, one
+   per recorded performance.
+4. Tap a match to hear it with your guitar; **Use** puts it on the drum track,
+   looped from bar 1 to the end of the guitar take, at the song's tempo with
+   the drummer's own timing and dynamics. 4/4 only for now.
+
+Grooves come from Google Magenta's [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove)
+(CC BY 4.0): 491 4/4 beat performances by 10 drummers, cut into 2,604
+two-bar grooves (`tools/drums/build_grooves.py`, 420 kB). Drum sounds are
+[Big Rusty Drums](https://github.com/sfzinstruments/karoryfer.big-rusty-drums)
+by Karoryfer Samples (CC0), 33 samples (`tools/drums/build_kit.py`, 4.8 MB).
+Full credits: `app/src/main/assets/drums/CREDITS.txt`.
 
 ## How it is built
 

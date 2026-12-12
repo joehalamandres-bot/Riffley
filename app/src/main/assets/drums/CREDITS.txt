@@ -1,0 +1,18 @@
+Riffley drum content
+
+Grooves (grooves.bin)
+  Groove MIDI Dataset v1.0.0 by Jon Gillick, Adam Roberts, Jesse Engel,
+  Mark Johnson, Ilya Krol and Rodrigo Martinez (Google Magenta).
+  https://magenta.tensorflow.org/datasets/groove
+  Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+  https://creativecommons.org/licenses/by/4.0/
+  Changes: only 4/4 beats are used, cut into 2-bar windows on a 16th-note grid
+  with timing and velocity kept, near-duplicates and fill-like windows removed,
+  and drum notes mapped to 12 kit pieces (tools/drums/build_grooves.py).
+
+Drum sounds (kit/)
+  Big Rusty Drums by Karoryfer Samples, from the sfzinstruments project.
+  https://github.com/sfzinstruments/karoryfer.big-rusty-drums
+  Released under CC0 1.0 Universal (public domain dedication).
+  A few velocity layers per drum, close and overhead mics mixed to mono and
+  trimmed (tools/drums/build_kit.py).

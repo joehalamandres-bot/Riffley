@@ -52,6 +52,7 @@ object Sizes {
     val progressStroke = 2.dp
     val trimHandleGrab = 32.dp // how close to the cut handle a drag must start
     val mixButton = 32.dp      // the M and S buttons in a track header
+    val drumPad = 120.dp       // height of the Kick and Snare tap pads
 }
 
 /** Font sizes. */
