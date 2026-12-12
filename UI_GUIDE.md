@@ -48,7 +48,9 @@ own state and actions in the same way.
 
 | Section | Shows | Actions |
 | --- | --- | --- |
-| Header | App name, song name | – |
+| Header | App name; song title `ideas.currentName` (`IdeaTitle`: tap to rename) | `renameIdea(ideas.currentId, name)` |
+| Idea buttons (`IdeasCard.kt`) | Save, New idea, Ideas; only enabled when `transport` is `Idle` | `saveIdea(name)` (asks for a name, then confirms with `message`), `newIdea`, `openIdeas` |
+| Ideas list (`IdeasCard.kt`) | When `ideas.listOpen`: `ideas.list` (name, `updatedMillis`), the open one (`currentId`) marked | `openIdea(id)`, `renameIdea(id, name)`, `deleteIdea(id)` (always confirm first), `newIdea`, `closeIdeas` |
 | Mic card | Only when the mic isn't allowed (`engineReady && !micReady`) | `onAskMic` (screen parameter), open app settings |
 | Metronome card | Beat lights (`settings.beatsPerBar`, `beatInBar`, flash on `beatCounter`), count-in number (`countInLeft`), recording/playing time (`positionSeconds`) and `bar`, BPM when idle | `onMetronomePressed` (click on/off, only when idle) |
 | Tempo card | `settings.bpm`, time signature (`beatsPerBar`), count-in bars, record length (`recordBars`); locked while recording/playing | `setBpm`, `nudgeBpm`, `tapTempo`, `setBeatsPerBar`, `setCountInBars`, `setRecordBars` |
@@ -80,6 +82,9 @@ Behaviour that must survive any redesign:
 - Drum pads call `tapDrum` the moment the finger lands (`detectTapGestures`
   `onPress`), never on release: the tap's timing is read right then.
 - The drum credit line stays visible in the drum finder.
+- Everything saves as it happens; Save only names and confirms. Deleting an
+  idea always asks first (it removes its recordings for good). Idea actions
+  only work when stopped.
 - The sound picker offers every `Sound` (`hum.settings.sound`, set with
   `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
   `SOUND_CREDITS` visible near it (the piano is CC BY).

@@ -75,6 +75,18 @@ interface RecorderActions {
     fun guessKey()
     fun deleteHum()
 
+    // Ideas (songs). All only when stopped (transport Idle).
+    /** Everything already saves as it goes; this names the idea (if [name] is given) and confirms. */
+    fun saveIdea(name: String? = null)
+    /** Starts a blank idea and opens it. The current one stays saved. */
+    fun newIdea()
+    fun openIdeas()
+    fun closeIdeas()
+    fun openIdea(id: String)
+    fun renameIdea(id: String, name: String)
+    /** Deletes for good: confirm first. Deleting the open idea opens the next one. */
+    fun deleteIdea(id: String)
+
     /** The message in [RecorderUiState.message] has been shown. */
     fun dismissMessage()
 }

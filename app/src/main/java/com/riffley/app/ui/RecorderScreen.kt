@@ -178,11 +178,13 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
             ) {
                 Column {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Header(hasTake = state.take.hasAudio || state.hum.hasTake || state.drums.chosen != null)
+                        Header(state, actions)
                         if (!state.tuner.open && state.transport == Transport.Idle) {
                             TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner") }
                         }
                     }
+                    IdeaButtons(state, actions)
+                    if (state.ideas.listOpen) IdeasCard(state, actions)
                     if (state.tuner.open) TunerCard(state, actions)
                     TempoCard(
                         settings = state.settings,
@@ -253,7 +255,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
 }
 
 @Composable
-private fun Header(hasTake: Boolean) {
+private fun Header(state: RecorderUiState, actions: RecorderActions) {
     Column {
         Text(
             "Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black,
@@ -261,7 +263,7 @@ private fun Header(hasTake: Boolean) {
             letterSpacing = FontSizes.brandTracking, color = Cream,
         )
         Spacer(Modifier.height(Spacing.l))
-        Text(if (hasTake) "Song 1" else "New song", fontWeight = FontWeight.Bold, fontSize = FontSizes.title)
+        IdeaTitle(state, actions)
     }
 }
 

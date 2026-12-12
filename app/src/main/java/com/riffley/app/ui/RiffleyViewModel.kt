@@ -15,6 +15,7 @@ import com.riffley.app.data.DrumTap
 import com.riffley.app.data.Groove
 import com.riffley.app.data.GrooveLibrary
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
@@ -48,20 +49,35 @@ const val HUM_TRACK = 2
 const val HUM_RAW_TRACK = 3
 /** Instrument track 3 (track 5 in the app): drums from the drum finder. */
 const val DRUM_TRACK = 4
+/** Track slots in the engine (kMaxTracks). */
+private const val TRACK_SLOTS = 6
+
+private fun ideasUi(store: IdeaStore, listOpen: Boolean): IdeasUiState {
+    val list = store.list()
+    val current = store.currentId()
+    return IdeasUiState(
+        currentId = current,
+        currentName = list.firstOrNull { it.id == current }?.name ?: "",
+        listOpen = listOpen,
+        list = list.map { IdeaUi(it.id, it.name, it.updatedMillis) },
+    )
+}
 /** Touch screens report a tap a little after the finger lands. */
 private const val TOUCH_LATENCY_SECONDS = 0.03
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
 
 class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
-    private val store = SongStore(app)
-    private val humStore = HumStore(app)
+    private val ideaStore = IdeaStore(app)
+    private var store = SongStore(app, ideaStore.currentId())
+    private var humStore = HumStore(app, ideaStore.currentId())
     private val engine = NativeEngine()
     private val _state = MutableStateFlow(
         RecorderUiState(
             settings = store.load(),
             hum = HumUiState(settings = humStore.loadSettings()),
             mix = store.loadMix(),
+            ideas = ideasUi(ideaStore, listOpen = false),
         )
     )
     val state: StateFlow<RecorderUiState> = _state.asStateFlow()
@@ -84,7 +100,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     init {
         applySettingsToEngine(_state.value.settings)
         applyGains()
-        viewModelScope.launch {
+        viewModelScope.launch { loadSong() }
+        viewModelScope.launch { loadDrums() }
+    }
+
+    /** Loads the open idea's takes and hum into the engine. */
+    private suspend fun loadSong() {
+        run {
             val file = store.trackFile(GUITAR_TRACK)
             if (file.exists()) {
                 withContext(Dispatchers.IO) { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }
@@ -105,7 +127,92 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             reshapeNotes()
             applyMutes()
         }
-        viewModelScope.launch { loadDrums() }
+    }
+
+    // ---- ideas ----
+
+    private fun refreshIdeas(listOpen: Boolean = _state.value.ideas.listOpen) {
+        _state.update { it.copy(ideas = ideasUi(ideaStore, listOpen)) }
+    }
+
+    private fun idle(): Boolean {
+        if (_state.value.transport == Transport.Idle) return true
+        _state.update { it.copy(message = "Stop first.") }
+        return false
+    }
+
+    override fun saveIdea(name: String?) {
+        val id = ideaStore.currentId()
+        if (name != null) ideaStore.rename(id, name)
+        ideaStore.touch(id, System.currentTimeMillis())
+        refreshIdeas()
+        _state.update { it.copy(message = "Saved “${it.ideas.currentName}”") }
+    }
+
+    override fun newIdea() {
+        if (!idle()) return
+        ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
+        switchTo(ideaStore.create(System.currentTimeMillis()).id)
+    }
+
+    override fun openIdeas() = refreshIdeas(listOpen = true)
+    override fun closeIdeas() = refreshIdeas(listOpen = false)
+
+    override fun openIdea(id: String) {
+        if (!idle() || ideaStore.get(id) == null) return
+        if (id != ideaStore.currentId()) switchTo(id)
+        refreshIdeas(listOpen = false)
+    }
+
+    override fun renameIdea(id: String, name: String) {
+        ideaStore.rename(id, name)
+        refreshIdeas()
+    }
+
+    override fun deleteIdea(id: String) {
+        if (!idle()) return
+        val wasOpen = id == ideaStore.currentId()
+        if (wasOpen) {
+            val next = ideaStore.list().firstOrNull { it.id != id }?.id ?: ideaStore.create(System.currentTimeMillis()).id
+            switchTo(next)
+        }
+        ideaStore.delete(id)
+        refreshIdeas()
+    }
+
+    /** Empties the engine and loads another idea. Only when stopped. */
+    private fun switchTo(id: String) {
+        tunerJob?.cancel()
+        ideaStore.setCurrent(id)
+        store = SongStore(getApplication(), id)
+        humStore = HumStore(getApplication(), id)
+        for (t in 0 until TRACK_SLOTS) engine.clearTrack(t)
+        engine.setNotes(HUM_TRACK, FloatArray(0), 0)
+        engine.setDrumHits(DRUM_TRACK, FloatArray(0))
+        undoSteps.clear()
+        drumTaps.clear()
+        notesDirty = false
+        guitarBoost = 1f
+        val drumsReady = _state.value.drums.ready
+        _state.update {
+            RecorderUiState(
+                settings = store.load(),
+                engineReady = it.engineReady,
+                micReady = it.micReady,
+                hum = HumUiState(settings = humStore.loadSettings()),
+                mix = store.loadMix(),
+                drums = DrumUiState(
+                    ready = drumsReady,
+                    chosen = grooves.getOrNull(store.grooveId())?.let { g -> grooveUi(g, null) },
+                ),
+                ideas = ideasUi(ideaStore, it.ideas.listOpen),
+            )
+        }
+        applySettingsToEngine(_state.value.settings)
+        applyDrumsToEngine()
+        applyGains()
+        applyMutes()
+        viewModelScope.launch { loadSong() }
     }
 
     // ---- lifecycle, called by the activity ----
@@ -566,6 +673,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private fun commitTake() {
+        ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         val track = recordingTrack
         val recorded = reachedRecording
         recordingTrack = -1

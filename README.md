@@ -42,6 +42,13 @@ Takes are lined up so that bar 1 starts exactly where the count-in ends, with
 the phone's own audio delay measured and trimmed off. If a take still sounds
 late against the click, use **Sync adjust** under *Click and timing*.
 
+## Ideas
+
+Each song idea is saved on the phone as you go (takes, hum, drums, settings).
+**Save** names it, **New idea** starts a blank one, **Ideas** lists them to
+open, rename or delete. Tap the song title to rename it. Each idea lives in
+`files/songs/<id>/` with its own settings (`data/Ideas.kt`).
+
 ## Hum test (headphone-free)
 
 A test of the riskiest idea: humming a part over the guitar while it plays
