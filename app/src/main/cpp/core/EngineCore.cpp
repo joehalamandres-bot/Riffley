@@ -7,7 +7,11 @@
 
 namespace riffley {
 
-EngineCore::EngineCore() { mMetronome.setSampleRate(mSampleRate); }
+EngineCore::EngineCore() {
+    mMetronome.setSampleRate(mSampleRate);
+    mPads.setKit(&mKit);
+    for (DrumTrack& d : mDrumTracks) d.setKit(&mKit);
+}
 
 void EngineCore::setSampleRate(int sampleRate) {
     mSampleRate = sampleRate > 0 ? sampleRate : 48000;
@@ -96,6 +100,7 @@ int64_t EngineCore::songLengthFrames() const {
     int64_t longest = 0;
     for (const Track& t : mTracks) longest = std::max(longest, t.lengthFrames());
     for (const NoteTrack& n : mNoteTracks) longest = std::max(longest, n.lengthFrames());
+    for (const DrumTrack& d : mDrumTracks) longest = std::max(longest, d.lengthFrames());
     return longest;
 }
 
@@ -129,6 +134,7 @@ void EngineCore::applyCommand(Command command) {
     mTransportFrame.store(0);
     mStopAtFrame = -1;
     for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
     switch (command) {
         case Command::CountIn: {
             const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
@@ -212,7 +218,15 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                 if (notes.muted.load(std::memory_order_relaxed)) continue;
                 mix += notes.render(songFrame);
             }
+            for (int t = 0; t < kMaxTracks; ++t) {
+                if (t == armed) continue;
+                DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
+                if (drums.empty()) continue;
+                const float d = drums.render(songFrame, true);
+                if (!drums.muted.load(std::memory_order_relaxed)) mix += d;
+            }
         }
+        mix += mPads.render(-1, false);
         if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
 
         mix = std::clamp(mix, -1.0f, 1.0f);
@@ -250,7 +264,18 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
     }
 
     mTransportFrame.store(frame, std::memory_order_relaxed);
+    mBlockEndNanos.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch()).count(),
+                         std::memory_order_relaxed);
     mBlocksRendered.fetch_add(1, std::memory_order_release);
+}
+
+int64_t EngineCore::heardSongFrameAt(int64_t nowNanos) const {
+    const int64_t transport = mTransportFrame.load();
+    const int64_t sinceBlock = std::max<int64_t>(0, nowNanos - mBlockEndNanos.load());
+    // Within one block at most (~40 ms), in case the audio thread stalls.
+    const int64_t ahead = std::min<int64_t>(sinceBlock * mSampleRate / 1000000000LL, mSampleRate / 25);
+    return transport + ahead - mOutputLatencyFrames.load() - mCountInFrames.load();
 }
 
 EngineStatus EngineCore::status() {

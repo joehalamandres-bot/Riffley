@@ -123,6 +123,20 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         }
     }
 
+    // The finder owns playback and its own Stop button while the pads are open.
+    if (state.drums.finderOpen) {
+        androidx.activity.compose.BackHandler(onBack = actions::closeDrumFinder)
+        Scaffold(
+            containerColor = Background,
+            snackbarHost = { SnackbarHost(snackbar) },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(Spacing.l)) {
+                DrumCard(state, actions)
+            }
+        }
+        return
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         // Keep the visual click in view even when recording from further down the page.
@@ -161,7 +175,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
-                    Header(hasTake = state.take.hasAudio || state.hum.hasTake)
+                    Header(hasTake = state.take.hasAudio || state.hum.hasTake || state.drums.chosen != null)
                     TempoCard(
                         settings = state.settings,
                         locked = locked,
@@ -194,6 +208,13 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onTrimAt = actions::trimAt,
                         onUndoTrim = actions::undoTrim,
                     )
+                    if (state.drums.chosen != null) {
+                        DrumCard(state, actions)
+                    } else if (state.transport == Transport.Idle) {
+                        TextButton(onClick = actions::openDrumFinder, enabled = state.drums.ready) {
+                            Text("+  Find a beat")
+                        }
+                    }
                     if (state.take.hasAudio || state.hum.hasTake || state.hum.analysing) {
                         TextButton(onClick = { humOpen = !humOpen }) {
                             Text(when {
@@ -680,7 +701,7 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         if (playing || (state.take.hasAudio && !recordingOrCounting)) RoundButton(
             label = if (playing) "Stop" else "Play",
             color = Cream,
-            enabled = state.take.hasAudio && !recordingOrCounting,
+            enabled = playing || (state.take.hasAudio && !recordingOrCounting),
             onClick = onPlay,
         ) {
             if (playing) StopSquare() else Icon(Icons.Filled.PlayArrow, contentDescription = null,

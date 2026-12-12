@@ -2,6 +2,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -160,12 +161,55 @@ JNI_FN(void, nativeSetTrackMuted)(JNIEnv*, jobject, jlong h, jint track, jboolea
     if (!validTrack(track)) return;
     engine(h)->core().track(track).muted.store(audioMuted);
     engine(h)->core().notes(track).muted.store(notesMuted);
+    engine(h)->core().drums(track).muted.store(notesMuted);  // a track's drums count as its notes
 }
 
 JNI_FN(void, nativeSetTrackGain)(JNIEnv*, jobject, jlong h, jint track, jfloat audioGain, jfloat notesGain) {
     if (!validTrack(track)) return;
     engine(h)->core().track(track).gain.store(std::clamp(audioGain, 0.0f, 8.0f));
     engine(h)->core().notes(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
+    engine(h)->core().drums(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
+}
+
+// One velocity layer (0 = softest) of a drum piece, mono at the engine's rate.
+JNI_FN(void, nativeLoadDrumSample)(JNIEnv* env, jobject, jlong h, jint piece, jint layer, jfloatArray samples) {
+    std::vector<float> data(static_cast<size_t>(env->GetArrayLength(samples)));
+    env->GetFloatArrayRegion(samples, 0, static_cast<jsize>(data.size()), data.data());
+    EngineCore& core = engine(h)->core();
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.kit().setLayer(piece, layer, std::move(data));
+}
+
+// Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport.
+JNI_FN(void, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray hits) {
+    if (!validTrack(track)) return;
+    EngineCore& core = engine(h)->core();
+    const jsize n = env->GetArrayLength(hits) / 3;
+    std::vector<float> raw(static_cast<size_t>(n) * 3);
+    env->GetFloatArrayRegion(hits, 0, n * 3, raw.data());
+    std::vector<riffley::DrumHit> out;
+    out.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        const int64_t frame = std::llround(static_cast<double>(raw[i * 3]) * core.sampleRate());
+        if (frame >= 0) out.push_back({frame, static_cast<int>(raw[i * 3 + 1]), raw[i * 3 + 2]});
+    }
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.drums(track).setHits(std::move(out), &core.kit());
+}
+
+JNI_FN(void, nativeTapDrum)(JNIEnv*, jobject, jlong h, jint piece, jfloat velocity) {
+    engine(h)->core().tapDrum(piece, velocity);
+}
+
+// Where in the song the listener is right now, in seconds (output latency
+// taken off). Meaningful while playing.
+JNI_FN(jdouble, nativeHeardSongSeconds)(JNIEnv*, jobject, jlong h) {
+    EngineCore& core = engine(h)->core();
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count();
+    return static_cast<double>(core.heardSongFrameAt(now)) / core.sampleRate();
 }
 
 JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {

@@ -14,6 +14,14 @@ object NoOpActions : RecorderActions {
     override fun onPlayPressed() {}
     override fun onMetronomePressed() {}
     override fun toggleMute(lane: com.riffley.app.data.Lane) {}
+    override fun openDrumFinder() {}
+    override fun onDrumTapPlayPressed() {}
+    override fun tapDrum(pad: com.riffley.app.data.DrumPad) {}
+    override fun clearDrumTaps() {}
+    override fun auditionGroove(id: Int) {}
+    override fun useGroove(id: Int) {}
+    override fun closeDrumFinder() {}
+    override fun removeDrums() {}
     override fun toggleSolo(lane: com.riffley.app.data.Lane) {}
     override fun setVolume(lane: com.riffley.app.data.Lane, volume: Float) {}
     override fun setBpm(bpm: Int) {}

@@ -1,5 +1,6 @@
 package com.riffley.app.ui
 
+import com.riffley.app.data.DrumPad
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
 
@@ -47,6 +48,21 @@ interface RecorderActions {
     fun toggleSolo(lane: Lane)
     /** Track volume, 0..MAX_VOLUME (1 = as recorded). */
     fun setVolume(lane: Lane, volume: Float)
+
+    // Drums
+    /** Open the drum finder and start the song so you can tap along. */
+    fun openDrumFinder()
+    /** Start (or stop) the song for tapping; taps so far are kept until cleared. */
+    fun onDrumTapPlayPressed()
+    /** A pad was pressed. Call on touch-down, not release, so the timing is right. */
+    fun tapDrum(pad: DrumPad)
+    fun clearDrumTaps()
+    /** Play the song with this groove on the drum track, to try it. */
+    fun auditionGroove(id: Int)
+    /** Put this groove on the drum track (it loops to fill the song). */
+    fun useGroove(id: Int)
+    fun closeDrumFinder()
+    fun removeDrums()
 
     // Hum test
     /** Record a hum over the guitar, or stop it. */

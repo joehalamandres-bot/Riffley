@@ -1,0 +1,185 @@
+package com.riffley.app.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import com.riffley.app.audio.Transport
+import com.riffley.app.data.DrumPad
+import com.riffley.app.data.Lane
+import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.Beat
+import com.riffley.app.ui.theme.FontSizes
+import com.riffley.app.ui.theme.RiffleyFonts
+import com.riffley.app.ui.theme.RiffleyShapes
+import com.riffley.app.ui.theme.Sizes
+import com.riffley.app.ui.theme.Spacing
+import com.riffley.app.ui.theme.SurfaceHigh
+import com.riffley.app.ui.theme.TextDim
+import kotlinx.coroutines.launch
+
+/**
+ * The drum track and the drum finder: tap a rough kick and snare beat along
+ * with the song, then try and pick from real drummers' grooves that match.
+ */
+@Composable
+fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
+    val drums = state.drums
+    val chosen = drums.chosen
+    RCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(Sizes.trackBadge).clip(RiffleyShapes.badge).background(Beat),
+                contentAlignment = Alignment.Center,
+            ) { Text("5", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
+            Spacer(Modifier.width(Spacing.ml))
+            Column(Modifier.weight(1f)) {
+                Text("Drums", fontWeight = FontWeight.Bold)
+                Text(
+                    if (chosen != null) "${chosen.style} groove  ·  played at ${chosen.originalBpm} BPM"
+                    else "Tap a rough beat, pick a real drummer's groove",
+                    color = TextDim,
+                    fontSize = FontSizes.caption,
+                )
+            }
+            if (chosen != null && !drums.finderOpen) {
+                if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
+                MuteSoloButtons(state.mix, Lane.Drums, actions::toggleMute, actions::toggleSolo)
+            }
+        }
+        if (chosen != null && !drums.finderOpen) VolumeRow(state.mix, Lane.Drums, actions::setVolume)
+
+        if (!drums.finderOpen) {
+            Spacer(Modifier.height(Spacing.ml))
+            Button(onClick = actions::openDrumFinder, enabled = drums.ready && state.transport == Transport.Idle) {
+                Text(if (chosen == null) "Find drums" else "Change drums")
+            }
+            return@RCard
+        }
+
+        Spacer(Modifier.height(Spacing.ml))
+        if (drums.needsFourFour) {
+            Text("The drum finder works in 4/4 for now. Set the time signature to 4/4 and try again.", fontSize = FontSizes.small)
+            TextButton(onClick = actions::closeDrumFinder) { Text("Close") }
+            return@RCard
+        }
+        Text(
+            if (drums.tapping) "Tap kick and snare along with the song. Matches update as you tap."
+            else "Tap a match to hear it with your guitar, then Use the one you like.",
+            color = TextDim,
+            fontSize = FontSizes.small,
+        )
+        Spacer(Modifier.height(Spacing.ml))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.l)) {
+            TapPad("Kick", DrumPad.Kick, Accent, actions, Modifier.weight(1f))
+            TapPad("Snare", DrumPad.Snare, Beat, actions, Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${drums.kickTaps} kicks  ·  ${drums.snareTaps} snares",
+                color = TextDim,
+                fontSize = FontSizes.caption,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = actions::onDrumTapPlayPressed) {
+                Text(if (drums.tapping && state.transport != Transport.Idle) "Stop" else "Tap again")
+            }
+            if (drums.kickTaps + drums.snareTaps > 0) TextButton(onClick = actions::clearDrumTaps) { Text("Clear") }
+            TextButton(onClick = actions::closeDrumFinder) { Text("Close") }
+        }
+
+        for (match in drums.matches) {
+            MatchRow(match, playing = drums.auditioningId == match.id && state.transport == Transport.Playing, actions)
+        }
+        Spacer(Modifier.height(Spacing.ml))
+        Text(DRUM_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
+    }
+}
+
+/** Required credit for the groove library (CC BY 4.0); the kit is CC0 but credited too. */
+const val DRUM_CREDITS = "Grooves from the Groove MIDI Dataset by Google Magenta (CC BY 4.0), cut into 2-bar loops. " +
+    "Drum sounds from Big Rusty Drums by Karoryfer Samples (CC0)."
+
+/** A big pad that plays its drum and records the tap the moment the finger lands. */
+@Composable
+private fun TapPad(label: String, pad: DrumPad, color: Color, actions: RecorderActions, modifier: Modifier) {
+    val flash = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    Box(
+        modifier
+            .height(Sizes.drumPad)
+            .clip(RiffleyShapes.card)
+            .background(lerp(SurfaceHigh, color, 0.25f + 0.75f * flash.value))
+            .semantics { contentDescription = label; role = Role.Button }
+            .pointerInput(pad) {
+                detectTapGestures(onPress = {
+                    actions.tapDrum(pad)
+                    scope.launch {
+                        flash.snapTo(1f)
+                        flash.animateTo(0f, tween(180))
+                    }
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontWeight = FontWeight.Black, fontSize = FontSizes.title, color = Color.Black)
+    }
+}
+
+@Composable
+private fun MatchRow(match: GrooveUi, playing: Boolean, actions: RecorderActions) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RiffleyShapes.panel)
+            .background(if (playing) SurfaceHigh else Color.Transparent)
+            .clickable { actions.auditionGroove(match.id) }
+            .padding(vertical = Spacing.s, horizontal = Spacing.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "${match.percent ?: 0}%",
+            fontWeight = FontWeight.Black,
+            fontFamily = RiffleyFonts.display,
+            fontSize = FontSizes.title,
+            modifier = Modifier.width(Sizes.sliderLabelWidth),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(match.style, fontWeight = FontWeight.Bold)
+            Text(
+                if (playing) "Playing with your song  ·  tap to stop" else "Played at ${match.originalBpm} BPM  ·  tap to hear",
+                color = TextDim,
+                fontSize = FontSizes.caption,
+            )
+        }
+        TextButton(onClick = { actions.useGroove(match.id) }) { Text("Use") }
+    }
+}

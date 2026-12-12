@@ -111,6 +111,15 @@ class NativeEngine {
     fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
+    /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
+    fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = nativeLoadDrumSample(handle, piece, layer, samples)
+    /** Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport. */
+    fun setDrumHits(track: Int, hits: FloatArray) = nativeSetDrumHits(handle, track, hits)
+    /** Plays a drum now (tap pads), even when stopped. */
+    fun tapDrum(piece: Int, velocity: Float) = nativeTapDrum(handle, piece, velocity)
+    /** Where in the song the listener is right now, in seconds. */
+    fun heardSongSeconds(): Double = nativeHeardSongSeconds(handle)
+
     /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
         nativeSetTrackGain(handle, track, audioGain, notesGain)
@@ -176,6 +185,10 @@ class NativeEngine {
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
+    private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray)
+    private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray)
+    private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)
+    private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 

@@ -54,6 +54,7 @@ object Sizes {
     val progress = 20.dp
     val progressStroke = 2.dp
     val trimHandleGrab = 32.dp // how close to the cut handle a drag must start
+    val drumPad = 120.dp
     val mixButton = 32.dp      // the M and S buttons in a track header
 }
 

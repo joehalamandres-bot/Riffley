@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "core/Constants.h"
+#include "core/Drums.h"
 #include "core/Metronome.h"
 #include "core/Synth.h"
 #include "core/Track.h"
@@ -72,6 +73,14 @@ public:
     // Track access for the control thread. Only change a track after stopAndWait().
     Track& track(int index) { return mTracks[static_cast<size_t>(index)]; }
     NoteTrack& notes(int index) { return mNoteTracks[static_cast<size_t>(index)]; }
+    DrumTrack& drums(int index) { return mDrumTracks[static_cast<size_t>(index)]; }
+    // The kit every drum track and the tap pads play. Change it only while stopped.
+    DrumKit& kit() { return mKit; }
+    // Play a drum now, for the tap pads. Any thread; heard even when stopped.
+    void tapDrum(int piece, float velocity) { mPads.trigger(piece, velocity); }
+    // The song frame being heard at steady-clock time nowNanos (output latency
+    // taken off), interpolated within the audio block; for timing pad taps.
+    int64_t heardSongFrameAt(int64_t nowNanos) const;
     std::mutex& controlMutex() { return mControlMutex; }
 
     EngineStatus status();
@@ -81,19 +90,26 @@ public:
     // output: interleaved, `channels` per frame.
     void render(const float* input, int inputFrames, float* output, int outputFrames, int channels);
 
+public:
+    // Length of the longest track, audio, notes or drums.
+    int64_t songLengthFrames() const;
+
 private:
     enum class Command : int32_t { None, Stop, CountIn, Play, Click };
 
     void post(Command command);
     void applyCommand(Command command);
     void finishRecordingAndIdle();
-    int64_t songLengthFrames() const;
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
 
     int mSampleRate = 48000;
     Metronome mMetronome;
     std::array<Track, kMaxTracks> mTracks;
     std::array<NoteTrack, kMaxTracks> mNoteTracks;
+    std::array<DrumTrack, kMaxTracks> mDrumTracks;
+    DrumKit mKit;
+    DrumTrack mPads;
+    std::atomic<int64_t> mBlockEndNanos{0};  // steady clock when the last block was rendered
     std::mutex mControlMutex;
 
     std::atomic<Command> mPending{Command::None};

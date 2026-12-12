@@ -7,7 +7,14 @@ import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.DrumFinder
+import com.riffley.app.data.DrumPad
+import com.riffley.app.data.DrumPiece
+import com.riffley.app.data.DrumTap
+import com.riffley.app.data.Groove
+import com.riffley.app.data.GrooveLibrary
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
@@ -35,6 +42,10 @@ const val GUITAR_TRACK = 0
 const val HUM_TRACK = 2
 /** The hum as the mic heard it, guitar and all. A scratch slot for the test. */
 const val HUM_RAW_TRACK = 3
+/** Instrument track 3 (track 5 in the app): drums from the drum finder. */
+const val DRUM_TRACK = 4
+/** Touch screens report a tap a little after the finger lands. */
+private const val TOUCH_LATENCY_SECONDS = 0.03
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
 
@@ -62,6 +73,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Automatic playback boost of the guitar take (see Levels.takeGain). */
     private var guitarBoost = 1f
     private val tapTimes = ArrayDeque<Long>()
+    private var grooves: List<Groove> = emptyList()
+    private val drumTaps = ArrayList<DrumTap>()
+    private var drumHitsBars = -1
 
     init {
         applySettingsToEngine(_state.value.settings)
@@ -87,6 +101,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             reshapeNotes()
             applyMutes()
         }
+        viewModelScope.launch { loadDrums() }
     }
 
     // ---- lifecycle, called by the activity ----
@@ -305,6 +320,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applySettingsToEngine(next)
         store.save(next)
         if (next.bpm != tempoBefore.bpm) reshapeNotes() // quantize grid moved
+        if (next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar) applyDrumsToEngine()
     }
 
     // ---- hum test ----
@@ -409,6 +425,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.setTrackGain(GUITAR_TRACK, guitarBoost * guitar, notesGain = 0f)
         engine.setTrackGain(HUM_TRACK, melody, notesGain = Levels.NOTES_GAIN * melody)
         engine.setTrackGain(HUM_RAW_TRACK, melody, notesGain = 0f)
+        engine.setTrackGain(DRUM_TRACK, 1f, notesGain = mix[Lane.Drums].volume)
     }
 
     private fun changeMix(mix: Mix) {
@@ -429,6 +446,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // The hum test's extra listening options only play with the melody lane.
         engine.setTrackMuted(HUM_TRACK, audioMuted = !(melody && h.hearCleanHum), notesMuted = !melody)
         engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !(melody && h.hearRawHum), notesMuted = true)
+        // While tapping a new beat, the old drums would only get in the way.
+        val d = _state.value.drums
+        val drums = mix.audible(Lane.Drums) && !(d.tapping && d.auditioningId == null)
+        engine.setTrackMuted(DRUM_TRACK, audioMuted = true, notesMuted = !drums)
     }
 
     private fun applySettingsToEngine(s: SongSettings) {
@@ -472,6 +493,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
         if (st.transport == Transport.Recording) reachedRecording = true
         if (st.transport == Transport.Idle && notesDirty) applyNotesToEngine()
+        if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
             if (st.transport != Transport.Recording && st.transport != Transport.CountIn) {
                 commitTake()
@@ -594,6 +616,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun applyTrim(frames: Long, auto: Boolean) {
         engine.setPlayEnd(GUITAR_TRACK, frames)
+        if (drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
         store.saveTrimEnd(GUITAR_TRACK, frames)
         _state.update {
             it.copy(
@@ -602,6 +625,165 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     autoTrimmed = auto,
                 ),
             )
+        }
+    }
+
+    // ---- drums ----
+
+    /** Loads the groove library and the drum kit, then the song's chosen groove. */
+    private suspend fun loadDrums() {
+        val assets = getApplication<Application>().assets
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                grooves = GrooveLibrary.parse(assets.open(GrooveLibrary.ASSET).use { it.readBytes() })
+                for (piece in DrumPiece.entries) {
+                    for (layer in 0 until piece.layers) {
+                        val wav = assets.open("drums/kit/${piece.fileName}_$layer.wav").use { it.readBytes() }
+                        engine.loadDrumSample(piece.ordinal, layer, decodeWav16(wav))
+                    }
+                }
+            }.isSuccess
+        }
+        if (!ok) {
+            _state.update { it.copy(message = "Couldn't load the drum sounds.") }
+            return
+        }
+        val chosen = grooves.getOrNull(store.grooveId())
+        updateDrums { it.copy(ready = true, chosen = chosen?.let { g -> grooveUi(g, null) }) }
+        applyDrumsToEngine()
+        applyGains()
+        applyMutes()
+    }
+
+    private fun grooveUi(g: Groove, percent: Int?) =
+        GrooveUi(g.id, percent, GrooveLibrary.styleLabel(g.style), g.bpm, g.drummer)
+
+    /** Bars the drums cover: the guitar take, rounded up to whole bars (8 bars before there is one). */
+    private fun songBars(trimFrames: Long = store.trimEnd(GUITAR_TRACK)): Int {
+        val take = _state.value.take
+        val seconds = if (trimFrames >= 0) trimFrames.toDouble() / sampleRate else take.seconds
+        if (seconds <= 0.0) return 8
+        val s = _state.value.settings
+        val barSeconds = s.beatsPerBar * 60.0 / s.bpm
+        return kotlin.math.ceil(seconds / barSeconds - 0.01).toInt().coerceAtLeast(1)
+    }
+
+    /** Puts the groove being auditioned, or else the chosen one, on the drum track. */
+    private fun applyDrumsToEngine(trimFrames: Long = store.trimEnd(GUITAR_TRACK)) {
+        if (!_state.value.drums.ready) return
+        val d = _state.value.drums
+        val groove = (d.auditioningId ?: d.chosen?.id)?.let { grooves.getOrNull(it) }
+        val bars = songBars(trimFrames)
+        drumHitsBars = bars
+        val hits = if (groove == null || _state.value.settings.beatsPerBar != 4) FloatArray(0)
+        else DrumFinder.hits(groove, _state.value.settings.bpm, bars)
+        engine.setDrumHits(DRUM_TRACK, hits)
+    }
+
+    private fun updateDrums(change: (DrumUiState) -> DrumUiState) {
+        _state.update { it.copy(drums = change(it.drums)) }
+    }
+
+    override fun openDrumFinder() {
+        if (!_state.value.drums.ready) return
+        if (_state.value.settings.beatsPerBar != 4) {
+            updateDrums { it.copy(finderOpen = true, needsFourFour = true) }
+            return
+        }
+        updateDrums { it.copy(finderOpen = true, needsFourFour = false) }
+        startTapping()
+    }
+
+    private fun startTapping() {
+        engine.stopTransport()
+        updateDrums { it.copy(tapping = true, auditioningId = null) }
+        applyDrumsToEngine()
+        applyMutes()
+        // Tap along to the song, or to the click if there is nothing to play yet.
+        if (!engine.startPlayback()) engine.startClickOnly()
+    }
+
+    override fun onDrumTapPlayPressed() {
+        val st = _state.value
+        if (st.drums.tapping && st.transport != Transport.Idle) engine.stopTransport() else startTapping()
+    }
+
+    override fun tapDrum(pad: DrumPad) {
+        engine.tapDrum(pad.piece.ordinal, 0.85f)
+        val st = _state.value
+        if (!st.drums.tapping || (st.transport != Transport.Playing && st.transport != Transport.ClickOnly)) return
+        val seconds = engine.heardSongSeconds() - TOUCH_LATENCY_SECONDS
+        if (seconds < -0.1) return
+        drumTaps.add(DrumTap(seconds.coerceAtLeast(0.0), pad))
+        refreshMatches()
+    }
+
+    private fun refreshMatches() {
+        val bpm = _state.value.settings.bpm
+        val pattern = DrumFinder.pattern(drumTaps, bpm)
+        val matches = if (pattern == null) emptyList()
+        else DrumFinder.rank(grooves, pattern, bpm).map { grooveUi(it.groove, it.percent) }
+        updateDrums {
+            it.copy(
+                kickTaps = drumTaps.count { t -> t.pad == DrumPad.Kick },
+                snareTaps = drumTaps.count { t -> t.pad == DrumPad.Snare },
+                matches = matches,
+            )
+        }
+    }
+
+    override fun clearDrumTaps() {
+        drumTaps.clear()
+        refreshMatches()
+    }
+
+    override fun auditionGroove(id: Int) {
+        if (grooves.getOrNull(id) == null) return
+        val st = _state.value
+        if (st.drums.auditioningId == id && st.transport == Transport.Playing) {
+            engine.stopTransport()
+            return
+        }
+        updateDrums { it.copy(auditioningId = id, tapping = false) }
+        applyDrumsToEngine()
+        applyMutes()
+        if (!engine.startPlayback()) _state.update { it.copy(message = "Couldn't play the groove.") }
+    }
+
+    override fun useGroove(id: Int) {
+        val g = grooves.getOrNull(id) ?: return
+        engine.stopTransport()
+        store.saveGrooveId(id)
+        drumTaps.clear()
+        updateDrums {
+            it.copy(
+                chosen = grooveUi(g, null), auditioningId = null, tapping = false, finderOpen = false,
+                matches = emptyList(), kickTaps = 0, snareTaps = 0,
+            )
+        }
+        applyDrumsToEngine()
+        applyMutes()
+    }
+
+    override fun closeDrumFinder() {
+        engine.stopTransport()
+        updateDrums { it.copy(finderOpen = false, tapping = false, auditioningId = null) }
+        applyDrumsToEngine()
+        applyMutes()
+    }
+
+    override fun removeDrums() {
+        engine.stopTransport()
+        store.saveGrooveId(-1)
+        updateDrums { it.copy(chosen = null, auditioningId = null) }
+        applyDrumsToEngine()
+    }
+
+    /** The song stopped: tapping ends there (a preview stays selected so it can be used). */
+    private fun onStoppedForDrums() {
+        if (_state.value.drums.tapping) {
+            updateDrums { it.copy(tapping = false) }
+            applyMutes()
         }
     }
 }
