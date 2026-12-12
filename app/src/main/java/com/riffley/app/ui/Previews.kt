@@ -1,0 +1,67 @@
+package com.riffley.app.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.tooling.preview.Preview
+import com.riffley.app.audio.Transport
+import com.riffley.app.data.HumSettings
+import com.riffley.app.ui.theme.RiffleyTheme
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** Actions that do nothing, for previews and design work. */
+object NoOpActions : RecorderActions {
+    override fun onRecordPressed() {}
+    override fun onPlayPressed() {}
+    override fun onMetronomePressed() {}
+    override fun setBpm(bpm: Int) {}
+    override fun nudgeBpm(delta: Int) {}
+    override fun tapTempo(nowMillis: Long) {}
+    override fun setBeatsPerBar(beats: Int) {}
+    override fun setCountInBars(bars: Int) {}
+    override fun setRecordBars(bars: Int) {}
+    override fun setClickVolume(v: Float) {}
+    override fun setClickWhileRecording(on: Boolean) {}
+    override fun setClickWhilePlaying(on: Boolean) {}
+    override fun setLatencyOffset(ms: Int) {}
+    override fun setMicGain(db: Int) {}
+    override fun deleteTake() {}
+    override fun trimAt(seconds: Double) {}
+    override fun undoTrim() {}
+    override fun onHumRecordPressed() {}
+    override fun updateHum(change: (HumSettings) -> HumSettings) {}
+    override fun guessKey() {}
+    override fun deleteHum() {}
+    override fun dismissMessage() {}
+}
+
+/** Example states to design against, without a phone or the audio engine. */
+object SampleStates {
+    private val strumming = FloatArray(1700) { i ->
+        if (i >= 1600) 0.01f else (0.25f + 0.5f * abs(sin(i / 50.0 * Math.PI)).toFloat())
+    }
+
+    val empty = RecorderUiState(engineReady = true, micReady = true)
+
+    val withTake = empty.copy(
+        take = TakeUi(seconds = 17.0, trimSeconds = 16.0, autoTrimmed = true, peaks = strumming),
+        inputLevel = 0.3f,
+    )
+
+    val countIn = withTake.copy(transport = Transport.CountIn, beatInBar = 1, beatCounter = 1, countInLeft = 3)
+
+    val playing = withTake.copy(
+        transport = Transport.Playing, beatInBar = 0, beatCounter = 12, bar = 4, positionSeconds = 6.2,
+    )
+}
+
+@Preview(showBackground = true, heightDp = 1600)
+@Composable
+private fun EmptyPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.empty, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(showBackground = true, heightDp = 1600)
+@Composable
+private fun PlayingPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.playing, NoOpActions, onAskMic = {}) }
+}

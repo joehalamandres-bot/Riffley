@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,8 +34,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.NOTE_NAMES
@@ -44,6 +41,11 @@ import com.riffley.app.data.QUANTIZE_OPTIONS
 import com.riffley.app.data.Scale
 import com.riffley.app.data.noteName
 import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.FontSizes
+import com.riffley.app.ui.theme.RiffleyFonts
+import com.riffley.app.ui.theme.RiffleyShapes
+import com.riffley.app.ui.theme.Sizes
+import com.riffley.app.ui.theme.Spacing
 import com.riffley.app.ui.theme.Beat
 import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.SurfaceHigh
@@ -69,24 +71,23 @@ fun HumTestCard(
     val hum = state.hum
     val s = hum.settings
     val analysis = hum.analysis
-    val recordingHum = state.recordingTrack == HUM_RAW_TRACK &&
-        (state.transport == Transport.Recording || state.transport == Transport.CountIn)
+    val recordingHum = state.recordingHum
     val idle = state.transport == Transport.Idle || state.transport == Transport.ClickOnly
 
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Beat),
+                Modifier.size(Sizes.trackBadge).clip(RiffleyShapes.badge).background(Beat),
                 contentAlignment = Alignment.Center,
-            ) { Text("3", fontWeight = FontWeight.Black, color = Color.Black) }
-            Spacer(Modifier.width(10.dp))
+            ) { Text("3", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display, color = Color.Black) }
+            Spacer(Modifier.width(Spacing.ml))
             Column(Modifier.weight(1f)) {
                 Text("Hum test", fontWeight = FontWeight.Bold)
-                Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = 12.sp)
+                Text("No headphones: hum over your guitar playing out loud", color = TextDim, fontSize = FontSizes.caption)
             }
             if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(Spacing.ml))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
@@ -94,15 +95,15 @@ fun HumTestCard(
                 enabled = (idle && state.take.hasAudio && !hum.analysing) || recordingHum,
                 colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
             ) { Text(if (recordingHum) "Stop" else if (hum.hasTake) "Hum again" else "Record hum") }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(Spacing.l))
             when {
                 hum.analysing -> {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Finding the notes…", color = TextDim, fontSize = 13.sp)
+                    CircularProgressIndicator(Modifier.size(Sizes.progress), strokeWidth = Sizes.progressStroke)
+                    Spacer(Modifier.width(Spacing.m))
+                    Text("Finding the notes…", color = TextDim, fontSize = FontSizes.small)
                 }
-                !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = 13.sp)
-                recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = 13.sp)
+                !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
+                recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
                 analysis != null -> {
                     val echo = if (analysis.echoCancelled) {
                         "  ·  guitar ${"%.0f".format(analysis.echoReductionDb)} dB quieter"
@@ -110,19 +111,19 @@ fun HumTestCard(
                     Text(
                         "${hum.notes.size} notes$echo",
                         color = TextDim,
-                        fontSize = 13.sp,
+                        fontSize = FontSizes.small,
                     )
                 }
             }
         }
 
         if (analysis != null) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(Spacing.ml))
             PianoRoll(state)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(Spacing.ml))
 
             Label("Key")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
                 NOTE_NAMES.forEachIndexed { i, name ->
                     FilterChip(
@@ -132,7 +133,7 @@ fun HumTestCard(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 Scale.entries.forEach { scale ->
                     FilterChip(
                         selected = s.scale == scale,
@@ -141,9 +142,9 @@ fun HumTestCard(
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(Spacing.xs))
             Label("Quantize")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 QUANTIZE_OPTIONS.forEach { (beats, label) ->
                     FilterChip(
                         selected = s.quantizeBeats == beats,
@@ -152,7 +153,7 @@ fun HumTestCard(
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(Spacing.xs))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Label("Octave")
@@ -160,7 +161,7 @@ fun HumTestCard(
                         FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
                         Text(
                             if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
-                            modifier = Modifier.width(36.dp),
+                            modifier = Modifier.width(Sizes.octaveValueWidth),
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                         )
@@ -168,9 +169,9 @@ fun HumTestCard(
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(Spacing.xs))
             Label("Sound")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 INSTRUMENTS.forEachIndexed { i, name ->
                     FilterChip(
                         selected = s.instrument == i,
@@ -179,9 +180,9 @@ fun HumTestCard(
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(Spacing.xs))
             Label("Hear when you press Play")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 FilterChip(selected = s.hearGuitar, onClick = { onChange { it.copy(hearGuitar = !it.hearGuitar) } }, label = { Text("Guitar") })
                 FilterChip(selected = s.hearNotes, onClick = { onChange { it.copy(hearNotes = !it.hearNotes) } }, label = { Text("Notes") })
                 FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
@@ -189,7 +190,7 @@ fun HumTestCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(Spacing.m))
         SwitchRow(
             title = "Remove the guitar from the mic",
             caption = "Riffley's own echo removal. Turn off to compare (the hum is analysed again).",
@@ -222,7 +223,7 @@ private fun PianoRoll(state: RecorderUiState) {
     val barSeconds = state.settings.beatsPerBar * 60.0 / state.settings.bpm
 
     Box(
-        Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)).background(SurfaceHigh),
+        Modifier.fillMaxWidth().height(Sizes.pianoRollHeight).clip(RiffleyShapes.panel).background(SurfaceHigh),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val pxPerSecond = size.width / seconds.toFloat()
@@ -270,8 +271,8 @@ private fun PianoRoll(state: RecorderUiState) {
             Text(
                 "${noteName(notes.minOf { it.midi })}–${noteName(notes.maxOf { it.midi })}",
                 color = TextDim,
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                fontSize = FontSizes.tiny,
+                modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.s),
             )
         }
     }

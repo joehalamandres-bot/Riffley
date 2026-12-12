@@ -27,53 +27,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** Everything the recorder screen shows. */
-data class RecorderUiState(
-    val settings: SongSettings = SongSettings(),
-    val engineReady: Boolean = false,
-    val micReady: Boolean = false,
-    val transport: Transport = Transport.Idle,
-    /** Beat in the bar being heard now, 0-based; -1 when none. */
-    val beatInBar: Int = -1,
-    /** Increases on every beat, so the UI can flash. */
-    val beatCounter: Long = -1,
-    /** Count-in beats still to come (4, 3, 2, 1); 0 outside the count-in. */
-    val countInLeft: Int = 0,
-    /** Bar number in the song, from 1; 0 when stopped or counting in. */
-    val bar: Int = 0,
-    val positionSeconds: Double = 0.0,
-    val take: TakeUi = TakeUi(),
-    val inputLevel: Float = 0f,
-    val message: String? = null,
-    val hum: HumUiState = HumUiState(),
-    /** Which track the recording in progress goes to, -1 if none. */
-    val recordingTrack: Int = -1,
-)
-
-/** The headphone-free hum test. */
-data class HumUiState(
-    val settings: HumSettings = HumSettings(),
-    val hasTake: Boolean = false,
-    val analysing: Boolean = false,
-    val analysis: HumAnalysis? = null,
-    val notes: List<PlayedNote> = emptyList(),
-)
-
-/** Track 1's take as drawn in its lane. */
-data class TakeUi(
-    /** Length of the whole recording, including any part trimmed off. */
-    val seconds: Double = 0.0,
-    /** Where the take is cut, in seconds; null when it plays in full. */
-    val trimSeconds: Double? = null,
-    /** The cut was made automatically after recording: offer Undo. */
-    val autoTrimmed: Boolean = false,
-    /** One peak per [PEAK_FRAMES] frames. */
-    val peaks: FloatArray = FloatArray(0),
-    val live: Boolean = false,
-) {
-    val hasAudio: Boolean get() = seconds > 0.0
-}
-
 const val GUITAR_TRACK = 0
 /** Instrument track 1 (track 3 in the app): the cleaned hum and its notes. */
 const val HUM_TRACK = 2
@@ -82,7 +35,7 @@ const val HUM_RAW_TRACK = 3
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
 
-class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
+class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
     private val store = SongStore(app)
     private val humStore = HumStore(app)
     private val engine = NativeEngine()
@@ -163,7 +116,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- transport ----
 
-    fun onRecordPressed() {
+    override fun onRecordPressed() {
         val s = _state.value
         when (s.transport) {
             Transport.CountIn, Transport.Recording -> engine.stopTransport()
@@ -182,7 +135,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Hum over the guitar playing out loud, for the headphone-free test. */
-    fun onHumRecordPressed() {
+    override fun onHumRecordPressed() {
         val s = _state.value
         when (s.transport) {
             Transport.CountIn, Transport.Recording -> engine.stopTransport()
@@ -212,7 +165,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(recordingTrack = track) }
     }
 
-    fun onPlayPressed() {
+    override fun onPlayPressed() {
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
@@ -226,7 +179,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Tapping the metronome starts or stops the click on its own. */
-    fun onMetronomePressed() {
+    override fun onMetronomePressed() {
         when (_state.value.transport) {
             Transport.Idle -> engine.startClickOnly()
             Transport.ClickOnly -> engine.stopTransport()
@@ -234,7 +187,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteTake() {
+    override fun deleteTake() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 engine.clearTrack(GUITAR_TRACK)
@@ -245,26 +198,26 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun dismissMessage() = _state.update { it.copy(message = null) }
+    override fun dismissMessage() = _state.update { it.copy(message = null) }
 
     // ---- settings ----
 
     val tempoLocked: Boolean
         get() = _state.value.transport.let { it != Transport.Idle && it != Transport.ClickOnly }
 
-    fun setBpm(bpm: Int) = updateSettings { it.copy(bpm = bpm.coerceIn(40, 240)) }
-    fun nudgeBpm(delta: Int) = setBpm(_state.value.settings.bpm + delta)
-    fun setBeatsPerBar(beats: Int) = updateSettings { it.copy(beatsPerBar = beats) }
-    fun setCountInBars(bars: Int) = updateSettings { it.copy(countInBars = bars) }
-    fun setClickVolume(v: Float) = updateSettings { it.copy(clickVolume = v) }
-    fun setClickWhileRecording(on: Boolean) = updateSettings { it.copy(clickWhileRecording = on) }
-    fun setClickWhilePlaying(on: Boolean) = updateSettings { it.copy(clickWhilePlaying = on) }
-    fun setLatencyOffset(ms: Int) = updateSettings { it.copy(latencyOffsetMs = ms) }
-    fun setRecordBars(bars: Int) = updateSettings { it.copy(recordBars = bars) }
-    fun setMicGain(db: Int) = updateSettings { it.copy(micGainDb = db.coerceIn(0, 30)) }
+    override fun setBpm(bpm: Int) = updateSettings { it.copy(bpm = bpm.coerceIn(40, 240)) }
+    override fun nudgeBpm(delta: Int) = setBpm(_state.value.settings.bpm + delta)
+    override fun setBeatsPerBar(beats: Int) = updateSettings { it.copy(beatsPerBar = beats) }
+    override fun setCountInBars(bars: Int) = updateSettings { it.copy(countInBars = bars) }
+    override fun setClickVolume(v: Float) = updateSettings { it.copy(clickVolume = v) }
+    override fun setClickWhileRecording(on: Boolean) = updateSettings { it.copy(clickWhileRecording = on) }
+    override fun setClickWhilePlaying(on: Boolean) = updateSettings { it.copy(clickWhilePlaying = on) }
+    override fun setLatencyOffset(ms: Int) = updateSettings { it.copy(latencyOffsetMs = ms) }
+    override fun setRecordBars(bars: Int) = updateSettings { it.copy(recordBars = bars) }
+    override fun setMicGain(db: Int) = updateSettings { it.copy(micGainDb = db.coerceIn(0, 30)) }
 
     /** Tap tempo: averages the gaps between the last few taps. */
-    fun tapTempo(nowMillis: Long) {
+    override fun tapTempo(nowMillis: Long) {
         if (tapTimes.isNotEmpty() && nowMillis - tapTimes.last() > 2000) tapTimes.clear()
         tapTimes.addLast(nowMillis)
         while (tapTimes.size > 6) tapTimes.removeFirst()
@@ -288,7 +241,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- hum test ----
 
-    fun updateHum(change: (HumSettings) -> HumSettings) {
+    override fun updateHum(change: (HumSettings) -> HumSettings) {
         val before = _state.value.hum.settings
         val next = change(before)
         if (next == before) return
@@ -308,13 +261,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun guessKey() {
+    override fun guessKey() {
         val analysis = _state.value.hum.analysis ?: return
         val (root, scale) = NoteShaper.guessKey(analysis.notes)
         updateHum { it.copy(keyRoot = root, scale = scale) }
     }
 
-    fun deleteHum() {
+    override fun deleteHum() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
@@ -510,14 +463,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Drag on the waveform: move the end to the nearest bar line. */
-    fun trimAt(seconds: Double) {
+    override fun trimAt(seconds: Double) {
         val take = _state.value.take
         if (!take.hasAudio || _state.value.transport == Transport.Recording) return
         val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
         applyTrim(cut ?: -1L, auto = false)
     }
 
-    fun undoTrim() = applyTrim(-1L, auto = false)
+    override fun undoTrim() = applyTrim(-1L, auto = false)
 
     private fun applyTrim(frames: Long, auto: Boolean) {
         engine.setPlayEnd(GUITAR_TRACK, frames)

@@ -4,7 +4,8 @@ A phone demo maker for song ideas, for Android. Record your guitar through the
 phone mic against a visual metronome, then build the song up with more tracks.
 
 What Riffley is for, and how features are judged, is in
-[PRODUCT_VISION.md](PRODUCT_VISION.md).
+[PRODUCT_VISION.md](PRODUCT_VISION.md). How the UI is separated from the engine,
+and which files a UI designer may change, is in [UI_GUIDE.md](UI_GUIDE.md).
 
 This is **step 1**: track 1 (guitar) with a visual metronome, count-in and
 tempo setting, recording and playback.
@@ -75,7 +76,8 @@ app/src/main/cpp/
 app/src/main/java/com/riffley/app/
   audio/NativeEngine.kt   Kotlin wrapper for the engine
   data/                   song settings, track files, the 6 track slots
-  ui/                     Jetpack Compose screen and view model
+  ui/                     Compose screens, theme, view model; contract in
+                          RecorderState.kt + RecorderActions.kt (UI_GUIDE.md)
 native-tests/             desktop tests for core/
 ```
 

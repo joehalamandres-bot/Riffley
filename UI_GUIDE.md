@@ -1,0 +1,102 @@
+# Riffley UI guide
+
+Riffley's look and its engine are built by different hands: the visual UI can
+be redesigned freely (for example by ChatGPT/Codex), while the audio engine,
+data and app logic stay with Claude. This guide is the contract between the
+two. Read [PRODUCT_VISION.md](PRODUCT_VISION.md) first: every design choice is
+judged by whether it keeps the musician in the creative moment.
+
+## How the UI is wired
+
+```
+Composables (ui/RecorderScreen.kt, ui/HumTestCard.kt, ui/theme/*)
+   │ read RecorderUiState            │ call RecorderActions
+   ▼                                  ▼
+ui/RecorderState.kt          ui/RecorderActions.kt      ← the contract
+   ▲                                  ▲
+   └──────── ui/RiffleyViewModel.kt ──┘                  ← implements it
+                   │
+           audio/NativeEngine.kt → app/src/main/cpp (Oboe, C++)
+```
+
+- A screen gets two things: a `RecorderUiState` (everything it can show) and a
+  `RecorderActions` (everything it can ask for). Nothing else.
+- Screens never call the audio engine, files or the view model directly, and
+  never do slow work. If a design needs something that isn't in the state or
+  the actions, ask for it (see below) rather than reaching past the contract.
+- `ui/Previews.kt` has `NoOpActions` and `SampleStates` so screens can be
+  designed in Android Studio previews without a phone.
+
+## Where the look lives
+
+| File | What it holds |
+| --- | --- |
+| `ui/theme/Theme.kt` | Colours and the Material colour scheme |
+| `ui/theme/Tokens.kt` | Spacing, shapes, component sizes, font sizes, typefaces |
+| `res/drawable/`, `res/mipmap-*/` | App icon and drawables |
+| `res/font/` | Custom fonts (create it), wired up in `RiffleyFonts` |
+
+Screens use the tokens (`Spacing.m`, `RiffleyShapes.card`, `FontSizes.title`,
+`Sizes.transportButton`...) rather than literal numbers, so a lot of the look
+changes from these two files.
+
+## The screen
+
+Riffley has one screen today, `RecorderScreen`, a scrolling column of cards.
+More screens (song list, mixer, instrument tracks) will come; each will get its
+own state and actions in the same way.
+
+| Section | Shows | Actions |
+| --- | --- | --- |
+| Header | App name, song name | – |
+| Mic card | Only when the mic isn't allowed (`engineReady && !micReady`) | `onAskMic` (screen parameter), open app settings |
+| Metronome card | Beat lights (`settings.beatsPerBar`, `beatInBar`, flash on `beatCounter`), count-in number (`countInLeft`), recording/playing time (`positionSeconds`) and `bar`, BPM when idle | `onMetronomePressed` (click on/off, only when idle) |
+| Tempo card | `settings.bpm`, time signature (`beatsPerBar`), count-in bars, record length (`recordBars`); locked while recording/playing | `setBpm`, `nudgeBpm`, `tapTempo`, `setBeatsPerBar`, `setCountInBars`, `setRecordBars` |
+| Guitar track | Waveform of `take.peaks` (whole take, `take.seconds`), the cut (`take.trimSeconds`, `take.autoTrimmed`), live recording (`take.live`, `recordingGuitar`), playhead, bar lines, mic level (`inputLevel`, 0..1, ≥0.98 is too loud), mic boost (`settings.micGainDb`) | `deleteTake`, `trimAt(seconds)` (drag; snaps to bars), `undoTrim`, `setMicGain` |
+| Transport | Record/Stop and Play/Stop, based on `transport` and `take.hasAudio` | `onRecordPressed`, `onPlayPressed` |
+| Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound/listen settings (`hum.settings`) | `onHumRecordPressed`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
+| Click and timing | Click volume, click while recording/playing, sync adjust (`settings.*`) | `setClickVolume`, `setClickWhileRecording`, `setClickWhilePlaying`, `setLatencyOffset` |
+| Snackbar | `message` | `dismissMessage` after showing it |
+
+`transport` is one of `Idle`, `ClickOnly`, `CountIn`, `Recording`, `Playing`.
+Behaviour that must survive any redesign:
+
+- The beat lights must stay prominent and in time: while recording without
+  headphones they are the only metronome.
+- Record and Stop must be one big, obvious tap away.
+- Tempo controls stay disabled while recording or playing.
+- The screen stays awake while anything is running (`view.keepScreenOn`).
+- Deleting a take asks for confirmation.
+
+## Which files to change
+
+**Free to change:** `ui/RecorderScreen.kt`, `ui/HumTestCard.kt`, `ui/Previews.kt`,
+anything in `ui/theme/`, new UI files under `ui/` (for example
+`ui/components/`), and `res/` drawables, mipmaps, fonts and `values/colors.xml`
+/ `themes.xml`. Restructure the layout, split files and add components as you
+like, as long as screens only use the state and the actions.
+
+**Don't change** (ask instead):
+
+- `app/src/main/cpp/**` and `native-tests/**`: the audio engine
+- `audio/**` and `data/**`: engine wrapper, storage and music logic
+- `ui/RiffleyViewModel.kt`, `ui/RecorderState.kt`, `ui/RecorderActions.kt`:
+  the contract and its implementation
+- `MainActivity.kt`, `AndroidManifest.xml`, Gradle files, `.github/`
+- New libraries: ask first. Compose, Material 3 and core icons are already in.
+
+## Branches and pull requests
+
+- UI work goes on branches named `codex/ui-<topic>` (for example
+  `codex/ui-new-theme`), with a pull request into `main`.
+- Keep a UI pull request to UI files. If it needs a change to the contract or
+  the engine, say so in the PR description and leave that part to Claude.
+- GitHub Actions must be green (it builds the APK and runs the tests). Each
+  merge to `main` publishes the APK at the usual download link.
+
+## Asking for new state or actions
+
+Describe what the design needs in the PR or an issue (for example "the
+metronome card needs the time until the next beat" or "a way to rename the
+song"), and it gets added to `RecorderState.kt` / `RecorderActions.kt` and
+implemented in the view model.

@@ -63,3 +63,5 @@ For every feature, ask:
 
 > **Does this help the musician stay in the creative moment, or does it pull
 > them out of it?**
+
+For how the visual UI is built and who changes what, see [UI_GUIDE.md](UI_GUIDE.md).
