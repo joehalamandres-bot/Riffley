@@ -24,6 +24,10 @@ void EngineCore::setCountInBars(int bars) { mCountInBars.store(std::clamp(bars, 
 
 void EngineCore::setClickVolume(float volume) { mClickVolume.store(std::clamp(volume, 0.0f, 1.0f)); }
 
+void EngineCore::setInputGainDb(float db) {
+    mInputGain.store(std::pow(10.0f, std::clamp(db, -12.0f, 36.0f) / 20.0f));
+}
+
 void EngineCore::post(Command command) {
     if (mAudioRunning.load()) {
         mPending.store(command, std::memory_order_release);

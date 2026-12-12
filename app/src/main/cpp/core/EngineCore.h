@@ -49,6 +49,9 @@ public:
     void setClickVolume(float volume);
     void setClickWhileRecording(bool on) { mClickWhileRecording.store(on); }
     void setClickWhilePlaying(bool on) { mClickWhilePlaying.store(on); }
+    // Mic boost in dB, applied to the input before metering and recording.
+    void setInputGainDb(float db);
+    float inputGain() const { return mInputGain.load(std::memory_order_relaxed); }
 
     // Arms `track` and starts the count-in. Stops whatever was running first.
     // latencyFrames: round trip (output + input) latency to remove from the take.
@@ -96,6 +99,7 @@ private:
     std::atomic<float> mClickVolume{0.8f};
     std::atomic<bool> mClickWhileRecording{false};
     std::atomic<bool> mClickWhilePlaying{true};
+    std::atomic<float> mInputGain{1.0f};
 
     // Set by the control thread before posting CountIn, read by the audio thread.
     std::atomic<int> mArmed{-1};

@@ -176,6 +176,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
     fun setClickWhileRecording(on: Boolean) = updateSettings { it.copy(clickWhileRecording = on) }
     fun setClickWhilePlaying(on: Boolean) = updateSettings { it.copy(clickWhilePlaying = on) }
     fun setLatencyOffset(ms: Int) = updateSettings { it.copy(latencyOffsetMs = ms) }
+    fun setMicGain(db: Int) = updateSettings { it.copy(micGainDb = db.coerceIn(0, 30)) }
 
     /** Tap tempo: averages the gaps between the last few taps. */
     fun tapTempo(nowMillis: Long) {
@@ -206,6 +207,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app) {
         engine.setClickVolume(s.clickVolume)
         engine.setClickWhileRecording(s.clickWhileRecording)
         engine.setClickWhilePlaying(s.clickWhilePlaying)
+        engine.setInputGainDb(s.micGainDb.toFloat())
     }
 
     // ---- polling the engine ----

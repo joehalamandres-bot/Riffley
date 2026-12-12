@@ -44,6 +44,7 @@ class NativeEngine {
     fun setClickVolume(volume: Float) = nativeSetClickVolume(handle, volume)
     fun setClickWhileRecording(on: Boolean) = nativeSetClickWhileRecording(handle, on)
     fun setClickWhilePlaying(on: Boolean) = nativeSetClickWhilePlaying(handle, on)
+    fun setInputGainDb(db: Float) = nativeSetInputGainDb(handle, db)
 
     fun startRecording(track: Int, latencyOffsetMs: Int, maxSeconds: Int): Boolean =
         nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds)
@@ -97,6 +98,7 @@ class NativeEngine {
     private external fun nativeSetClickVolume(h: Long, volume: Float)
     private external fun nativeSetClickWhileRecording(h: Long, on: Boolean)
     private external fun nativeSetClickWhilePlaying(h: Long, on: Boolean)
+    private external fun nativeSetInputGainDb(h: Long, db: Float)
     private external fun nativeStartRecording(h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int): Boolean
     private external fun nativeStartPlayback(h: Long): Boolean
     private external fun nativeStartClickOnly(h: Long): Boolean

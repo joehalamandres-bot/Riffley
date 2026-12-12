@@ -14,6 +14,8 @@ data class SongSettings(
     val clickWhilePlaying: Boolean = true,
     /** Manual nudge on top of the measured latency, in ms. Positive moves the take earlier. */
     val latencyOffsetMs: Int = 0,
+    /** Mic boost in dB. The raw (unprocessed) mic input is quiet on most phones. */
+    val micGainDb: Int = 12,
 )
 
 /**
@@ -34,6 +36,7 @@ class SongStore(context: Context, songId: String = "current") {
         clickWhileRecording = prefs.getBoolean("clickWhileRecording", false),
         clickWhilePlaying = prefs.getBoolean("clickWhilePlaying", true),
         latencyOffsetMs = prefs.getInt("latencyOffsetMs", 0),
+        micGainDb = prefs.getInt("micGainDb", 12),
     )
 
     fun save(s: SongSettings) {
@@ -45,6 +48,7 @@ class SongStore(context: Context, songId: String = "current") {
             .putBoolean("clickWhileRecording", s.clickWhileRecording)
             .putBoolean("clickWhilePlaying", s.clickWhilePlaying)
             .putInt("latencyOffsetMs", s.latencyOffsetMs)
+            .putInt("micGainDb", s.micGainDb)
             .apply()
     }
 }

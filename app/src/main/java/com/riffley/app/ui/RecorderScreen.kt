@@ -127,7 +127,7 @@ fun RecorderScreen(viewModel: RiffleyViewModel, onAskMic: () -> Unit) {
                 onBeats = viewModel::setBeatsPerBar,
                 onCountIn = viewModel::setCountInBars,
             )
-            TrackLane(state, onDelete = viewModel::deleteTake)
+            TrackLane(state, onDelete = viewModel::deleteTake, onMicGain = viewModel::setMicGain)
             TransportRow(state, onRecord = viewModel::onRecordPressed, onPlay = viewModel::onPlayPressed)
             ClickSettingsCard(
                 settings = state.settings,
@@ -314,7 +314,7 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 // ---------------------------------------------------------------- track lane
 
 @Composable
-private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit) {
+private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit, onMicGain: (Int) -> Unit) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
     val recording = state.transport == Transport.Recording
@@ -345,6 +345,22 @@ private fun TrackLane(state: RecorderUiState, onDelete: () -> Unit) {
         Waveform(state)
         Spacer(Modifier.height(10.dp))
         InputMeter(state.inputLevel, state.micReady)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Mic boost", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(72.dp))
+            Slider(
+                value = state.settings.micGainDb.toFloat(),
+                onValueChange = { onMicGain(it.roundToInt()) },
+                valueRange = 0f..30f,
+                modifier = Modifier.weight(1f),
+            )
+            Text("+${state.settings.micGainDb} dB", fontSize = 12.sp, modifier = Modifier.width(52.dp))
+        }
+        Text(
+            "Play loud and set it so the meter gets near the end but doesn't say \"Too loud\".",
+            color = TextDim,
+            fontSize = 12.sp,
+        )
     }
     if (confirmDelete) {
         AlertDialog(
