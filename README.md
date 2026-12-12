@@ -54,8 +54,11 @@ out loud, with no headphones.
    It only learns the echo where you are not humming, then applies it fixed.
 3. The pitch of what is left is tracked (YIN) and split into notes.
 4. Pick the key (or **Guess**), scale and quantize (off, 1/4, 1/8, 1/16), shift
-   the octave, and choose a sound (lead, bass, keys). Notes lock to the
-   nearest note in the key, like autotune.
+   the octave, and choose a sound (piano, strings, bass, guitar or synth).
+   Notes lock to the nearest note in the key, like autotune. On piano and
+   strings, **Chords** turns each note into a chord from the key, with your
+   note on top (the tune stays on top) or as the root; chords are picked to
+   favour the key's main chords and move smoothly (`data/Chords.kt`).
 5. Press **Play** to hear everything together. Each track has **M** (mute),
    **S** (solo) and a volume slider. Test-only chips also play the cleaned
    hum or what the mic heard. Compare with Riffley's echo removal off, and
@@ -83,6 +86,21 @@ two-bar grooves (`tools/drums/build_grooves.py`, 420 kB). Drum sounds are
 [Big Rusty Drums](https://github.com/sfzinstruments/karoryfer.big-rusty-drums)
 by Karoryfer Samples (CC0), 33 samples (`tools/drums/build_kit.py`, 4.8 MB).
 Full credits: `app/src/main/assets/drums/CREDITS.txt`.
+
+## Sounds
+
+Melody tracks play real recorded instruments through a small sample player in
+the engine (`core/Sampler`): a few notes per instrument at one or two
+dynamics, the nearest one pitched to each note, notes may overlap (chords),
+strings sustain by looping. Built by `tools/instruments/build_instruments.py`
+from free libraries (about 20 MB in all), loaded the first time a sound is
+picked:
+
+- Piano: [Salamander Grand Piano](https://github.com/sfzinstruments/SalamanderGrandPiano) by Alexander Holm (CC BY 3.0, credited in the app)
+- Strings: [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) by Versilian Studios (CC0)
+- Bass: [Growlybass](https://github.com/sfzinstruments/karoryfer.growlybass) and guitar: [Black and Green Guitars](https://github.com/sfzinstruments/karoryfer.black-and-green-guitars), by Karoryfer Samples (CC0)
+
+Full credits: `app/src/main/assets/instruments/CREDITS.txt`.
 
 ## How it is built
 

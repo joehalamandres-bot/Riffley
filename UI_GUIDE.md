@@ -80,6 +80,13 @@ Behaviour that must survive any redesign:
 - Drum pads call `tapDrum` the moment the finger lands (`detectTapGestures`
   `onPress`), never on release: the tap's timing is read right then.
 - The drum credit line stays visible in the drum finder.
+- The sound picker offers every `Sound` (`hum.settings.sound`, set with
+  `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
+  `SOUND_CREDITS` visible near it (the piano is CC BY).
+- Only when `hum.settings.sound.canChord` (piano, strings): a **Chords**
+  toggle (`hum.settings.chords`) and, while it is on, the choice of
+  `ChordShape` (`chordShape`, `ChordShape.label`). All through `updateHum`.
+  The note preview still shows the tune, not the chord notes.
 
 ## Which files to change
 

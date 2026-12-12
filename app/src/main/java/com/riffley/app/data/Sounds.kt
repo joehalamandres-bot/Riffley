@@ -1,0 +1,44 @@
+package com.riffley.app.data
+
+/**
+ * The sounds a melody track can play. [engineIndex] is the engine's
+ * Instrument number; sampled sounds load from assets/instruments/[folder].
+ * [canChord]: offers the Chords toggle (each note becomes a chord in key).
+ */
+enum class Sound(val engineIndex: Int, val label: String, val folder: String?, val canChord: Boolean) {
+    Piano(3, "Piano", "piano", true),
+    Strings(4, "Strings", "strings", true),
+    Bass(5, "Bass", "bass", false),
+    Guitar(6, "Guitar", "guitar", false),
+    Synth(0, "Synth", null, false);
+
+    companion object {
+        /** Old saves stored 0 lead, 1 bass, 2 keys (synths): map those across. */
+        fun fromEngineIndex(i: Int): Sound = when (i) {
+            1 -> Bass
+            2 -> Piano
+            else -> entries.firstOrNull { it.engineIndex == i } ?: Piano
+        }
+    }
+}
+
+/** One recorded note of a sampled sound: "file root_midi layer" in manifest.txt. */
+data class SoundZone(val file: String, val root: Float, val layer: Int)
+
+object SoundLibrary {
+    /** Rate the build script (tools/instruments) writes the samples at. */
+    const val SAMPLE_RATE = 32000
+
+    fun manifestPath(sound: Sound) = "instruments/${sound.folder}/manifest.txt"
+    fun samplePath(sound: Sound, zone: SoundZone) = "instruments/${sound.folder}/${zone.file}"
+
+    fun parseManifest(text: String): List<SoundZone> = text.lines().mapNotNull { line ->
+        val p = line.trim().split(Regex("\\s+"))
+        if (p.size < 3) null else SoundZone(p[0], p[1].toFloat(), p[2].toInt())
+    }
+}
+
+/** Required credit for the piano (CC BY 3.0); the other sounds are CC0 but credited too. */
+const val SOUND_CREDITS = "Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). " +
+    "Strings: VSCO 2 Community Edition by Versilian Studios (CC0). " +
+    "Bass: Growlybass and guitar: Black and Green Guitars, both by Karoryfer Samples (CC0)."

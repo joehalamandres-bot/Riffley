@@ -9,6 +9,7 @@
 #include "core/Drums.h"
 #include "core/EngineCore.h"
 #include "core/Metronome.h"
+#include "core/Sampler.h"
 #include "core/HumAnalyzer.h"
 #include "core/Synth.h"
 #include "core/Tuner.h"
@@ -461,7 +462,44 @@ static void testTunerFindsStringPitches() {
     CHECK(detectTunerPitch(std::vector<float>(4800, 0.0f), kRate) == 0.0f);
 }
 
+// A sampled instrument plays chords (overlapping notes), pitches the nearest
+// zone by resampling, picks the loud layer for loud notes and releases.
+static void testSamplerPlaysChords() {
+    const double twoPi = 6.283185307179586;
+    auto sine = [&](double hz, float amp) {
+        std::vector<float> d(32000);
+        for (size_t i = 0; i < d.size(); ++i) d[i] = amp * static_cast<float>(std::sin(twoPi * hz * i / 32000.0));
+        return d;
+    };
+    SampledInstrument inst;
+    inst.releaseSeconds = 0.01f;
+    inst.addZone({57.0f, 0, 32000, sine(220.0, 0.2f)});   // A3 soft
+    inst.addZone({57.0f, 1, 32000, sine(220.0, 0.6f)});   // A3 loud
+    CHECK(inst.pick(60, 0.5f)->layer == 0);
+    CHECK(inst.pick(60, 0.9f)->layer == 1);
+
+    NoteTrack track;
+    track.gain = 1.0f;
+    // C4 alone at 0.5 velocity, then an A minor chord (A3 C4 E4) at full.
+    track.setNotes({{0, 9600, 60, 0.5f}, {12000, 24000, 57, 1.0f}, {12000, 24000, 60, 1.0f}, {12000, 24000, 64, 1.0f}},
+                   Instrument::Piano, 48000, &inst);
+    std::vector<float> out(30000);
+    for (int i = 0; i < 30000; ++i) out[static_cast<size_t>(i)] = track.render(i);
+    // Pitch of the single note: zero crossings over 0.1 s = 2 x 261.6 Hz x 0.1 = 52.
+    int crossings = 0;
+    for (int i = 2001; i < 6801; ++i) crossings += (out[i - 1] < 0) != (out[i] < 0);
+    CHECK(std::abs(crossings - 52) <= 2);
+    if (std::abs(crossings - 52) > 2) std::printf("sampler: %d crossings\n", crossings);
+    float peakSingle = 0, peakChord = 0;
+    for (int i = 1000; i < 9000; ++i) peakSingle = std::max(peakSingle, std::fabs(out[i]));
+    for (int i = 13000; i < 23000; ++i) peakChord = std::max(peakChord, std::fabs(out[i]));
+    CHECK(peakSingle > 0.1f && peakSingle < 0.2f);  // soft layer
+    CHECK(peakChord > 1.0f);                         // three loud voices
+    CHECK(std::fabs(out[29000]) < 0.01f);            // released
+}
+
 int main() {
+    testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();
     testTunerFindsStringPitches();

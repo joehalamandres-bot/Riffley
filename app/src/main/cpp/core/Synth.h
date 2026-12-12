@@ -1,8 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <vector>
+
+#include "core/Sampler.h"
 
 namespace riffley {
 
@@ -10,19 +13,25 @@ struct Note {
     int64_t start;  // song frame
     int64_t end;    // song frame, exclusive
     int pitch;      // MIDI note number
+    float velocity = 0.8f;  // 0..1
 };
 
-enum class Instrument : int32_t { Lead = 0, Bass = 1, Keys = 2 };
+// 0-2 are the built-in synth sounds; the rest are sampled instruments.
+enum class Instrument : int32_t { Lead = 0, Bass = 1, Keys = 2, Piano = 3, Strings = 4, SampledBass = 5, Guitar = 6 };
+constexpr int kFirstSampled = 3;
+constexpr int kInstrumentCount = 7;
 
-// The notes of an instrument track and a simple monophonic synth that plays
-// them. A placeholder for real instrument sounds (later step): good enough to
-// judge whether the right notes came out of a hum.
+// The notes of an instrument track, played either by a simple monophonic
+// synth or, polyphonically (notes may overlap, e.g. chords), by a sampled
+// instrument.
 //
 // Threading: setNotes() runs on the control thread while the engine is idle;
 // render() runs on the audio thread.
 class NoteTrack {
 public:
-    void setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate);
+    // sampler: the sampled instrument to play, or nullptr for the synth.
+    void setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
+                  const SampledInstrument* sampler = nullptr);
     void clear();
     bool empty() const { return mNotes.empty(); }
     int64_t lengthFrames() const { return mNotes.empty() ? 0 : mNotes.back().end; }
@@ -35,7 +44,13 @@ public:
     std::atomic<float> gain{0.6f};
 
 private:
-    std::vector<Note> mNotes;  // sorted by start, not overlapping
+    float renderSampled(int64_t songFrame);
+
+    std::vector<Note> mNotes;  // sorted by start; overlap only when sampled
+    const SampledInstrument* mSampler = nullptr;
+    static constexpr int kVoices = 16;
+    std::array<SamplerVoice, kVoices> mVoices{};
+    float mAttackSampled = 0.01f;
     Instrument mInstrument = Instrument::Lead;
     int mSampleRate = 48000;
 

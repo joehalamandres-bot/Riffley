@@ -7,6 +7,7 @@ import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.Chords
 import com.riffley.app.data.DrumFinder
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.DrumPiece
@@ -24,6 +25,8 @@ import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.SongStore
+import com.riffley.app.data.Sound
+import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -333,7 +336,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(hum = it.hum.copy(settings = next)) }
         humStore.saveSettings(next)
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
-            next.octaveShift != before.octaveShift || next.instrument != before.instrument
+            next.octaveShift != before.octaveShift || next.sound != before.sound ||
+            next.chords != before.chords || next.chordShape != before.chordShape
         ) {
             reshapeNotes()
         }
@@ -403,8 +407,42 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun applyNotesToEngine() {
         val s = _state.value
-        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(s.hum.notes), s.hum.settings.instrument)
+        val sound = s.hum.settings.sound
         notesDirty = false
+        val h = s.hum.settings
+        val played = if (sound.canChord && h.chords) Chords.build(s.hum.notes, h.keyRoot, h.scale, h.chordShape) else s.hum.notes
+        if (sound.folder != null && sound !in loadedSounds) {
+            // Load the samples once, then set the notes (the synth stands in meanwhile).
+            engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
+            viewModelScope.launch {
+                loadSound(sound)
+                if (_state.value.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
+            }
+            return
+        }
+        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
+    }
+
+    private val loadedSounds = mutableSetOf<Sound>()
+    private val loadingSounds = mutableSetOf<Sound>()
+
+    /** Loads a sampled sound into the engine (a few MB, off the main thread). */
+    private suspend fun loadSound(sound: Sound) {
+        if (sound in loadedSounds || !loadingSounds.add(sound)) return
+        val assets = getApplication<Application>().assets
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val zones = SoundLibrary.parseManifest(
+                    assets.open(SoundLibrary.manifestPath(sound)).use { it.readBytes().decodeToString() },
+                )
+                for (z in zones) {
+                    val wav = assets.open(SoundLibrary.samplePath(sound, z)).use { it.readBytes() }
+                    engine.loadInstrumentZone(sound.engineIndex, z.layer, z.root, SoundLibrary.SAMPLE_RATE, decodeWav16(wav))
+                }
+            }.isSuccess
+        }
+        loadingSounds.remove(sound)
+        if (ok) loadedSounds.add(sound) else _state.update { it.copy(message = "Couldn't load the ${sound.label.lowercase()} sound.") }
     }
 
     // ---- mix ----

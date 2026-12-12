@@ -13,6 +13,7 @@ add_library(riffley_core STATIC
         core/Metronome.cpp
         core/Track.cpp
         core/Synth.cpp
+        core/Sampler.cpp
         core/Drums.cpp
         core/Tuner.cpp
         core/HumAnalyzer.cpp

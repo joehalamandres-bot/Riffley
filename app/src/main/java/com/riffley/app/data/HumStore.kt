@@ -10,7 +10,10 @@ data class HumSettings(
     val scale: Scale = Scale.Major,
     val quantizeBeats: Double = 0.5,
     val octaveShift: Int = 0,
-    val instrument: Int = 0, // 0 lead, 1 bass, 2 keys
+    val sound: Sound = Sound.Piano,
+    /** Chords toggle (piano, strings): each note becomes a chord in the key. */
+    val chords: Boolean = false,
+    val chordShape: ChordShape = ChordShape.OnTop,
     /** Test only: also play the cleaned hum, or what the mic heard, under the notes. */
     val hearCleanHum: Boolean = false,
     val hearRawHum: Boolean = false,
@@ -30,7 +33,10 @@ class HumStore(context: Context, songId: String = "current") {
         scale = Scale.entries.getOrElse(prefs.getInt("scale", 0)) { Scale.Major },
         quantizeBeats = prefs.getFloat("quantize", 0.5f).toDouble(),
         octaveShift = prefs.getInt("octave", 0),
-        instrument = prefs.getInt("instrument", 0),
+        sound = if (prefs.contains("sound")) Sound.entries.getOrElse(prefs.getInt("sound", 0)) { Sound.Piano }
+            else Sound.fromEngineIndex(prefs.getInt("instrument", 3)),
+        chords = prefs.getBoolean("chords", false),
+        chordShape = ChordShape.entries.getOrElse(prefs.getInt("chordShape", 0)) { ChordShape.OnTop },
         hearCleanHum = prefs.getBoolean("hearCleanHum", false),
         hearRawHum = prefs.getBoolean("hearRawHum", false),
         removeEcho = prefs.getBoolean("removeEcho", true),
@@ -43,7 +49,9 @@ class HumStore(context: Context, songId: String = "current") {
             .putInt("scale", s.scale.ordinal)
             .putFloat("quantize", s.quantizeBeats.toFloat())
             .putInt("octave", s.octaveShift)
-            .putInt("instrument", s.instrument)
+            .putInt("sound", s.sound.ordinal)
+            .putBoolean("chords", s.chords)
+            .putInt("chordShape", s.chordShape.ordinal)
             .putBoolean("hearCleanHum", s.hearCleanHum)
             .putBoolean("hearRawHum", s.hearRawHum)
             .putBoolean("removeEcho", s.removeEcho)
