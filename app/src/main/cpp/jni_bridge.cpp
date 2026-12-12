@@ -70,12 +70,13 @@ JNI_FN(void, nativeSetInputGainDb)(JNIEnv*, jobject, jlong h, jfloat db) {
 }
 
 JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, jint userOffsetMs,
-                                       jint maxSeconds, jboolean captureReference, jlong stopAtSongFrame) {
+                                       jint maxSeconds, jboolean captureReference, jlong stopAtSongFrame,
+                                       jlong songStartFrame) {
     if (!validTrack(track) || !engine(h)->hasInput()) return false;
     const int64_t latency = engine(h)->estimateRoundTripFrames(userOffsetMs);
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    return core.startRecording(track, latency, maxSeconds, captureReference, stopAtSongFrame);
+    return core.startRecording(track, latency, maxSeconds, captureReference, stopAtSongFrame, songStartFrame);
 }
 
 JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h) {
@@ -137,6 +138,56 @@ JNI_FN(jboolean, nativeCommitTake)(JNIEnv* env, jobject, jlong h, jint track, js
     riffley::Track& t = core.track(track);
     t.compact();
     return riffley::writeWavMono(toString(env, path), t.takeCopy(), core.sampleRate());
+}
+
+namespace {
+// samples[0, end) + (times - 1) more copies of samples[start, end) + samples[end, ...).
+std::vector<float> repeatRange(const std::vector<float>& in, int64_t start, int64_t end, int times) {
+    std::vector<float> src = in;
+    if (static_cast<int64_t>(src.size()) < end) src.resize(static_cast<size_t>(end), 0.0f);
+    std::vector<float> out(src.begin(), src.begin() + end);
+    for (int k = 1; k < times; ++k) out.insert(out.end(), src.begin() + start, src.begin() + end);
+    out.insert(out.end(), src.begin() + end, src.end());
+    return out;
+}
+}  // namespace
+
+// Repeats song frames [start, end) of a track's take (and of what was played
+// while it was recorded) so they play `times` times in a row; everything after
+// moves later. Stops the transport.
+JNI_FN(void, nativeRepeatFrames)(JNIEnv*, jobject, jlong h, jint track, jlong start, jlong end, jint times) {
+    if (!validTrack(track) || start < 0 || end <= start || times < 2) return;
+    EngineCore& core = engine(h)->core();
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    riffley::Track& t = core.track(track);
+    const std::vector<float> take = t.takeCopy();
+    if (take.empty()) return;
+    const int64_t playEnd = t.playEnd();
+    t.setTake(repeatRange(take, start, end, times));
+    const std::vector<float> ref = t.referenceCopy();
+    if (!ref.empty()) t.setReference(repeatRange(ref, start, end, times));
+    if (playEnd >= 0) t.setPlayEnd(playEnd >= end ? playEnd + (end - start) * (times - 1) : playEnd);
+}
+
+// After a recording that continued the song from startFrame: puts the old
+// take (read from oldPath) before it, cut or padded with silence to
+// startFrame, and saves the joined take to outPath.
+JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, jstring oldPath, jlong startFrame,
+                                   jstring outPath) {
+    if (!validTrack(track) || startFrame < 0) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> joined;
+    if (!riffley::readWavMono(toString(env, oldPath), core.sampleRate(), joined)) joined.clear();
+    joined.resize(static_cast<size_t>(startFrame), 0.0f);
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    riffley::Track& t = core.track(track);
+    const std::vector<float> added = t.takeCopy();
+    joined.insert(joined.end(), added.begin(), added.end());
+    const bool ok = riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate());
+    t.setTake(std::move(joined));
+    return ok;
 }
 
 JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {

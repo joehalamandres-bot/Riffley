@@ -43,6 +43,12 @@ data class RecorderUiState(
     val ideas: IdeasUiState = IdeasUiState(),
     /** The track Record records onto (DAW-style record arm): Guitar or Melody. */
     val armed: Lane = Lane.Guitar,
+    /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
+    val continueTake: Boolean = false,
+    /** The bar (from 1) a continued take starts at: the first bar after the take. */
+    val continueFromBar: Int = 1,
+    /** Whole bars in the idea (the guitar take, rounded up); 0 before there is one. */
+    val songBars: Int = 0,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */

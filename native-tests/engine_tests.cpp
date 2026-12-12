@@ -267,6 +267,29 @@ static void testRecordNBarsStopsByItself() {
     CHECK(len < 2 * 96000 + 4000);
 }
 
+// Continuing a song: the count-in plays the bars before the new take
+// (including the armed track's old take), and the song position runs on
+// from where the take starts.
+static void testContinueRecordingPlaysTheBarsBefore() {
+    Harness h;
+    h.core.setTempo(120.0);  // a 4/4 bar is 96000 frames
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setClickVolume(0.0f);
+    h.core.track(0).setTake(std::vector<float>(2 * 96000, 0.25f));  // 2 bars of guitar
+    CHECK(h.core.startRecording(0, 0, 60, false, 96000, 2 * 96000));  // 1 bar from bar 3
+    h.core.setAudioRunning(true);
+    h.run(48000 / kBlock);  // half way through the count-in
+    CHECK(std::fabs(h.lastOut[0] - 0.25f) < 1e-6f);  // hears bar 2 of the old take
+    CHECK(h.core.status().songFrame > 96000);
+    h.run(96000 / kBlock);  // into the new take
+    CHECK(h.lastOut[0] == 0.0f);  // the old take ends; the new one isn't played back
+    CHECK(h.core.status().songFrame > 2 * 96000);
+    h.run(2 * 96000 / kBlock);
+    h.core.setAudioRunning(false);
+    CHECK(h.core.status().state == TransportState::Idle);
+}
+
 static void testTrimCutsAndFades() {
     Track t;
     t.setTake(std::vector<float>(10000, 0.5f));
@@ -506,6 +529,7 @@ int main() {
     testOctaveFoldingFixesRandomLines();
     testHumWithOctaveErrorFramesGivesRightNotes();
     testRecordNBarsStopsByItself();
+    testContinueRecordingPlaysTheBarsBefore();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
     testNoteTrackPlaysNotes();

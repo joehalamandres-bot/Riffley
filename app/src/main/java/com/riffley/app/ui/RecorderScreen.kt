@@ -219,6 +219,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onUndoTrim = actions::undoTrim,
                         onArm = actions::arm,
                     )
+                    BarsCard(state, actions)
                     if (state.drums.chosen != null) {
                         DrumCard(state, actions)
                     } else if (state.transport == Transport.Idle) {
