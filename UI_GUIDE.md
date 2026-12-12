@@ -52,7 +52,7 @@ own state and actions in the same way.
 | Mic card | Only when the mic isn't allowed (`engineReady && !micReady`) | `onAskMic` (screen parameter), open app settings |
 | Metronome card | Beat lights (`settings.beatsPerBar`, `beatInBar`, flash on `beatCounter`), count-in number (`countInLeft`), recording/playing time (`positionSeconds`) and `bar`, BPM when idle | `onMetronomePressed` (click on/off, only when idle) |
 | Tempo card | `settings.bpm`, time signature (`beatsPerBar`), count-in bars, record length (`recordBars`); locked while recording/playing | `setBpm`, `nudgeBpm`, `tapTempo`, `setBeatsPerBar`, `setCountInBars`, `setRecordBars` |
-| Guitar track | Waveform of `take.peaks` (whole take, `take.seconds`), the cut (`take.trimSeconds`, `take.autoTrimmed`), live recording (`take.live`, `recordingGuitar`), playhead, bar lines, mic level (`inputLevel`, 0..1, ≥0.98 is too loud), mic boost (`settings.micGainDb`) | `deleteTake`, `trimAt(seconds)` (drag; snaps to bars), `undoTrim`, `setMicGain` |
+| Guitar track | Waveform of `take.peaks` (whole take, `take.seconds`), the cut (`take.trimSeconds`, `take.autoTrimmed`), live recording (`take.live`, `recordingGuitar`), playhead, bar lines, mic level (`inputLevel`, 0..1, ≥0.98 is too loud), mic boost (`settings.micGainDb`), Undo (`undoLabel`) | `deleteTake`, `trimAt(seconds)` (drag the handle; snaps to bars), `undoTrim` (remove the cut), `undo`, `setMicGain` |
 | Transport | Record/Stop and Play/Stop, based on `transport` and `take.hasAudio` | `onRecordPressed`, `onPlayPressed` |
 | Hum test | `hum.*`: take, analysing spinner, notes (`hum.notes`), pitch line (`hum.analysis.pitchTrack`), echo reduction, key/scale/quantize/octave/sound/listen settings (`hum.settings`) | `onHumRecordPressed`, `updateHum { it.copy(...) }`, `guessKey`, `deleteHum` |
 | Click and timing | Click volume, click while recording/playing, sync adjust (`settings.*`) | `setClickVolume`, `setClickWhileRecording`, `setClickWhilePlaying`, `setLatencyOffset` |
@@ -67,6 +67,10 @@ Behaviour that must survive any redesign:
 - Tempo controls stay disabled while recording or playing.
 - The screen stays awake while anything is running (`view.keepScreenOn`).
 - Deleting a take asks for confirmation.
+- Undo (`undoLabel` / `undo`) is always in reach while a change to the take
+  can be undone.
+- The cut only moves when a drag starts on its handle, so a stray swipe
+  can't cut a take away.
 
 ## Which files to change
 

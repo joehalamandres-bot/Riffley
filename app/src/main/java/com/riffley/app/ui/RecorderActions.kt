@@ -36,7 +36,10 @@ interface RecorderActions {
     fun deleteTake()
     /** Move the end of the take to the bar line nearest [seconds]. */
     fun trimAt(seconds: Double)
+    /** Take the cut off, so the whole take plays (can itself be undone). */
     fun undoTrim()
+    /** Undo the last change to the guitar take: a cut, a delete or a new take. */
+    fun undo()
 
     // Hum test
     /** Record a hum over the guitar, or stop it. */

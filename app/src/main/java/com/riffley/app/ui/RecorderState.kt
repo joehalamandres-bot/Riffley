@@ -31,6 +31,8 @@ data class RecorderUiState(
     val hum: HumUiState = HumUiState(),
     /** Which track the recording in progress goes to, -1 if none. */
     val recordingTrack: Int = -1,
+    /** What Undo would undo ("Undo cut", "Undo delete", "Undo new take"); null when there is nothing. */
+    val undoLabel: String? = null,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */

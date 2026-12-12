@@ -81,6 +81,7 @@ import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.Surface
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -138,6 +139,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 onMicGain = actions::setMicGain,
                 onTrimAt = actions::trimAt,
                 onUndoTrim = actions::undoTrim,
+                onUndo = actions::undo,
             )
             TransportRow(state, onRecord = actions::onRecordPressed, onPlay = actions::onPlayPressed)
             HumTestCard(
@@ -342,6 +344,7 @@ private fun TrackLane(
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
+    onUndo: () -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val take = state.take
@@ -368,6 +371,11 @@ private fun TrackLane(
             if (take.hasAudio && state.transport == Transport.Idle) {
                 TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
             }
+            // Undo stays in reach for any change to the take: a cut, a delete or a new take.
+            val undoLabel = state.undoLabel
+            if (undoLabel != null && state.transport == Transport.Idle) {
+                TextButton(onClick = onUndo) { Text(undoLabel) }
+            }
         }
         Spacer(Modifier.height(Spacing.ml))
         Waveform(state, onTrimAt = onTrimAt)
@@ -376,15 +384,15 @@ private fun TrackLane(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
-                        trim == null -> "Drag on the waveform to cut the end at a bar line"
+                        trim == null -> "Drag the orange handle to cut the end at a bar line"
                         take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
-                        else -> "Cut after bar ${barOf(state, trim)}. Drag to move it."
+                        else -> "Cut after bar ${barOf(state, trim)}. Drag the handle to move it."
                     },
                     color = TextDim,
                     fontSize = FontSizes.caption,
                     modifier = Modifier.weight(1f),
                 )
-                if (trim != null) TextButton(onClick = onUndoTrim) { Text("Undo cut") }
+                if (trim != null) TextButton(onClick = onUndoTrim) { Text("Remove cut") }
             }
         } else {
             Spacer(Modifier.height(Spacing.ml))
@@ -411,7 +419,7 @@ private fun TrackLane(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete this take?") },
-            text = { Text("The guitar recording will be gone for good.") },
+            text = { Text("You can bring it back with Undo until you record a new take.") },
             confirmButton = {
                 TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
             },
@@ -428,7 +436,7 @@ private fun barCount(state: RecorderUiState): String {
     val seconds = state.take.trimSeconds ?: state.take.seconds
     val bars = seconds / barSecondsOf(state)
     val whole = bars.roundToInt()
-    return if (kotlin.math.abs(bars - whole) < 0.02) "$whole bars" else "%.1f bars".format(bars)
+    return if (abs(bars - whole) < 0.02) "$whole bars" else "%.1f bars".format(bars)
 }
 
 @Composable
@@ -446,10 +454,24 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
             .background(SurfaceHigh)
             .pointerInput(canTrim) {
                 if (!canTrim) return@pointerInput
-                // Drag (or tap) to set where the take ends; it snaps to the nearest bar line.
-                detectHorizontalDragGestures { change, _ ->
-                    val seconds = change.position.x / size.width * currentTake.seconds
-                    currentOnTrim(seconds)
+                // Drag the end handle to move the cut; it snaps to the nearest bar line.
+                // Only a drag that starts on the handle moves it, so a stray swipe
+                // across the waveform can't cut most of the take away.
+                var draggingHandle = false
+                val grab = Sizes.trimHandleGrab.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { start ->
+                        val t = currentTake
+                        val handleX = ((t.trimSeconds ?: t.seconds) / t.seconds * size.width).toFloat()
+                        draggingHandle = abs(start.x - handleX) <= grab
+                    },
+                    onDragEnd = { draggingHandle = false },
+                    onDragCancel = { draggingHandle = false },
+                ) { change, _ ->
+                    if (draggingHandle) {
+                        change.consume()
+                        currentOnTrim(change.position.x / size.width * currentTake.seconds)
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -503,11 +525,13 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit) {
 
             // The part cut off is dimmed, with a handle at the cut.
             val trim = take.trimSeconds
-            if (trim != null && !take.live) {
-                val x = (trim * pxPerSecond).toFloat()
-                drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
+            if (take.hasAudio && !take.live) {
+                val x = ((trim ?: take.seconds) * pxPerSecond).toFloat().coerceAtMost(size.width - 6f)
+                if (trim != null) {
+                    drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
+                }
                 drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
-                drawCircle(Accent, radius = 9f, center = Offset(x, size.height / 2f))
+                drawCircle(Accent, radius = 11f, center = Offset(x, size.height / 2f))
             }
 
             if (state.transport == Transport.Playing && take.hasAudio) {

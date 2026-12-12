@@ -50,6 +50,7 @@ object Sizes {
     val octaveValueWidth = 36.dp
     val progress = 20.dp
     val progressStroke = 2.dp
+    val trimHandleGrab = 32.dp // how close to the cut handle a drag must start
 }
 
 /** Font sizes. */

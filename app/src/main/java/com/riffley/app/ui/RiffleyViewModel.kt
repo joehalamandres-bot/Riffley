@@ -190,11 +190,69 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun deleteTake() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                backUpGuitarTake()
                 engine.clearTrack(GUITAR_TRACK)
                 store.trackFile(GUITAR_TRACK).delete()
                 store.saveTrimEnd(GUITAR_TRACK, -1L)
             }
+            pushUndo(UndoStep.RestoreTake("Undo delete"))
             refreshTake()
+        }
+    }
+
+    // ---- undo for the guitar take ----
+
+    private sealed class UndoStep(val label: String) {
+        /** Put the cut back where it was ([frames], -1 = no cut). */
+        class Cut(val frames: Long) : UndoStep("Undo cut")
+        /** Bring back the take kept in the backup file. */
+        class RestoreTake(label: String) : UndoStep(label)
+    }
+
+    private val undoSteps = ArrayDeque<UndoStep>()
+    private var lastCutStepAt = 0L
+
+    private fun pushUndo(step: UndoStep) {
+        // A take backup only holds one take, so older take steps can't be undone any more.
+        if (step is UndoStep.RestoreTake) undoSteps.removeAll { it is UndoStep.RestoreTake }
+        undoSteps.addLast(step)
+        while (undoSteps.size > 20) undoSteps.removeFirst()
+        _state.update { it.copy(undoLabel = step.label) }
+    }
+
+    /** Keeps the current guitar take (file and cut) so it can be brought back. IO thread. */
+    private fun backUpGuitarTake() {
+        val file = store.trackFile(GUITAR_TRACK)
+        val backup = store.backupFile(GUITAR_TRACK)
+        backup.delete()
+        if (file.exists()) file.copyTo(backup, overwrite = true)
+        store.saveBackupTrimEnd(GUITAR_TRACK, store.trimEnd(GUITAR_TRACK))
+    }
+
+    override fun undo() {
+        val step = undoSteps.removeLastOrNull() ?: return
+        _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
+        when (step) {
+            is UndoStep.Cut -> applyTrim(step.frames, auto = false)
+            is UndoStep.RestoreTake -> viewModelScope.launch {
+                engine.stopTransport()
+                val trim = withContext(Dispatchers.IO) {
+                    val file = store.trackFile(GUITAR_TRACK)
+                    val backup = store.backupFile(GUITAR_TRACK)
+                    if (backup.exists()) {
+                        backup.copyTo(file, overwrite = true)
+                        engine.loadTrack(GUITAR_TRACK, file.absolutePath)
+                        backup.delete()
+                    } else {
+                        // There was no take before: undoing the first take leaves none.
+                        engine.clearTrack(GUITAR_TRACK)
+                        file.delete()
+                    }
+                    store.backupTrimEnd(GUITAR_TRACK)
+                }
+                store.saveTrimEnd(GUITAR_TRACK, trim)
+                refreshTake()
+            }
         }
     }
 
@@ -411,6 +469,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val file = store.trackFile(track)
+                if (track == GUITAR_TRACK && recorded) backUpGuitarTake()
                 val saved = engine.commitTake(track, file.absolutePath)
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
@@ -421,7 +480,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             if (!ok) _state.update { it.copy(message = "Couldn't save the recording.") }
             if (track == GUITAR_TRACK) {
-                if (recorded) store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
+                if (recorded) {
+                    store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
+                    pushUndo(UndoStep.RestoreTake("Undo new take"))
+                }
                 refreshTake()
                 if (recorded) autoTrimGuitar()
             }
@@ -459,7 +521,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         } else {
             TakeTrim.autoTrim(take.peaks, PEAK_FRAMES, barFrames(), full)
         }
-        applyTrim(cut ?: -1L, auto = cut != null && bars == 0)
+        if (cut != null) changeCut(cut, auto = bars == 0)
     }
 
     /** Drag on the waveform: move the end to the nearest bar line. */
@@ -467,10 +529,22 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val take = _state.value.take
         if (!take.hasAudio || _state.value.transport == Transport.Recording) return
         val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
-        applyTrim(cut ?: -1L, auto = false)
+        changeCut(cut ?: -1L, auto = false)
     }
 
-    override fun undoTrim() = applyTrim(-1L, auto = false)
+    override fun undoTrim() = changeCut(-1L, auto = false)
+
+    /** Moves the cut, remembering where it was so Undo can put it back. */
+    private fun changeCut(frames: Long, auto: Boolean) {
+        val before = store.trimEnd(GUITAR_TRACK)
+        if (frames == before) return
+        // One drag makes many small moves: keep one undo step for the whole drag.
+        val now = System.currentTimeMillis()
+        val top = undoSteps.lastOrNull()
+        if (!(top is UndoStep.Cut && now - lastCutStepAt < 1500)) pushUndo(UndoStep.Cut(before))
+        lastCutStepAt = now
+        applyTrim(frames, auto)
+    }
 
     private fun applyTrim(frames: Long, auto: Boolean) {
         engine.setPlayEnd(GUITAR_TRACK, frames)

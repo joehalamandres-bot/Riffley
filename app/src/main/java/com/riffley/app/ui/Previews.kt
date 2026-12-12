@@ -27,6 +27,7 @@ object NoOpActions : RecorderActions {
     override fun deleteTake() {}
     override fun trimAt(seconds: Double) {}
     override fun undoTrim() {}
+    override fun undo() {}
     override fun onHumRecordPressed() {}
     override fun updateHum(change: (HumSettings) -> HumSettings) {}
     override fun guessKey() {}
