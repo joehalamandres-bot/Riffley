@@ -7,6 +7,7 @@ import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.Arrange
 import com.riffley.app.data.Chords
 import com.riffley.app.data.DrumFinder
 import com.riffley.app.data.DrumPad
@@ -266,11 +267,66 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     return
                 }
                 val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
+                // Continue: start at the first bar after the take; the count-in plays the bar before.
+                continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
                 val ok = engine.startRecording(
                     GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
+                    songStartFrame = continueFrom,
                 )
                 if (ok) beginRecording(GUITAR_TRACK)
             }
+        }
+    }
+
+    /** Song frame the guitar take being recorded starts at (0 = a new take from bar 1). */
+    private var continueFrom = 0L
+
+    override fun setContinueTake(on: Boolean) {
+        if (_state.value.transport != Transport.Idle) return
+        _state.update { it.copy(continueTake = on, armed = Lane.Guitar) }
+    }
+
+    override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {
+        val s = _state.value
+        if (!idle() || !s.take.hasAudio || times < 2) return
+        val from = fromBar.coerceIn(1, s.songBars)
+        val to = toBar.coerceIn(from, s.songBars)
+        val bar = barFrames()
+        val start = ((from - 1) * bar).toLong()
+        val end = (to * bar).toLong()
+        val added = (end - start) * (times - 1)
+        val trim = store.trimEnd(GUITAR_TRACK)
+        viewModelScope.launch {
+            val analysis = withContext(Dispatchers.IO) {
+                backUpGuitarTake()
+                backUpHum()
+                for (t in listOf(GUITAR_TRACK, HUM_TRACK, HUM_RAW_TRACK)) {
+                    if (engine.fullLengthFrames(t) <= 0) continue
+                    engine.repeatFrames(t, start, end, times)
+                    engine.saveTrack(t, store.trackFile(t).absolutePath)
+                }
+                if (engine.fullLengthFrames(HUM_RAW_TRACK) > 0) {
+                    engine.saveReference(HUM_RAW_TRACK, store.referenceFile(HUM_RAW_TRACK).absolutePath)
+                }
+                val a = s.hum.analysis?.let { a ->
+                    val secS = start.toDouble() / sampleRate
+                    val secE = end.toDouble() / sampleRate
+                    a.copy(
+                        notes = Arrange.repeatNotes(a.notes, secS, secE, times),
+                        pitchTrack = Arrange.repeatFrames(a.pitchTrack, a.frameSeconds, secS, secE, times),
+                    )
+                }
+                a?.let { humStore.saveAnalysis(it) }
+                a
+            }
+            store.saveTrimEnd(GUITAR_TRACK, if (trim >= end) trim + added else trim)
+            _state.update { it.copy(hum = it.hum.copy(analysis = analysis)) }
+            refreshTake()
+            reshapeNotes()
+            applyDrumsToEngine()
+            applyMutes()
+            pushUndo(UndoStep.RestoreAll(if (to == from) "Undo repeat bar $from" else "Undo repeat bars $from–$to"))
+            ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         }
     }
 
@@ -391,6 +447,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreTake(label: String) : UndoStep(label)
         /** Bring back the melody part kept in hum_previous/. */
         class RestoreHum(label: String) : UndoStep(label)
+        /** Both: after an edit to the whole idea (repeating bars). */
+        class RestoreAll(label: String) : UndoStep(label)
     }
 
     private val undoSteps = ArrayDeque<UndoStep>()
@@ -398,8 +456,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun pushUndo(step: UndoStep) {
         // A take backup only holds one take, so older take steps can't be undone any more.
-        if (step is UndoStep.RestoreTake) undoSteps.removeAll { it is UndoStep.RestoreTake }
-        if (step is UndoStep.RestoreHum) undoSteps.removeAll { it is UndoStep.RestoreHum }
+        // Backups hold one version each, so steps that rely on an overwritten backup go.
+        val takeBackup = step is UndoStep.RestoreTake || step is UndoStep.RestoreAll
+        val humBackup = step is UndoStep.RestoreHum || step is UndoStep.RestoreAll
+        undoSteps.removeAll {
+            (takeBackup && (it is UndoStep.RestoreTake || it is UndoStep.RestoreAll)) ||
+                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll))
+        }
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
         _state.update { it.copy(undoLabel = step.label) }
@@ -420,7 +483,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         when (step) {
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
             is UndoStep.RestoreHum -> restoreHum()
-            is UndoStep.RestoreTake -> viewModelScope.launch {
+            is UndoStep.RestoreAll -> {
+                restoreGuitarTake()
+                restoreHum()
+            }
+            is UndoStep.RestoreTake -> restoreGuitarTake()
+        }
+    }
+
+    private fun restoreGuitarTake() = viewModelScope.launch {
                 engine.stopTransport()
                 val trim = withContext(Dispatchers.IO) {
                     val file = store.trackFile(GUITAR_TRACK)
@@ -438,8 +509,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
                 store.saveTrimEnd(GUITAR_TRACK, trim)
                 refreshTake()
-            }
-        }
     }
 
     override fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -737,7 +806,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (track == GUITAR_TRACK && recorded) backUpGuitarTake()
                 // The old melody part, before the new hum replaces it.
                 if (track == HUM_RAW_TRACK && recorded) backUpHum()
-                val saved = engine.commitTake(track, file.absolutePath)
+                var saved = engine.commitTake(track, file.absolutePath)
+                if (track == GUITAR_TRACK && recorded && continueFrom > 0) {
+                    saved = engine.spliceTake(GUITAR_TRACK, store.backupFile(GUITAR_TRACK).absolutePath, continueFrom, file.absolutePath)
+                }
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
                 if (track == HUM_RAW_TRACK && recorded) {
@@ -749,7 +821,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (track == GUITAR_TRACK) {
                 if (recorded) {
                     store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
-                    pushUndo(UndoStep.RestoreTake("Undo new take"))
+                    pushUndo(UndoStep.RestoreTake(if (continueFrom > 0) "Undo new bars" else "Undo new take"))
                 }
                 refreshTake()
                 if (recorded) autoTrimGuitar()
@@ -828,6 +900,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 ),
             )
         }
+        val bars = if (_state.value.take.hasAudio) songBars(frames) else 0
+        _state.update { it.copy(songBars = bars, continueFromBar = bars + 1) }
     }
 
     // ---- drums ----

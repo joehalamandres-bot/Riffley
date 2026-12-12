@@ -1,0 +1,46 @@
+package com.riffley.app.data
+
+/**
+ * Arranging an idea in bars. Every track is kept in song time, so an edit
+ * such as repeating bars changes all of them the same way (the engine does
+ * the audio; this does the notes).
+ */
+object Arrange {
+    /**
+     * Notes after repeating [start, end) seconds [times] times in a row: notes
+     * in the range are copied, notes after it move later. A note crossing the
+     * end of the range is cut there.
+     */
+    fun repeatNotes(notes: List<HumNote>, start: Double, end: Double, times: Int): List<HumNote> {
+        if (times < 2 || end <= start) return notes
+        val len = end - start
+        val shift = len * (times - 1)
+        val out = ArrayList<HumNote>()
+        for (n in notes) {
+            when {
+                n.end <= start -> out.add(n)
+                n.start >= end -> out.add(n.copy(start = n.start + shift, end = n.end + shift))
+                else -> {
+                    // In (or across) the range: keep the first pass, copy the part inside.
+                    out.add(if (n.end > end) n.copy(end = end) else n)
+                    val s = maxOf(n.start, start)
+                    val e = minOf(n.end, end)
+                    for (k in 1 until times) out.add(HumNote(s + len * k, e + len * k, n.pitch))
+                }
+            }
+        }
+        return out.sortedBy { it.start }
+    }
+
+    /** A per-frame track (e.g. the hum's pitch line) after the same repeat. */
+    fun repeatFrames(values: FloatArray, frameSeconds: Double, start: Double, end: Double, times: Int): FloatArray {
+        if (times < 2 || end <= start || frameSeconds <= 0) return values
+        val a = (start / frameSeconds).toInt().coerceIn(0, values.size)
+        val b = (end / frameSeconds).toInt().coerceIn(a, values.size)
+        val out = ArrayList<Float>(values.size + (b - a) * (times - 1))
+        for (i in 0 until b) out.add(values[i])
+        repeat(times - 1) { for (i in a until b) out.add(values[i]) }
+        for (i in b until values.size) out.add(values[i])
+        return out.toFloatArray()
+    }
+}

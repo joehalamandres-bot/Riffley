@@ -77,6 +77,14 @@ interface RecorderActions {
     fun guessKey()
     fun deleteHum()
 
+    /** Guitar: Record adds bars at the end of the take (on) or records a new take (off). */
+    fun setContinueTake(on: Boolean)
+    /**
+     * Plays bars [fromBar]..[toBar] (from 1, inclusive) [times] times in a
+     * row, on every track; later bars move on. Undo puts it back. When stopped.
+     */
+    fun repeatBars(fromBar: Int, toBar: Int, times: Int)
+
     /** Record-arm a track (Guitar or Melody; one at a time). Only when stopped. */
     fun arm(lane: Lane)
 

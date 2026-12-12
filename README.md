@@ -49,6 +49,18 @@ Each song idea is saved on the phone as you go (takes, hum, drums, settings).
 open, rename or delete. Tap the song title to rename it. Each idea lives in
 `files/songs/<id>/` with its own settings (`data/Ideas.kt`).
 
+## Growing an idea
+
+Under the guitar track, **Bars** has two ways to grow an idea:
+
+- **Record adds bars**: Record guitar carries on after the take instead of
+  replacing it. The count-in plays the bar before, so you come in in time;
+  the new bars are joined onto the take (Undo takes them off).
+- **Repeat bars** from–to ×2, ×4 or ×8: every track (guitar, melody, drums)
+  plays those bars again and the rest of the idea moves along. Undo puts it
+  back. All tracks are kept in song time, so edits change them together
+  (`data/Arrange.kt`, `nativeRepeatFrames`).
+
 ## Hum test (headphone-free)
 
 A test of the riskiest idea: humming a part over the guitar while it plays

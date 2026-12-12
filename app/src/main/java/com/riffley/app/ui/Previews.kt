@@ -45,6 +45,8 @@ object NoOpActions : RecorderActions {
     override fun updateHum(change: (HumSettings) -> HumSettings) {}
     override fun guessKey() {}
     override fun deleteHum() {}
+    override fun setContinueTake(on: Boolean) {}
+    override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}
     override fun newIdea() {}
     override fun openIdeas() {}

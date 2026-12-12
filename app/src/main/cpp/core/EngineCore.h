@@ -62,8 +62,12 @@ public:
     // the playback from the mic signal afterwards).
     // stopAtSongFrame: stop by itself once the song reaches this frame
     // (e.g. after N bars); -1 to keep going until stopped.
+    // songStartFrame: where in the song the recording starts (0 = bar 1).
+    // Later than 0 continues the song: the count-in plays the bars before it
+    // and the recording replaces the armed track from there on (the caller
+    // splices it onto the old take). stopAtSongFrame counts from songStartFrame.
     bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
-                        int64_t stopAtSongFrame = -1);
+                        int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
     bool startPlayback();
     bool startClickOnly();
     // Stops the transport and waits until the audio thread no longer touches
@@ -141,6 +145,7 @@ private:
     // Audio-thread state (published through atomics for status()).
     std::atomic<int64_t> mTransportFrame{0};
     std::atomic<int64_t> mCountInFrames{0};
+    std::atomic<int64_t> mSongStart{0};  // song frame where the run's recording starts
     std::atomic<int> mOutputLatencyFrames{0};
     std::atomic<float> mInputPeak{0.0f};
     // The last moments of mic input, always kept, for the tuner.

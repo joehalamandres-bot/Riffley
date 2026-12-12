@@ -75,7 +75,7 @@ void EngineCore::stopAndWait() {
 }
 
 bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference,
-                                int64_t stopAtSongFrame) {
+                                int64_t stopAtSongFrame, int64_t songStartFrame) {
     if (track < 0 || track >= kMaxTracks) return false;
     stopAndWait();
     const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
@@ -88,12 +88,14 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
     // for that long (plus a block of margin) to keep the full length.
     mArmStopAt.store(stopAtSongFrame >= 0 ? stopAtSongFrame + std::max<int64_t>(0, latencyFrames) + 1024 : -1);
     mArmLatency.store(latencyFrames);
+    mSongStart.store(std::max<int64_t>(0, songStartFrame));
     post(Command::CountIn);
     return true;
 }
 
 bool EngineCore::startPlayback() {
     stopAndWait();
+    mSongStart.store(0);
     if (songLengthFrames() <= 0) return false;
     post(Command::Play);
     return true;
@@ -101,6 +103,7 @@ bool EngineCore::startPlayback() {
 
 bool EngineCore::startClickOnly() {
     stopAndWait();
+    mSongStart.store(0);
     post(Command::Click);
     return true;
 }
@@ -194,6 +197,7 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
 
     const int armed = mArmed.load(std::memory_order_relaxed);
     const int64_t countIn = mCountInFrames.load(std::memory_order_relaxed);
+    const int64_t songStart = mSongStart.load(std::memory_order_relaxed);
     const float clickVolume = mClickVolume.load(std::memory_order_relaxed);
     const bool captureReference = mArmReference.load(std::memory_order_relaxed);
     const int64_t armStopAt = mArmStopAt.load(std::memory_order_relaxed);
@@ -217,23 +221,26 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                 click = mClickWhilePlaying.load(std::memory_order_relaxed);
                 break;
         }
-        if (state == TransportState::Recording || state == TransportState::Playing) {
-            const int64_t songFrame = frame - countIn;
+        // Continuing a song (songStart > 0): the count-in plays the bars before.
+        if (state == TransportState::Recording || state == TransportState::Playing ||
+            (state == TransportState::CountIn && songStart > 0)) {
+            const int64_t songFrame = frame - countIn + songStart;
             for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed) continue;  // never play back what we are recording
+                // Never play back what we are recording (the old take does play before it).
+                if (t == armed && songFrame >= songStart) continue;
                 const Track& track = mTracks[static_cast<size_t>(t)];
                 if (!track.muted.load(std::memory_order_relaxed)) {
                     mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
                 }
             }
             for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed) continue;
+                if (t == armed && songFrame >= songStart) continue;
                 NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
                 if (notes.muted.load(std::memory_order_relaxed)) continue;
                 mix += notes.render(songFrame);
             }
             for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed) continue;
+                if (t == armed && songFrame >= songStart) continue;
                 DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
                 if (drums.empty()) continue;
                 const float d = drums.render(songFrame, true);
@@ -297,7 +304,7 @@ int64_t EngineCore::heardSongFrameAt(int64_t nowNanos) const {
     const int64_t sinceBlock = std::max<int64_t>(0, nowNanos - mBlockEndNanos.load());
     // Within one block at most (~40 ms), in case the audio thread stalls.
     const int64_t ahead = std::min<int64_t>(sinceBlock * mSampleRate / 1000000000LL, mSampleRate / 25);
-    return transport + ahead - mOutputLatencyFrames.load() - mCountInFrames.load();
+    return transport + ahead - mOutputLatencyFrames.load() - mCountInFrames.load() + mSongStart.load();
 }
 
 EngineStatus EngineCore::status() {
@@ -311,7 +318,7 @@ EngineStatus EngineCore::status() {
     if (s.state != TransportState::Idle) {
         const int64_t heard = transport - mOutputLatencyFrames.load();
         s.beat = heard < 0 ? -1 : Metronome::beatAt(heard, fpb);
-        s.songFrame = heard - countIn;
+        s.songFrame = heard - countIn + mSongStart.load();
     }
     s.countInBeats = static_cast<int>(std::llround(static_cast<double>(countIn) / fpb));
     s.armedTrack = mArmed.load();

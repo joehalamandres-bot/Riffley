@@ -69,7 +69,9 @@ class NativeEngine {
         maxSeconds: Int,
         captureReference: Boolean = false,
         stopAtSongFrame: Long = -1,
-    ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame)
+        /** Where in the song the take starts; later than 0 continues the song (see [spliceTake]). */
+        songStartFrame: Long = 0,
+    ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame, songStartFrame)
     fun startPlayback(): Boolean = nativeStartPlayback(handle)
     fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
     fun stopTransport() = nativeStopTransport(handle)
@@ -105,6 +107,11 @@ class NativeEngine {
     /** After a recording: trims latency, frees memory and saves the take as a WAV file. */
     fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
+    /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
+    fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
+    /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
+    fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
+        nativeSpliceTake(handle, track, oldPath, startFrame, outPath)
     fun clearTrack(track: Int) = nativeClearTrack(handle, track)
     fun saveTrack(track: Int, path: String): Boolean = nativeSaveTrack(handle, track, path)
     fun saveReference(track: Int, path: String): Boolean = nativeSaveReference(handle, track, path)
@@ -177,7 +184,10 @@ class NativeEngine {
     private external fun nativeSetInputGainDb(h: Long, db: Float)
     private external fun nativeStartRecording(
         h: Long, track: Int, userOffsetMs: Int, maxSeconds: Int, captureReference: Boolean, stopAtSongFrame: Long,
+        songStartFrame: Long,
     ): Boolean
+    private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
+    private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
     private external fun nativeStartPlayback(h: Long): Boolean
