@@ -29,6 +29,11 @@ class SongStore(context: Context, songId: String = "current") {
     private val dir = File(context.filesDir, "songs/$songId").apply { mkdirs() }
 
     fun trackFile(track: Int): File = File(dir, "track${track + 1}.wav")
+    /** The previous take of [track], kept so a delete or a new take can be undone. */
+    fun backupFile(track: Int): File = File(dir, "track${track + 1}_previous.wav")
+    fun backupTrimEnd(track: Int): Long = prefs.getLong("backupTrimEnd$track", -1L)
+    fun saveBackupTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("backupTrimEnd$track", frames).apply()
+
     /** What was playing while [track] was recorded. */
     fun referenceFile(track: Int): File = File(dir, "track${track + 1}_playback.wav")
 

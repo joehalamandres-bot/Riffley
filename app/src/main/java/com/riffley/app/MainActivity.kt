@@ -7,7 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.riffley.app.ui.RecorderScreen
 import com.riffley.app.ui.RiffleyViewModel
 import com.riffley.app.ui.theme.RiffleyTheme
@@ -24,7 +26,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             RiffleyTheme {
-                RecorderScreen(viewModel = viewModel, onAskMic = { askMic.launch(Manifest.permission.RECORD_AUDIO) })
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                RecorderScreen(
+                    state = state,
+                    actions = viewModel,
+                    onAskMic = { askMic.launch(Manifest.permission.RECORD_AUDIO) },
+                )
             }
         }
         if (!hasMic()) askMic.launch(Manifest.permission.RECORD_AUDIO)

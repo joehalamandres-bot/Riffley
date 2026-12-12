@@ -1,10 +1,13 @@
 package com.riffley.app.ui.theme
 
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+// Colours. Sizes, spacing, shapes and font sizes are in Tokens.kt.
 val Background = Color(0xFF14121A)
 val Surface = Color(0xFF201D28)
 val SurfaceHigh = Color(0xFF2B2735)
@@ -29,5 +32,7 @@ private val colors = darkColorScheme(
 
 @Composable
 fun RiffleyTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = colors, content = content)
+    MaterialTheme(colorScheme = colors) {
+        ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = RiffleyFonts.body), content = content)
+    }
 }
