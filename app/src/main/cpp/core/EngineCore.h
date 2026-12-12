@@ -77,6 +77,8 @@ public:
     DrumTrack& drums(int index) { return mDrumTracks[static_cast<size_t>(index)]; }
     // The kit every drum track and the tap pads play. Change it only while stopped.
     DrumKit& kit() { return mKit; }
+    // Sampled instruments by Instrument index (synth indices stay empty).
+    SampledInstrument& instrument(int index) { return mInstruments[static_cast<size_t>(index)]; }
     // Play a drum now, for the tap pads. Any thread; heard even when stopped.
     void tapDrum(int piece, float velocity) { mPads.trigger(piece, velocity); }
     // The newest `frames` frames of mic input (after the mic boost), for the
@@ -112,6 +114,7 @@ private:
     std::array<NoteTrack, kMaxTracks> mNoteTracks;
     std::array<DrumTrack, kMaxTracks> mDrumTracks;
     DrumKit mKit;
+    std::array<SampledInstrument, kInstrumentCount> mInstruments;
     DrumTrack mPads;
     std::atomic<int64_t> mBlockEndNanos{0};  // steady clock when the last block was rendered
     std::mutex mControlMutex;

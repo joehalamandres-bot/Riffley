@@ -10,7 +10,9 @@ constexpr double kTwoPi = 6.283185307179586;
 double midiToHz(int pitch) { return 440.0 * std::pow(2.0, (pitch - 69) / 12.0); }
 }  // namespace
 
-void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate) {
+void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
+                         const SampledInstrument* sampler) {
+    mSampler = sampler;
     std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
     mNotes = std::move(notes);
     mInstrument = instrument;
@@ -19,6 +21,7 @@ void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sam
     mAttackStep = 1.0f / (0.004f * mSampleRate);
     mRelease = std::exp(-1.0f / (0.07f * mSampleRate));
     mDecay = instrument == Instrument::Keys ? std::exp(-1.0f / (0.6f * mSampleRate)) : 1.0f;
+    mAttackSampled = 1.0f / (0.004f * mSampleRate);
     reset();
 }
 
@@ -35,10 +38,12 @@ void NoteTrack::reset() {
     mEnv = 0.0f;
     mAttacking = false;
     mLowpass = mLowpass2 = 0.0f;
+    for (SamplerVoice& v : mVoices) v = SamplerVoice{};
 }
 
 float NoteTrack::render(int64_t songFrame) {
     if (mNotes.empty() || songFrame < 0) return 0.0f;
+    if (mSampler != nullptr) return renderSampled(songFrame);
 
     // Skip notes that are over.
     while (mIndex < mNotes.size() && mNotes[mIndex].end <= songFrame) ++mIndex;
@@ -86,13 +91,69 @@ float NoteTrack::render(int64_t songFrame) {
             s = 0.55f * mLowpass2;
             break;
         }
-        case Instrument::Keys: {
+        default: {  // keys, and sampled sounds while their samples load
             s = static_cast<float>(0.5 * std::sin(kTwoPi * p) + 0.18 * std::sin(2 * kTwoPi * p) +
                                    0.06 * std::sin(3 * kTwoPi * p));
             break;
         }
     }
     return s * mEnv * gain.load(std::memory_order_relaxed);
+}
+
+float NoteTrack::renderSampled(int64_t songFrame) {
+    const SampledInstrument& inst = *mSampler;
+    // Start every note that begins now (chords start several at once).
+    while (mIndex < mNotes.size() && mNotes[mIndex].start <= songFrame) {
+        const Note& n = mNotes[mIndex++];
+        if (n.end <= songFrame) continue;  // missed (e.g. started mid-song)
+        const SampledInstrument::Zone* zone = inst.pick(n.pitch, n.velocity);
+        if (zone == nullptr) continue;
+        // Free voice, else steal the quietest.
+        SamplerVoice* voice = &mVoices[0];
+        for (SamplerVoice& v : mVoices) {
+            if (!v.active) { voice = &v; break; }
+            if (v.env * v.amp < voice->env * voice->amp) voice = &v;
+        }
+        voice->zone = zone;
+        voice->pos = 0.0;
+        voice->direction = 1;
+        voice->step = std::pow(2.0, (n.pitch - zone->root) / 12.0) * zone->sourceRate / mSampleRate;
+        voice->end = n.end;
+        voice->amp = 0.45f + 0.55f * std::clamp(n.velocity, 0.0f, 1.0f);
+        voice->env = 0.0f;
+        voice->active = true;
+    }
+
+    const float release = std::exp(-1.0f / (std::max(0.01f, inst.releaseSeconds) * mSampleRate));
+    float out = 0.0f;
+    for (SamplerVoice& v : mVoices) {
+        if (!v.active) continue;
+        const std::vector<float>& d = v.zone->data;
+        const double last = static_cast<double>(d.size()) - 2.0;
+        const bool held = songFrame < v.end;
+        if (held) {
+            v.env = std::min(1.0f, v.env + mAttackSampled);
+        } else {
+            v.env *= release;
+            if (v.env < 1e-4f) { v.active = false; continue; }
+        }
+        if (inst.sustains && held) {
+            // Bounce inside the steady middle of the recording (before the
+            // fade the build script baked into its end).
+            const double loopStart = 0.35 * d.size();
+            const double loopEnd = d.size() - 0.35 * v.zone->sourceRate;
+            if (loopEnd > loopStart + 1000) {
+                if (v.direction > 0 && v.pos >= loopEnd) v.direction = -1;
+                if (v.direction < 0 && v.pos <= loopStart) v.direction = 1;
+            }
+        }
+        if (v.pos >= last || v.pos < 0.0) { v.active = false; continue; }
+        const size_t i = static_cast<size_t>(v.pos);
+        const float frac = static_cast<float>(v.pos - static_cast<double>(i));
+        out += (d[i] + (d[i + 1] - d[i]) * frac) * v.env * v.amp;
+        v.pos += v.step * v.direction;
+    }
+    return out * gain.load(std::memory_order_relaxed);
 }
 
 }  // namespace riffley

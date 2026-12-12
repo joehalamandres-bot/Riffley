@@ -80,6 +80,9 @@ Behaviour that must survive any redesign:
 - Drum pads call `tapDrum` the moment the finger lands (`detectTapGestures`
   `onPress`), never on release: the tap's timing is read right then.
 - The drum credit line stays visible in the drum finder.
+- The sound picker offers every `Sound` (`hum.settings.sound`, set with
+  `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
+  `SOUND_CREDITS` visible near it (the piano is CC BY).
 
 ## Which files to change
 

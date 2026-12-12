@@ -11,6 +11,15 @@ EngineCore::EngineCore() {
     mMetronome.setSampleRate(mSampleRate);
     mPads.setKit(&mKit);
     for (DrumTrack& d : mDrumTracks) d.setKit(&mKit);
+    auto setup = [this](Instrument i, bool sustains, float release) {
+        SampledInstrument& s = mInstruments[static_cast<size_t>(i)];
+        s.sustains = sustains;
+        s.releaseSeconds = release;
+    };
+    setup(Instrument::Piano, false, 0.3f);
+    setup(Instrument::Strings, true, 0.35f);
+    setup(Instrument::SampledBass, false, 0.08f);
+    setup(Instrument::Guitar, false, 0.2f);
 }
 
 void EngineCore::setSampleRate(int sampleRate) {

@@ -52,14 +52,14 @@ import com.riffley.app.ui.theme.RiffleyFonts
 import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
+import com.riffley.app.data.SOUND_CREDITS
+import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.Beat
 import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.max
 import kotlin.math.min
-
-private val INSTRUMENTS = listOf("Lead", "Bass", "Keys")
 
 /**
  * Test-quality card for the headphone-free hum test: hum over the guitar
@@ -180,15 +180,16 @@ fun HumTestCard(
                 }
                 Spacer(Modifier.height(Spacing.xs))
                 Label("Sound")
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    INSTRUMENTS.forEachIndexed { i, name ->
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Sound.entries.forEach { sound ->
                         FilterChip(
-                            selected = s.instrument == i,
-                            onClick = { onChange { it.copy(instrument = i) } },
-                            label = { Text(name) },
+                            selected = s.sound == sound,
+                            onClick = { onChange { it.copy(sound = sound) } },
+                            label = { Text(sound.label) },
                         )
                     }
                 }
+                Text(SOUND_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
                 Spacer(Modifier.height(Spacing.xs))
             }
         }

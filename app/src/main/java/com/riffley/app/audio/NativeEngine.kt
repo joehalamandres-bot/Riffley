@@ -112,6 +112,10 @@ class NativeEngine {
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
+    /** One recorded note of a sampled instrument (engine index 3+). Stops the transport. */
+    fun loadInstrumentZone(instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray) =
+        nativeLoadInstrumentZone(handle, instrument, layer, root, sourceRate, samples)
+
     fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = nativeLoadDrumSample(handle, piece, layer, samples)
     /** Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport. */
     fun setDrumHits(track: Int, hits: FloatArray) = nativeSetDrumHits(handle, track, hits)
@@ -126,7 +130,10 @@ class NativeEngine {
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
         nativeSetTrackGain(handle, track, audioGain, notesGain)
 
-    /** Notes as (start s, end s, MIDI pitch) triples. Stops the transport. */
+    /**
+     * Notes as (start s, end s, MIDI pitch) triples. Overlapping notes (chords)
+     * need a sampled instrument. Stops the transport.
+     */
     fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
 
     /**
@@ -192,6 +199,7 @@ class NativeEngine {
     private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)
     private external fun nativeTunerPitch(h: Long): Float
     private external fun nativeHeardSongSeconds(h: Long): Double
+    private external fun nativeLoadInstrumentZone(h: Long, instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray)
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 

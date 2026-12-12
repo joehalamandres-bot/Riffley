@@ -182,6 +182,22 @@ JNI_FN(void, nativeLoadDrumSample)(JNIEnv* env, jobject, jlong h, jint piece, ji
     core.kit().setLayer(piece, layer, std::move(data));
 }
 
+// One recorded note of a sampled instrument (see assets/instruments). Stops the transport.
+JNI_FN(void, nativeLoadInstrumentZone)(JNIEnv* env, jobject, jlong h, jint instrument, jint layer, jfloat root,
+                                       jint sourceRate, jfloatArray samples) {
+    if (instrument < riffley::kFirstSampled || instrument >= riffley::kInstrumentCount) return;
+    riffley::SampledInstrument::Zone zone;
+    zone.root = root;
+    zone.layer = layer;
+    zone.sourceRate = sourceRate;
+    zone.data.resize(static_cast<size_t>(env->GetArrayLength(samples)));
+    env->GetFloatArrayRegion(samples, 0, static_cast<jsize>(zone.data.size()), zone.data.data());
+    EngineCore& core = engine(h)->core();
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.instrument(instrument).addZone(std::move(zone));
+}
+
 // Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport.
 JNI_FN(void, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray hits) {
     if (!validTrack(track)) return;
@@ -230,7 +246,8 @@ JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jst
     return riffley::writeWavMono(toString(env, path), take, core.sampleRate());
 }
 
-// notes: [startSeconds, endSeconds, midiPitch] per note.
+// notes: [startSeconds, endSeconds, midiPitch] per note. Overlapping notes
+// (chords) need a sampled instrument (index 3 and up).
 JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
     if (!validTrack(track)) return;
     EngineCore& core = engine(h)->core();
@@ -246,8 +263,9 @@ JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatAr
     }
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();
-    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(std::clamp(instrument, 0, 2)),
-                               core.sampleRate());
+    const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
+    riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
+    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(inst), core.sampleRate(), sampler);
 }
 
 // After a hum take on rawTrack: removes the playback, writes the cleaned

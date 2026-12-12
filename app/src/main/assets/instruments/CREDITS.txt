@@ -1,0 +1,13 @@
+Riffley's sampled instruments (built by tools/instruments/build_instruments.py:
+a few notes per instrument, mono, 32 kHz, trimmed).
+
+piano    Salamander Grand Piano V3 by Alexander Holm, sfz mapping by sfzinstruments.
+         Licence: Creative Commons Attribution 3.0 (CC BY 3.0).
+         https://github.com/sfzinstruments/SalamanderGrandPiano
+strings  VSCO 2 Community Edition by Versilian Studios (cello, viola and violin
+         sections, sustain with vibrato). Licence: CC0 1.0.
+         https://github.com/sgossner/VSCO-2-CE
+bass     Growlybass by Karoryfer Samples. Licence: CC0 1.0.
+         https://github.com/sfzinstruments/karoryfer.growlybass
+guitar   Black and Green Guitars by Karoryfer Samples. Licence: CC0 1.0.
+         https://github.com/sfzinstruments/karoryfer.black-and-green-guitars
