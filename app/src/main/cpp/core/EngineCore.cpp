@@ -225,27 +225,10 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         if (state == TransportState::Recording || state == TransportState::Playing ||
             (state == TransportState::CountIn && songStart > 0)) {
             const int64_t songFrame = frame - countIn + songStart;
-            for (int t = 0; t < kMaxTracks; ++t) {
-                // Never play back what we are recording (the old take does play before it).
-                if (t == armed && songFrame >= songStart) continue;
-                const Track& track = mTracks[static_cast<size_t>(t)];
-                if (!track.muted.load(std::memory_order_relaxed)) {
-                    mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
-                }
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
-                if (notes.muted.load(std::memory_order_relaxed)) continue;
-                mix += notes.render(songFrame);
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
-                if (drums.empty()) continue;
-                const float d = drums.render(songFrame, true);
-                if (!drums.muted.load(std::memory_order_relaxed)) mix += d;
-            }
+            // Never play back what we are recording (the old take does play before it).
+            float left = 0.0f, right = 0.0f;
+            mixSongFrame(songFrame, songFrame >= songStart ? armed : -1, left, right);
+            mix += 0.5f * (left + right);  // the phone plays mono for now
         }
         mix += mPads.render(-1, false);
         if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
@@ -289,6 +272,74 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                                  std::chrono::steady_clock::now().time_since_epoch()).count(),
                          std::memory_order_relaxed);
     mBlocksRendered.fetch_add(1, std::memory_order_release);
+}
+
+void EngineCore::mixSongFrame(int64_t songFrame, int skip, float& left, float& right) {
+    float mix = 0.0f;
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t == skip) continue;
+        const Track& track = mTracks[static_cast<size_t>(t)];
+        if (!track.muted.load(std::memory_order_relaxed)) {
+            mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+        }
+    }
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t == skip) continue;
+        NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
+        if (notes.muted.load(std::memory_order_relaxed)) continue;
+        mix += notes.render(songFrame);
+    }
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t == skip) continue;
+        DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
+        if (drums.empty()) continue;
+        const float d = drums.render(songFrame, true);
+        if (!drums.muted.load(std::memory_order_relaxed)) mix += d;
+    }
+    left = mix;
+    right = mix;
+}
+
+std::vector<float> EngineCore::bounce(double tailSeconds) {
+    stopAndWait();
+    const int64_t length = songLengthFrames();
+    if (length <= 0) return {};
+    const int64_t total = length + static_cast<int64_t>(std::max(0.0, tailSeconds) * mSampleRate);
+    // The audio thread leaves the tracks alone while idle, so render them here.
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+    std::vector<float> out(static_cast<size_t>(total) * 2);
+    float peak = 0.0f;
+    for (int64_t f = 0; f < total; ++f) {
+        float left = 0.0f, right = 0.0f;
+        mixSongFrame(f, -1, left, right);
+        out[static_cast<size_t>(f) * 2] = left;
+        out[static_cast<size_t>(f) * 2 + 1] = right;
+        peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
+    }
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+
+    // Playback clips at full scale; a file can do better and turn it down.
+    constexpr float kCeiling = 0.97f;  // about -0.3 dBFS
+    if (peak > kCeiling) {
+        const float g = kCeiling / peak;
+        for (float& v : out) v *= g;
+    }
+    // Drop the silent end of the tail, keep a short fade so it never clicks.
+    auto silent = [&out](int64_t f) {
+        return std::fabs(out[static_cast<size_t>(f) * 2]) < 1e-4f && std::fabs(out[static_cast<size_t>(f) * 2 + 1]) < 1e-4f;
+    };
+    int64_t end = total;
+    while (end > length && silent(end - 1)) --end;
+    out.resize(static_cast<size_t>(end) * 2);
+    const int64_t fade = std::min<int64_t>(end, mSampleRate / 100);  // 10 ms
+    for (int64_t i = 0; i < fade; ++i) {
+        const float g = static_cast<float>(i) / static_cast<float>(fade);
+        out[static_cast<size_t>(end - 1 - i) * 2] *= g;
+        out[static_cast<size_t>(end - 1 - i) * 2 + 1] *= g;
+    }
+    return out;
 }
 
 std::vector<float> EngineCore::recentInput(int frames) const {

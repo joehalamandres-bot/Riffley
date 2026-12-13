@@ -104,10 +104,22 @@ public:
     // Length of the longest track, audio, notes or drums.
     int64_t songLengthFrames() const;
 
+    // --- control thread ---
+    // Renders the whole song offline, as Play would sound without the click
+    // (mute, solo and levels apply), plus `tailSeconds` for the last notes to
+    // ring out. Stops the transport first. Loud mixes are turned down to
+    // just under full scale instead of clipping. Interleaved stereo
+    // (left, right); empty if there is no song.
+    std::vector<float> bounce(double tailSeconds = 1.0);
+
 private:
     enum class Command : int32_t { None, Stop, CountIn, Play, Click };
 
     void post(Command command);
+    // Every track at one song frame, leaving out track `skipTrack` (-1 for
+    // none). Notes and drums move on by one frame. Audio thread, or control
+    // thread while idle (bounce). Mono for now: left and right get the same.
+    void mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right);
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }

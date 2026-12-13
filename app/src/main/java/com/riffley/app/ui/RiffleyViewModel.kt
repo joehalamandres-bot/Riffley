@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.riffley.app.audio.DemoExporter
 import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
@@ -33,6 +34,7 @@ import com.riffley.app.data.SongStore
 import com.riffley.app.data.Sound
 import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,6 +55,8 @@ const val HUM_TRACK = 2
 const val HUM_RAW_TRACK = 3
 /** Instrument track 3 (track 5 in the app): drums from the drum finder. */
 const val DRUM_TRACK = 4
+/** Folder in the app's cache for the file being shared (see res/xml/share_paths.xml). */
+private const val SHARE_DIR = "shared"
 /** Track slots in the engine (kMaxTracks). */
 private const val TRACK_SLOTS = 6
 
@@ -272,6 +276,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun onRecordPressed() {
         val s = _state.value
+        if (s.exporting) return
         when (s.transport) {
             Transport.CountIn, Transport.Recording -> engine.stopTransport()
             else -> {
@@ -516,6 +521,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun onPlayPressed() {
+        if (_state.value.exporting) return
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
@@ -641,6 +647,58 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    // ---- share ----
+
+    override fun shareIdea() {
+        val s = _state.value
+        if (s.exporting) return
+        if (s.transport == Transport.ClickOnly) engine.stopTransport()
+        else if (!idle()) return
+        _state.update { it.copy(exporting = true) }
+        viewModelScope.launch {
+            // The melody must play with its chosen sound, not the stand-in synth.
+            val sound = _state.value.hum.settings.sound
+            if (sound.folder != null) {
+                loadSound(sound)
+                while (sound in loadingSounds) delay(50)
+            }
+            applyNotesToEngine()
+            val title = s.ideas.currentName.ifBlank { "Riffley idea" }
+            var empty = false
+            val request = withContext(Dispatchers.Default) {
+                val pcm = engine.bounce()
+                if (pcm.isEmpty()) {
+                    empty = true
+                    return@withContext null
+                }
+                val dir = File(getApplication<Application>().cacheDir, SHARE_DIR)
+                dir.deleteRecursively()  // only the newest export is kept
+                dir.mkdirs()
+                val name = title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().take(60).ifEmpty { "Riffley idea" }
+                val m4a = File(dir, "$name.m4a")
+                if (DemoExporter.writeM4a(pcm, sampleRate, 2, m4a)) {
+                    ShareRequest(m4a.absolutePath, DemoExporter.M4A_MIME, title)
+                } else {
+                    val wav = File(dir, "$name.wav")
+                    if (DemoExporter.writeWav(pcm, sampleRate, 2, wav)) ShareRequest(wav.absolutePath, DemoExporter.WAV_MIME, title) else null
+                }
+            }
+            _state.update {
+                it.copy(
+                    exporting = false,
+                    share = request,
+                    message = when {
+                        request != null -> null
+                        empty -> "Record something first."
+                        else -> "Couldn't make the audio file."
+                    },
+                )
+            }
+        }
+    }
+
+    override fun shareOpened() = _state.update { it.copy(share = null) }
 
     // ---- settings ----
 

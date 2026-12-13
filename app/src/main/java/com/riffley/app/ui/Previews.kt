@@ -59,6 +59,8 @@ object NoOpActions : RecorderActions {
     override fun openIdea(id: String) {}
     override fun renameIdea(id: String, name: String) {}
     override fun deleteIdea(id: String) {}
+    override fun shareIdea() {}
+    override fun shareOpened() {}
     override fun dismissMessage() {}
 }
 

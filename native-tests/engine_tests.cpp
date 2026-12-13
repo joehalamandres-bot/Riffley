@@ -521,7 +521,47 @@ static void testSamplerPlaysChords() {
     CHECK(std::fabs(out[29000]) < 0.01f);            // released
 }
 
+static void testBounceMatchesPlayback() {
+    // The exported mix: same as Play without the click, muted tracks left out,
+    // loud mixes turned down instead of clipped, and the transport untouched.
+    Harness h;
+    h.core.setClickWhilePlaying(true);  // the click must not end up in the file
+    h.core.track(0).setTake(std::vector<float>(kRate, 0.25f));
+    h.core.track(1).setTake(std::vector<float>(kRate / 2, 0.5f));
+    h.core.track(2).setTake(std::vector<float>(kRate, 0.9f));
+    h.core.track(2).muted.store(true);
+    h.core.notes(3).setNotes({{40000, 44800, 69}}, Instrument::Lead, kRate);
+    std::vector<float> mix = h.core.bounce(0.5);  // stereo, interleaved
+    const auto L = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2]; };
+    const auto R = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2 + 1]; };
+    const int64_t frames = static_cast<int64_t>(mix.size()) / 2;
+    CHECK(mix.size() % 2 == 0);
+    CHECK(frames >= kRate);
+    CHECK(frames <= kRate + kRate / 2);
+    CHECK(std::fabs(L(kRate / 4) - 0.75f) < 1e-4f);        // tracks 0 + 1, not muted 2
+    CHECK(std::fabs(R(kRate / 4) - 0.75f) < 1e-4f);
+    CHECK(std::fabs(L(kRate / 2 + 100) - 0.25f) < 1e-4f);  // only track 0 by now
+    float notePeak = 0.0f;
+    for (int64_t f = 40100; f < 44800; ++f) notePeak = std::max(notePeak, std::fabs(L(f) - 0.25f));
+    CHECK(notePeak > 0.01f);                               // the synth note is in
+    CHECK(std::fabs(L(frames - 1)) < 1e-3f);               // faded, no click at the end
+
+    // Too loud: scaled under full scale, shape kept.
+    h.core.track(2).muted.store(false);
+    h.core.notes(3).clear();
+    mix = h.core.bounce(0.0);
+    float peak = 0.0f;
+    for (float v : mix) peak = std::max(peak, std::fabs(v));
+    CHECK(peak <= 0.971f && peak > 0.9f);
+    CHECK(std::fabs(L(kRate / 2 + 100) / L(kRate / 4) - 1.15f / 1.65f) < 1e-3f);
+    CHECK(h.core.status().state == TransportState::Idle);
+
+    Harness empty;
+    CHECK(empty.core.bounce().empty());
+}
+
 int main() {
+    testBounceMatchesPlayback();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();
