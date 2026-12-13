@@ -110,7 +110,7 @@ public:
     // ring out. Stops the transport first. Loud mixes are turned down to
     // just under full scale instead of clipping. Interleaved stereo
     // (left, right); empty if there is no song.
-    std::vector<float> bounce(double tailSeconds = 1.0);
+    std::vector<float> bounce(double tailSeconds = 2.5);
 
 private:
     enum class Command : int32_t { None, Stop, CountIn, Play, Click };

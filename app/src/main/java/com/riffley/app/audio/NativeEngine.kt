@@ -142,7 +142,7 @@ class NativeEngine {
      * there is nothing to play. Stops the transport and takes a moment: call
      * off the main thread.
      */
-    fun bounce(tailSeconds: Double = 1.0): ShortArray = nativeBounce(handle, tailSeconds)
+    fun bounce(tailSeconds: Double = 2.5): ShortArray = nativeBounce(handle, tailSeconds)
 
     /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
