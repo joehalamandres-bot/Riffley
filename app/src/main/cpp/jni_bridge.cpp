@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "OboeEngine.h"
+#include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
@@ -426,4 +427,34 @@ JNI_FN(void, nativeSetPlayEnd)(JNIEnv*, jobject, jlong h, jint track, jlong fram
 JNI_FN(jlong, nativeFullLength)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return 0;
     return engine(h)->core().track(track).fullLengthFrames();
+}
+
+// Chords of a take, one per beat: [keyRoot, minorKey, then per beat root
+// (-1 none), quality, bass (-1 none), confidence]. Only the part of the take
+// that plays (after the trim) counts. Takes a second or two: call off the
+// main thread.
+JNI_FN(jfloatArray, nativeDetectChords)(JNIEnv* env, jobject, jlong h, jint track, jdouble bpm, jint beatsPerBar) {
+    if (!validTrack(track)) return env->NewFloatArray(0);
+    EngineCore& core = engine(h)->core();
+    std::vector<float> take;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        take = core.track(track).takeCopy();
+        const int64_t plays = core.track(track).lengthFrames();
+        if (plays >= 0 && plays < static_cast<int64_t>(take.size())) take.resize(static_cast<size_t>(plays));
+    }
+    riffley::ChordOptions options;
+    options.bpm = bpm;
+    options.beatsPerBar = beatsPerBar;
+    const riffley::ChordAnalysis a = riffley::detectChords(take, core.sampleRate(), options);
+    std::vector<float> out = {static_cast<float>(a.keyRoot), a.minorKey ? 1.0f : 0.0f};
+    for (const riffley::BeatChord& c : a.beats) {
+        out.push_back(static_cast<float>(c.root));
+        out.push_back(static_cast<float>(static_cast<int>(c.quality)));
+        out.push_back(static_cast<float>(c.bass));
+        out.push_back(c.confidence);
+    }
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(out.size()));
+    env->SetFloatArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+    return result;
 }
