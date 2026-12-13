@@ -127,11 +127,8 @@ fun HumTestCard(
                 recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
                 !hum.hasTake && idle -> Text("Press Record and hum over the guitar.", color = TextDim, fontSize = FontSizes.small)
                 analysis != null -> {
-                    val echo = if (analysis.echoCancelled) {
-                        "  ·  guitar ${"%.0f".format(analysis.echoReductionDb)} dB quieter"
-                    } else ""
                     Text(
-                        "${hum.notes.size} notes$echo",
+                        "Found ${hum.notes.size} notes",
                         color = TextDim,
                         fontSize = FontSizes.small,
                     )
@@ -147,13 +144,14 @@ fun HumTestCard(
         if (analysis != null) {
             Spacer(Modifier.height(Spacing.ml))
             PianoRoll(state)
+            Text("Bars are the notes that play. Dots are your hum.", color = TextDim, fontSize = FontSizes.caption)
             Spacer(Modifier.height(Spacing.ml))
 
             TextButton(onClick = { editNotes = !editNotes }) {
-                Text(if (editNotes) "Hide note settings" else "Key and timing")
+                Text(if (editNotes) "Hide note fixes" else "Fix the notes")
             }
             if (editNotes) {
-                Label("Key")
+                Label("Key: wrong notes move to the nearest note in this key")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
                     NOTE_NAMES.forEachIndexed { i, name ->
@@ -174,7 +172,7 @@ fun HumTestCard(
                     }
                 }
                 Spacer(Modifier.height(Spacing.xs))
-                Label("Quantize")
+                Label("Timing: line notes up to the beat")
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     QUANTIZE_OPTIONS.forEach { (beats, label) ->
                         FilterChip(
@@ -187,7 +185,7 @@ fun HumTestCard(
                 Spacer(Modifier.height(Spacing.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Label("Octave")
+                        Label("Octave: move every note up or down")
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
                             Text(
@@ -206,27 +204,27 @@ fun HumTestCard(
             }
         }
         TextButton(onClick = { advanced = !advanced }) {
-            Text(if (advanced) "Hide recording options" else "Recording options")
+            Text(if (advanced) "Hide hum settings" else "Hum settings")
         }
         if (advanced) {
             if (analysis != null) {
-                Label("Test only: also play under the notes")
+                Label("Also play your voice under the notes")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Cleaned hum") })
-                    FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("What the mic heard") })
+                    FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Your hum") })
+                    FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("Raw mic") })
                 }
             }
 
             Spacer(Modifier.height(Spacing.m))
             SwitchRow(
-                title = "Remove the guitar from the mic",
-                caption = "Riffley's own echo removal. Turn off to compare (the hum is analysed again).",
+                title = "Take the guitar out of my hum",
+                caption = "So only your voice turns into notes. Best left on.",
                 checked = s.removeEcho,
                 onChange = { on -> onChange { it.copy(removeEcho = on) } },
             )
             SwitchRow(
-                title = "Phone's echo canceller too",
-                caption = "Records in voice-call mode. Try a hum with this on and off. Affects new takes only.",
+                title = "Extra phone clean-up",
+                caption = "Try it if guitar notes sneak in. Works from your next hum.",
                 checked = s.phoneEchoCancel,
                 onChange = { on -> onChange { it.copy(phoneEchoCancel = on) } },
             )
