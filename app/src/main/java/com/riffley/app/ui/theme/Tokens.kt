@@ -46,6 +46,8 @@ object Sizes {
     val playGlyph = 40.dp
     val waveformHeight = 96.dp
     val pianoRollHeight = 150.dp
+    val liveRollHeight = 200.dp // the piano roll drawn while humming
+    val liveRollKeys = 26.dp // its keyboard down the side
     val meterHeight = 6.dp
     val meterLabelWidth = 56.dp
     val sliderLabelWidth = 72.dp

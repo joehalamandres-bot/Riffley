@@ -243,6 +243,11 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 Text(if (humOpen) "Hide melody" else "+  Hum a part")
                             }
                         }
+                        // Shown whether or not the melody card is open: you see your hum as you go.
+                        if (state.recordingHum) {
+                            LiveHumRoll(state)
+                            Spacer(Modifier.height(Spacing.ml))
+                        }
                         if (humOpen) {
                             HumTestCard(
                                 state = state,
