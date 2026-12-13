@@ -14,6 +14,10 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        // Shown under the Save / New idea buttons so it is clear which build
+        // is on the phone. CI sets it, e.g. "PR #19 · 1a2b3c4".
+        val buildLabel = System.getenv("RIFFLEY_BUILD_LABEL") ?: "local build"
+        buildConfigField("String", "BUILD_LABEL", "\"${buildLabel.replace("\"", "")}\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -59,6 +63,7 @@ android {
     buildFeatures {
         compose = true
         prefab = true
+        buildConfig = true
     }
 
     compileOptions {
