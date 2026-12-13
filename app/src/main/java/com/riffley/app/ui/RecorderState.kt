@@ -97,6 +97,12 @@ data class DrumUiState(
     val chosen: GrooveUi? = null,
     /** The song isn't in 4/4: the library only has 4/4 grooves. */
     val needsFourFour: Boolean = false,
+    /** Styles to browse without tapping ("Rock", "Funk", ...), most grooves first. */
+    val styles: List<String> = emptyList(),
+    /** The style being browsed (one of [styles]), or null before one is picked. */
+    val browseStyle: String? = null,
+    /** Grooves of [browseStyle] to preview, nearest the song's tempo first. */
+    val browse: List<GrooveUi> = emptyList(),
 )
 
 /** A groove in the list. */

@@ -44,6 +44,9 @@ object Sizes {
     val recordGlyph = 26.dp
     val stopGlyph = 24.dp
     val playGlyph = 40.dp
+    /** Round Preview / Stop button on a groove row. */
+    val previewButton = 40.dp
+    val previewGlyph = 24.dp
     val waveformHeight = 96.dp
     val pianoRollHeight = 150.dp
     val meterHeight = 6.dp

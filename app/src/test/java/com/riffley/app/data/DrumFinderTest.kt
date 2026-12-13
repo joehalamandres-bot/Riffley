@@ -95,4 +95,17 @@ class DrumFinderTest {
             assertTrue(File("src/main/assets/drums/kit/${piece.fileName}_$layer.wav").exists())
         }
     }
+
+    @Test
+    fun browsingAStyleNeedsNoTapsAndShowsDifferentPerformances() {
+        val styles = DrumFinder.styles(library)
+        assertTrue("rock" in styles && "funk" in styles)
+        val rock = DrumFinder.browse(library, "rock", songBpm = 100)
+        assertTrue(rock.size in 2..12)
+        assertTrue(rock.all { it.style == "rock" })
+        assertEquals(rock.size, rock.map { it.performance }.toSet().size)
+        // Nearest the song's tempo first.
+        val distances = rock.map { kotlin.math.abs(kotlin.math.ln(it.bpm / 100.0)) }
+        assertEquals(distances.sorted(), distances)
+    }
 }

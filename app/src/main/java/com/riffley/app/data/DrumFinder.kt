@@ -124,6 +124,28 @@ object DrumFinder {
             .map { GrooveMatch(it.first, (it.second * 100).roundToInt().coerceIn(0, 100)) }
     }
 
+    /** The styles in the library, most grooves first, so the common ones (rock, funk, ...) lead. */
+    fun styles(library: List<Groove>): List<String> =
+        library.groupingBy { it.style }.eachCount().entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .map { it.key }
+
+    /**
+     * Grooves of one [style] to browse and preview without tapping: one per
+     * recorded performance (different drummers and feels), played nearest the
+     * song's tempo first.
+     */
+    fun browse(library: List<Groove>, style: String, songBpm: Int, limit: Int = 12): List<Groove> {
+        fun tempoDistance(g: Groove) = abs(ln(g.bpm.toDouble() / songBpm))
+        return library.asSequence()
+            .filter { it.style == style }
+            .groupBy { it.performance }
+            .values
+            .map { takes -> takes.minWith(compareBy<Groove> { tempoDistance(it) }.thenBy { it.id }) }
+            .sortedWith(compareBy<Groove> { tempoDistance(it) }.thenBy { it.id })
+            .take(limit)
+    }
+
     /**
      * The groove looped from bar 1 over [bars] bars at the song's tempo, as
      * (seconds, piece, velocity 0..1) triples for the engine. The drummer's

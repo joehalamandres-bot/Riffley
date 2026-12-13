@@ -65,9 +65,15 @@ interface RecorderActions {
     /** A pad was pressed. Call on touch-down, not release, so the timing is right. */
     fun tapDrum(pad: DrumPad)
     fun clearDrumTaps()
-    /** Play the song with this groove on the drum track, to try it. */
+    /**
+     * Preview: play the song with this groove on the drum track (or the
+     * groove alone before there is a take), to try it before adding it.
+     * Pressing it again while it plays stops it. Nothing changes until [useGroove].
+     */
     fun auditionGroove(id: Int)
-    /** Put this groove on the drum track (it loops to fill the song). */
+    /** Show grooves of this style (a label from [DrumUiState.styles]) to preview, no tapping needed. */
+    fun browseDrumStyle(style: String)
+    /** Add this groove to the drum track (it loops to fill the song). */
     fun useGroove(id: Int)
     fun closeDrumFinder()
     fun removeDrums()

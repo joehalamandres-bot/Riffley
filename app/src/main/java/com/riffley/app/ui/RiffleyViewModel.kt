@@ -96,6 +96,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private val tapTimes = ArrayDeque<Long>()
     private var grooves: List<Groove> = emptyList()
     private val drumTaps = ArrayList<DrumTap>()
+    /** Style label ("Hip-hop") to the library's style name ("hiphop"). */
+    private var styleKeys: Map<String, String> = emptyMap()
     private var drumHitsBars = -1
 
     init {
@@ -715,7 +717,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !(melody && h.hearRawHum), notesMuted = true)
         // While tapping a new beat, the old drums would only get in the way.
         val d = _state.value.drums
-        val drums = mix.audible(Lane.Drums) && !(d.tapping && d.auditioningId == null)
+        // A preview is always heard, even if the drum lane is muted or another lane is soloed.
+        val drums = (mix.audible(Lane.Drums) || d.auditioningId != null) && !(d.tapping && d.auditioningId == null)
         engine.setTrackMuted(DRUM_TRACK, audioMuted = true, notesMuted = !drums)
     }
 
@@ -925,10 +928,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             return
         }
         val chosen = grooves.getOrNull(store.grooveId())
-        updateDrums { it.copy(ready = true, chosen = chosen?.let { g -> grooveUi(g, null) }) }
+        val styles = DrumFinder.styles(grooves)
+        styleKeys = styles.associateBy { GrooveLibrary.styleLabel(it) }
+        updateDrums {
+            it.copy(ready = true, chosen = chosen?.let { g -> grooveUi(g, null) }, styles = styleKeys.keys.toList())
+        }
         applyDrumsToEngine()
         applyGains()
         applyMutes()
+    }
+
+    override fun browseDrumStyle(style: String) {
+        val key = styleKeys[style] ?: return
+        val list = DrumFinder.browse(grooves, key, _state.value.settings.bpm).map { grooveUi(it, null) }
+        updateDrums { it.copy(browseStyle = style, browse = list) }
     }
 
     private fun grooveUi(g: Groove, percent: Int?) =
@@ -967,7 +980,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             return
         }
         updateDrums { it.copy(finderOpen = true, needsFourFour = false) }
-        startTapping()
+        // Nothing plays until you choose: tap along, or preview a style's grooves.
+        if (_state.value.drums.browseStyle == null) {
+            _state.value.drums.styles.firstOrNull()?.let { browseDrumStyle(it) }
+        }
     }
 
     private fun startTapping() {
@@ -1034,7 +1050,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         updateDrums {
             it.copy(
                 chosen = grooveUi(g, null), auditioningId = null, tapping = false, finderOpen = false,
-                matches = emptyList(), kickTaps = 0, snareTaps = 0,
+                matches = emptyList(), kickTaps = 0, snareTaps = 0, browseStyle = null, browse = emptyList(),
             )
         }
         applyDrumsToEngine()

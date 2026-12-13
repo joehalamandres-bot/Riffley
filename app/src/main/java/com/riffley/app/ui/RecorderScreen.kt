@@ -60,6 +60,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.riffley.app.data.Sound
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -220,29 +223,25 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onArm = actions::arm,
                     )
                     BarsCard(state, actions)
-                    if (state.drums.chosen != null) {
-                        DrumCard(state, actions)
-                    } else if (state.transport == Transport.Idle) {
-                        TextButton(onClick = actions::openDrumFinder, enabled = state.drums.ready) {
-                            Text("+  Find a beat")
+                    if (state.drums.chosen != null) DrumCard(state, actions)
+                    val hasMelody = state.hum.hasTake || state.hum.analysing
+                    if (hasMelody) {
+                        TrackHeading(
+                            state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen },
+                            armed = state.armed == Lane.Melody, onArm = { actions.arm(Lane.Melody) },
+                        ) {
+                            MelodyStrip(state)
+                        }
+                    } else if (humOpen) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("New ${state.hum.settings.sound.label.lowercase()} part", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                humOpen = false
+                                actions.arm(Lane.Guitar)
+                            }) { Text("Cancel") }
                         }
                     }
-                    if (state.take.hasAudio || state.hum.hasTake || state.hum.analysing) {
-                        if (state.hum.hasTake || state.hum.analysing) {
-                            TrackHeading(
-                                state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen },
-                                armed = state.armed == Lane.Melody, onArm = { actions.arm(Lane.Melody) },
-                            ) {
-                                MelodyStrip(state)
-                            }
-                        } else {
-                            TextButton(onClick = {
-                                humOpen = !humOpen
-                                if (humOpen) actions.arm(Lane.Melody) else actions.arm(Lane.Guitar)
-                            }) {
-                                Text(if (humOpen) "Hide melody" else "+  Hum a part")
-                            }
-                        }
+                    if (state.take.hasAudio || hasMelody) {
                         if (humOpen) {
                             HumTestCard(
                                 state = state,
@@ -255,6 +254,18 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 onVolume = actions::setVolume,
                             )
                         }
+                    }
+                    if (state.transport == Transport.Idle) {
+                        AddTrackButton(
+                            state,
+                            hasMelody = hasMelody || humOpen,
+                            onDrums = actions::openDrumFinder,
+                            onMelody = { sound ->
+                                actions.updateHum { it.copy(sound = sound) }
+                                humOpen = true
+                                actions.arm(Lane.Melody)
+                            },
+                        )
                     }
                 }
             }
@@ -848,4 +859,57 @@ internal fun Label(text: String) {
 internal fun formatTime(seconds: Double): String {
     val total = seconds.toInt()
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * "+ Add track" with a menu of track types: drums (pick a beat, with
+ * preview) or a hummed melody played by the chosen instrument.
+ */
+@Composable
+private fun AddTrackButton(
+    state: RecorderUiState,
+    hasMelody: Boolean,
+    onDrums: () -> Unit,
+    onMelody: (Sound) -> Unit,
+) {
+    val canDrums = state.drums.chosen == null
+    val canMelody = !hasMelody
+    if (!canDrums && !canMelody) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("+  Add track") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (canDrums) {
+                DropdownMenuItem(
+                    text = { Text("Drums") },
+                    enabled = state.drums.ready,
+                    onClick = {
+                        open = false
+                        onDrums()
+                    },
+                )
+            }
+            if (canMelody) {
+                for (sound in Sound.entries) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(sound.label)
+                                Text(
+                                    if (state.take.hasAudio) "Hum it, hear it as ${sound.label.lowercase()}"
+                                    else "Record guitar first, then hum it",
+                                    color = TextDim, fontSize = FontSizes.caption,
+                                )
+                            }
+                        },
+                        enabled = state.take.hasAudio,
+                        onClick = {
+                            open = false
+                            onMelody(sound)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }

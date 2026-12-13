@@ -21,6 +21,7 @@ object NoOpActions : RecorderActions {
     override fun tapDrum(pad: com.riffley.app.data.DrumPad) {}
     override fun clearDrumTaps() {}
     override fun auditionGroove(id: Int) {}
+    override fun browseDrumStyle(style: String) {}
     override fun useGroove(id: Int) {}
     override fun closeDrumFinder() {}
     override fun removeDrums() {}
