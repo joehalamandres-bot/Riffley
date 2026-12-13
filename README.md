@@ -13,8 +13,11 @@ tempo setting, recording and playback.
 ## Install on your phone
 
 1. Open the repository's **Releases** page on your phone and tap the **Riffley
-   (latest build)** release. Each merge to `main` rebuilds it. (For a pull
-   request, the APK is under the PR's **Checks → Build APK → Artifacts**.)
+   (latest build)** release. Each merge to `main` rebuilds it. Every pull
+   request has its own **Riffley PR #N** release too (tag `pr-N`, link
+   `releases/download/pr-N/riffley.apk`, also posted as a comment on the PR).
+   It is rebuilt on each push to the PR and removed when the PR closes. The
+   app shows which build it is under Save / New idea, e.g. `Build: PR #19, 1a2b3c4`.
 2. Tap `riffley.apk`. Android asks to allow installs from your browser the
    first time: allow it, then tap **Install**.
 3. Open Riffley and allow the microphone.
