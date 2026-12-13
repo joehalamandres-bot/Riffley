@@ -62,6 +62,16 @@ object NoOpActions : RecorderActions {
     override fun renameIdea(id: String, name: String) {}
     override fun deleteIdea(id: String) {}
     override fun dismissMessage() {}
+    override fun setTuning(tuning: com.riffley.app.data.GuitarTuning) {}
+    override fun setDetune(semitones: Int) {}
+    override fun setCapo(fret: Int) {}
+    override fun findChords() {}
+    override fun setChord(span: Int, chord: com.riffley.app.data.Chord?) {}
+    override fun splitChord(span: Int) {}
+    override fun joinChord(span: Int) {}
+    override fun setBassStyle(style: com.riffley.app.data.BassStyle) {}
+    override fun writeBass() {}
+    override fun resetChordLearning() {}
 }
 
 /** Example states to design against, without a phone or the audio engine. */

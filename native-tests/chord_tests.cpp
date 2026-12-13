@@ -142,7 +142,7 @@ std::vector<const Voicing*> expected(const std::vector<std::pair<const Voicing*,
 
 std::string name(int root, ChordQuality q) {
     if (root < 0) return "N";
-    static const char* suffix[] = {"", "m", "7", "m7"};
+    static const char* suffix[] = {"", "m", "7", "m7", "maj7", "sus2", "sus4", "dim", "5"};
     return std::string(kNames[root]) + suffix[static_cast<int>(q)];
 }
 
@@ -305,9 +305,111 @@ void testRandomProgressions() {
     CCHECK(worst >= 75);
 }
 
+// A player whose shapes the detector doesn't know: Em7 / G / Dsus4 / Cadd9
+// with the top two strings held on D and G (the strummed-acoustic sound).
+// They fix the chart on a few takes (labelling Cadd9 as C and Dsus4 as
+// Dsus4); the detector should then get their later takes right.
+void testLearningFromCorrections() {
+    const Voicing em7{4, ChordQuality::Minor7, {40, 47, 52, 55, 62, 67}};
+    const Voicing g{7, ChordQuality::Major, {43, 47, 50, 55, 62, 67}};
+    const Voicing dsus4{2, ChordQuality::Sus4, {50, 57, 62, 67}};
+    const Voicing cadd9{0, ChordQuality::Major, {48, 52, 55, 62, 67}};
+    const Voicing* shapes[] = {&em7, &g, &dsus4, &cadd9};
+    std::mt19937 rng(77);
+    auto song = [&](unsigned seed, double& bpm, std::vector<const Voicing*>& want) {
+        std::vector<std::pair<const Voicing*, int>> chart;
+        int beats = 0;
+        while (beats < 32) {
+            const Voicing* v = shapes[rng() % 4];
+            if (!chart.empty() && chart.back().first == v) continue;
+            const int len = (rng() % 3 == 0) ? 2 : 4;
+            chart.push_back({v, len});
+            beats += len;
+        }
+        bpm = 80.0 + static_cast<double>(rng() % 50);
+        want = expected(chart);
+        auto audio = render(pattern(chart), bpm, beats, seed);
+        if (seed % 2) phoneMic(audio, seed);
+        return audio;
+    };
+    // Five fresh takes to measure on, before and after learning.
+    struct Take { std::vector<float> audio; double bpm; std::vector<const Voicing*> want; };
+    std::vector<Take> tests;
+    for (unsigned k = 0; k < 5; ++k) {
+        Take t;
+        t.audio = song(500 + k, t.bpm, t.want);
+        tests.push_back(std::move(t));
+    }
+    auto measure = [&](const ChordProfile* profile) {
+        double sum = 0.0;
+        for (const Take& t : tests) {
+            ChordOptions o;
+            o.bpm = t.bpm;
+            o.profile = profile;
+            sum += accuracy(detectChords(t.audio, kRate, o), t.want, false);
+        }
+        return sum / static_cast<double>(tests.size());
+    };
+    const double before = measure(nullptr);
+    ChordProfile profile;
+    std::printf("chords: learning, own shapes: %.0f%% before", 100.0 * before);
+    for (unsigned take = 0; take < 3; ++take) {
+        double bpm;
+        std::vector<const Voicing*> want;
+        const auto audio = song(900 + take, bpm, want);
+        ChordOptions o;
+        o.bpm = bpm;
+        // The player corrects every beat of the chart: the take's chroma with their labels.
+        const ChordAnalysis a = detectChords(audio, kRate, o);
+        for (size_t i = 0; i < want.size() && i < a.chroma.size(); ++i)
+            profile.add(a.chroma[i], want[i]->root, want[i]->quality);
+        std::printf(", %.0f%% after %u corrected take%s", 100.0 * measure(&profile), take + 1, take ? "s" : "");
+    }
+    const double after = measure(&profile);
+    std::printf("\n");
+    CCHECK(before < 0.8);  // the factory detector can't know Dsus4 or these shapes
+    CCHECK(after >= 0.9);
+
+    // Learning must not hurt the ordinary chords it already knew.
+    std::vector<std::pair<const Voicing*, int>> pop;
+    for (const Voicing* v : {&C, &G, &Am, &F, &C, &G, &F, &C}) pop.push_back({v, 4});
+    const auto audio = render(pattern(pop), 100.0, 32, 4242);
+    ChordOptions o;
+    o.bpm = 100.0;
+    o.profile = &profile;
+    const double popAcc = accuracy(detectChords(audio, kRate, o), expected(pop), false);
+    std::printf("chords: pop progression with that profile: %.0f%%\n", 100.0 * popAcc);
+    CCHECK(popAcc >= 0.9);
+    if (popAcc < 0.9) accuracy(detectChords(audio, kRate, o), expected(pop), true);
+}
+
+// Open tunings: DADGAD's open D and A strings ring under every chord.
+void testDadgadDrones() {
+    // DADGAD shapes: D5 (open), G/D (x55400 -> D G B D A D), Asus4-ish A (A over drones), Bm7(11)
+    const Voicing d{2, ChordQuality::Major, {38, 45, 50, 54, 57, 62}};      // D A D F# A D
+    const Voicing gD{7, ChordQuality::Major, {38, 45, 50, 55, 59, 62}};     // D A D G B D
+    const Voicing a{9, ChordQuality::Major, {45, 52, 57, 61, 57, 62}};      // A E A C# A D
+    const Voicing bm{11, ChordQuality::Minor, {38, 47, 54, 59, 62, 57}};    // D B F# B D A
+    std::vector<std::pair<const Voicing*, int>> chart = {{&d, 4}, {&gD, 4}, {&bm, 4}, {&a, 4}, {&d, 4}, {&gD, 4}, {&a, 4}, {&d, 4}};
+    auto audio = render(pattern(chart), 96.0, 32, 31);
+    phoneMic(audio, 31);
+    ChordOptions o;
+    o.bpm = 96.0;
+    const double plain = accuracy(detectChords(audio, kRate, o), expected(chart), false);
+    o.drones = {2, 9, 7};  // DADGAD: D, A and G
+    const ChordAnalysis a2 = detectChords(audio, kRate, o);
+    const double tuned = accuracy(a2, expected(chart), false);
+    std::printf("chords: DADGAD take %.0f%% without the tuning, %.0f%% with it\n", 100 * plain, 100 * tuned);
+    CCHECK(tuned >= plain);
+    CCHECK(tuned >= 0.8);
+    if (tuned < 0.8) accuracy(a2, expected(chart), true);
+}
+
 }  // namespace
 
 int runChordTests() {
+    testLearningFromCorrections();
+    testDadgadDrones();
     testRandomProgressions();
     testPopProgression();
     testHalfBarChangesAndMinorKey();

@@ -40,8 +40,17 @@ data class ChordSpan(val startBeat: Int, val beats: Int, val chord: Chord?) {
     val endBeat get() = startBeat + beats
 }
 
-/** What the detector found, before it becomes a chart. */
-data class DetectedChords(val beats: List<Chord?>, val keyRoot: Int, val minorKey: Boolean)
+/**
+ * What the detector found, before it becomes a chart. [chroma]: what each
+ * beat sounded like (12 values), kept so the player's corrections can teach
+ * the detector later.
+ */
+data class DetectedChords(
+    val beats: List<Chord?>,
+    val keyRoot: Int,
+    val minorKey: Boolean,
+    val chroma: List<FloatArray> = emptyList(),
+)
 
 /**
  * The chords of an idea as a chart: spans of beats that never cross a bar
@@ -183,21 +192,25 @@ data class ChordChart(
         }
 
         /**
-         * Reads the native detector's output: [keyRoot, minorKey, then per beat
-         * root (-1 none), quality, bass (-1 none), confidence].
+         * Reads the native detector's output: [keyRoot, minorKey, beatCount,
+         * then per beat root (-1 none), quality, bass (-1 none), confidence,
+         * then per beat 12 chroma values].
          */
         fun parseNative(a: FloatArray): DetectedChords? {
-            if (a.size < 2) return null
-            val n = (a.size - 2) / 4
+            if (a.size < 3) return null
+            val n = a[2].toInt()
+            if (n < 0 || a.size < 3 + n * 16) return null
             val beats = List(n) { i ->
-                val root = a[2 + i * 4].toInt()
+                val root = a[3 + i * 4].toInt()
                 if (root < 0) null
                 else {
-                    val bass = a[4 + i * 4].toInt()
-                    Chord(root, ChordQuality.fromCode(a[3 + i * 4].toInt()), if (bass in 0..11 && bass != root) bass else null)
+                    val bass = a[5 + i * 4].toInt()
+                    Chord(root, ChordQuality.fromCode(a[4 + i * 4].toInt()), if (bass in 0..11 && bass != root) bass else null)
                 }
             }
-            return DetectedChords(beats, a[0].toInt().coerceIn(0, 11), a[1] > 0.5f)
+            val base = 3 + n * 4
+            val chroma = List(n) { i -> a.copyOfRange(base + i * 12, base + i * 12 + 12) }
+            return DetectedChords(beats, a[0].toInt().coerceIn(0, 11), a[1] > 0.5f, chroma)
         }
 
         // --- saving: "riffley-chords 1", "bpb key scale edited", then "start beats root quality bass" per span ---

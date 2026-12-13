@@ -189,7 +189,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Header(state, actions)
                         if (!state.tuner.open && state.transport == Transport.Idle) {
-                            TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner") }
+                            TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner & tuning") }
                         }
                     }
                     IdeaButtons(state, actions)
@@ -230,6 +230,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onArm = actions::arm,
                     )
                     BarsCard(state, actions)
+                    ChordCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
                     // Instrument tracks, each named after its sound ("Bass", "Piano 2"),
                     // with M, S and the record-arm dot in its header like the other tracks.

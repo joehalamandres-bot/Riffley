@@ -25,3 +25,11 @@ target_include_directories(engine_tests PRIVATE ${SRC})
 target_compile_options(engine_tests PRIVATE -Wall -Wextra -Werror)
 find_package(Threads REQUIRED)
 target_link_libraries(engine_tests Threads::Threads)
+
+# Command-line chord detector for the benchmarks in tools/chords.
+add_executable(chord_bench
+        chord_bench.cpp
+        ${SRC}/core/ChordDetector.cpp
+        ${SRC}/core/WavFile.cpp)
+target_include_directories(chord_bench PRIVATE ${SRC})
+target_compile_options(chord_bench PRIVATE -Wall -Wextra -Werror)

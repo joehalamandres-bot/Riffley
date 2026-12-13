@@ -1,5 +1,7 @@
 package com.riffley.app.audio
 
+import com.riffley.app.data.ChordChart
+import com.riffley.app.data.DetectedChords
 import com.riffley.app.data.HumNote
 
 /** Transport states, matching riffley::TransportState in the native engine. */
@@ -165,6 +167,15 @@ class NativeEngine {
         )
     }
 
+    /**
+     * The chords of [track] (the part that plays), one per beat from bar 1.
+     * [drones]: open-string pitch classes of an open tuning. [examples]: what
+     * the player taught it (ChordLearning.forDetector). Takes a second or
+     * two: call off the main thread.
+     */
+    fun detectChords(track: Int, bpm: Int, beatsPerBar: Int, drones: IntArray, examples: FloatArray): DetectedChords? =
+        ChordChart.parseNative(nativeDetectChords(handle, track, bpm.toDouble(), beatsPerBar, drones, examples))
+
     fun release() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -214,6 +225,9 @@ class NativeEngine {
     private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeLoadInstrumentZone(h: Long, instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray)
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeDetectChords(
+        h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,
+    ): FloatArray
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 
     companion object {

@@ -18,13 +18,22 @@ constexpr double kLowHz = 60.0;       // just under low E (82 Hz) and drop D
 constexpr double kHighHz = 1600.0;
 constexpr double kBassHighHz = 200.0;  // the lowest strings live below this
 
-// Chord tones above the root for each detected quality.
+// Chord tones above the root for each quality (ChordQuality order).
 const std::vector<std::vector<int>> kQualityTones = {
     {0, 4, 7},      // major
     {0, 3, 7},      // minor
     {0, 4, 7, 10},  // dominant 7
     {0, 3, 7, 10},  // minor 7
+    {0, 4, 7, 11},  // major 7
+    {0, 2, 7},      // sus2
+    {0, 5, 7},      // sus4
+    {0, 3, 6},      // diminished
+    {0, 7},         // power chord
 };
+// Beats of a learned chord before it counts as much as the built-in template.
+constexpr float kLearnHalfWeight = 8.0f;
+// A chord the detector can't find by itself joins the search after this many labelled beats.
+constexpr float kLearnNewChordBeats = 4.0f;
 // The beat-by-beat search only tells major from minor; sevenths are added
 // afterwards per held chord, where there is enough sound to hear them.
 constexpr int kTriads = 2;
@@ -173,6 +182,11 @@ Frames analyseFrames(const std::vector<float>& audio, int sampleRate) {
     return f;
 }
 
+// Mean removed, then unit length: comparing these is a correlation, so a
+// broad template (a learned one, full of overtones) gets no head start over
+// a sparse one.
+std::array<float, 12> centred(std::array<float, 12> v);
+
 template <size_t N>
 void normalize(std::array<float, N>& v) {
     double s = 0.0;
@@ -180,6 +194,14 @@ void normalize(std::array<float, N>& v) {
     if (s <= 1e-12) return;
     const float inv = static_cast<float>(1.0 / std::sqrt(s));
     for (float& x : v) x *= inv;
+}
+
+std::array<float, 12> centred(std::array<float, 12> v) {
+    float mean = 0.0f;
+    for (float x : v) mean += x / 12.0f;
+    for (float& x : v) x -= mean;
+    normalize(v);
+    return v;
 }
 
 // Chord template: chord tones plus the overtones a real string adds (the
@@ -254,6 +276,16 @@ const float kMinorProfile[12] = {6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f
 
 }  // namespace
 
+void ChordProfile::add(const std::array<float, 12>& chroma, int root, ChordQuality quality, float weight) {
+    const int q = static_cast<int>(quality);
+    if (root < 0 || root > 11 || q < 0 || q >= kQualityCount) return;
+    const size_t idx = static_cast<size_t>(root * kQualityCount + q);
+    if (weight <= 0.0f) return;
+    for (int k = 0; k < 12; ++k) sum[idx][static_cast<size_t>(k)] += weight * chroma[static_cast<size_t>(k)];
+    beats[idx] += weight;
+    totalBeats += weight;
+}
+
 std::vector<std::array<float, 12>> beatChroma(const std::vector<float>& audio, int sampleRate,
                                               const ChordOptions& options) {
     const double beatSeconds = 60.0 / std::max(1.0, options.bpm);
@@ -270,14 +302,48 @@ ChordAnalysis detectChords(const std::vector<float>& audio, int sampleRate, cons
     if (beatCount == 0) return result;
     const Beats beats = beatsFromFrames(analyseFrames(audio, sampleRate), beatSeconds, beatCount);
 
-    // States: 12 roots x qualities, then "no chord".
-    const int chordStates = 12 * kTriads;
+    // States: the 24 major and minor triads, any other chord this player has
+    // taught it, then "no chord". A taught chord's template leans towards how
+    // it really sounds on their guitar, more the more beats they labelled.
+    struct State {
+        int root;
+        int quality;
+        bool learnedOnly;  // a chord the detector can't find without the player's examples
+        std::array<float, 12> tmpl;
+        float prior = 0.0f;
+    };
+    std::vector<State> chordList;
+    const ChordProfile* profile = options.profile && !options.profile->empty() ? options.profile : nullptr;
+    const float meanBeats = profile ? profile->totalBeats / static_cast<float>(ChordProfile::kChords) : 0.0f;
+    for (int r = 0; r < 12; ++r) {
+        for (int q = 0; q < kQualityCount; ++q) {
+            const size_t idx = static_cast<size_t>(r * kQualityCount + q);
+            const float n = profile ? profile->beats[idx] : 0.0f;
+            const bool triad = q < kTriads;
+            if (!triad && n < kLearnNewChordBeats) continue;
+            State st{r, q, !triad, chordTemplate(r, q)};
+            if (!options.drones.empty()) {
+                for (int d : options.drones) st.tmpl[static_cast<size_t>(((d % 12) + 12) % 12)] += 0.25f;
+                normalize(st.tmpl);
+            }
+            if (n > 0.0f) {
+                std::array<float, 12> learned = profile->sum[idx];
+                normalize(learned);
+                const float w = triad ? n / (n + kLearnHalfWeight) : 1.0f;
+                for (int k = 0; k < 12; ++k)
+                    st.tmpl[static_cast<size_t>(k)] = (1.0f - w) * st.tmpl[static_cast<size_t>(k)] + w * learned[static_cast<size_t>(k)];
+                normalize(st.tmpl);
+            }
+            st.tmpl = centred(st.tmpl);
+            // The chords this player uses most get a small head start.
+            if (profile && profile->totalBeats >= 16.0f)
+                st.prior = std::clamp(0.015f * std::log((n + 1.0f) / (meanBeats + 1.0f)), -0.015f, 0.03f);
+            chordList.push_back(st);
+        }
+    }
+    const int chordStates = static_cast<int>(chordList.size());
     const int noChord = chordStates;
     const int states = chordStates + 1;
-    std::vector<std::array<float, 12>> templates(static_cast<size_t>(chordStates));
-    for (int r = 0; r < 12; ++r)
-        for (int q = 0; q < kTriads; ++q)
-            templates[static_cast<size_t>(r * kTriads + q)] = chordTemplate(r, q);
 
     float loudest = 0.0f;
     for (float e : beats.energy) loudest = std::max(loudest, e);
@@ -287,12 +353,13 @@ ChordAnalysis detectChords(const std::vector<float>& audio, int sampleRate, cons
     std::vector<std::vector<float>> score(beatCount, std::vector<float>(static_cast<size_t>(states), 0.0f));
     for (size_t i = 0; i < beatCount; ++i) {
         const bool quiet = beats.energy[i] <= silence || loudest <= 0.0f;
+        const std::array<float, 12> c = centred(beats.chroma[i]);
         for (int s = 0; s < chordStates; ++s) {
-            const int root = s / kTriads;
-            float dot = 0.0f;
-            for (int k = 0; k < 12; ++k) dot += beats.chroma[i][static_cast<size_t>(k)] * templates[static_cast<size_t>(s)][static_cast<size_t>(k)];
+            const State& st = chordList[static_cast<size_t>(s)];
+            float dot = st.prior;
+            for (int k = 0; k < 12; ++k) dot += c[static_cast<size_t>(k)] * st.tmpl[static_cast<size_t>(k)];
             // The lowest strings usually play the root.
-            dot += 0.08f * beats.bass[i][static_cast<size_t>(root)];
+            dot += 0.12f * beats.bass[i][static_cast<size_t>(st.root)];
             score[i][static_cast<size_t>(s)] = quiet ? dot - 1.0f : dot;
         }
         score[i][static_cast<size_t>(noChord)] = quiet ? 1.0f : 0.2f;
@@ -335,13 +402,14 @@ ChordAnalysis detectChords(const std::vector<float>& audio, int sampleRate, cons
     }
 
     result.beats.resize(beatCount);
+    result.chroma = beats.chroma;
     std::array<float, 12> keyChroma{};
     for (size_t i = 0; i < beatCount; ++i) {
         BeatChord& c = result.beats[i];
         const int st = path[i];
         if (st == noChord) continue;
-        c.root = st / kTriads;
-        c.quality = static_cast<ChordQuality>(st % kTriads);
+        c.root = chordList[static_cast<size_t>(st)].root;
+        c.quality = static_cast<ChordQuality>(chordList[static_cast<size_t>(st)].quality);
         c.confidence = std::clamp(score[i][static_cast<size_t>(st)], 0.0f, 1.0f);
         for (int k = 0; k < 12; ++k) keyChroma[static_cast<size_t>(k)] += beats.chroma[i][static_cast<size_t>(k)];
     }
@@ -351,7 +419,8 @@ ChordAnalysis detectChords(const std::vector<float>& audio, int sampleRate, cons
         size_t j = i;
         while (j < beatCount && path[j] == path[i]) ++j;
         const int root = result.beats[i].root;
-        if (root >= 0) {
+        const bool taught = path[i] != noChord && chordList[static_cast<size_t>(path[i])].learnedOnly;
+        if (root >= 0 && !taught) {
             std::array<float, 12> chroma{}, bass{};
             for (size_t k = i; k < j; ++k)
                 for (int p = 0; p < 12; ++p) {
@@ -365,7 +434,10 @@ ChordAnalysis detectChords(const std::vector<float>& audio, int sampleRate, cons
             // A minor chord's third has the flat seventh as its overtone, so
             // minor needs a stronger seventh before we call it m7.
             const float seventh = chroma[static_cast<size_t>((root + 10) % 12)] / std::max(1e-6f, tones);
-            const bool isSeventh = seventh > (minor ? 0.95f : 0.7f);
+            // Open tunings ring extra notes (and their overtones) under every
+            // chord, so a seventh has to stand out more there.
+            const float need = (minor ? 0.95f : 0.7f) + (options.drones.empty() ? 0.0f : 0.3f);
+            const bool isSeventh = seventh > need;
             if (isSeventh) {
                 for (size_t k = i; k < j; ++k) result.beats[k].quality = minor ? ChordQuality::Minor7 : ChordQuality::Dominant7;
             }
