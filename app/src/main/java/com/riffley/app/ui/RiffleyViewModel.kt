@@ -295,6 +295,73 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val start = ((from - 1) * bar).toLong()
         val end = (to * bar).toLong()
         val added = (end - start) * (times - 1)
+        val secS = start.toDouble() / sampleRate
+        val secE = end.toDouble() / sampleRate
+        editAllTracks(
+            undoLabel = if (to == from) "Undo repeat bar $from" else "Undo repeat bars $from–$to",
+            editAudio = { t -> engine.repeatFrames(t, start, end, times) },
+            editAnalysis = { a ->
+                a.copy(
+                    notes = Arrange.repeatNotes(a.notes, secS, secE, times),
+                    pitchTrack = Arrange.repeatFrames(a.pitchTrack, a.frameSeconds, secS, secE, times),
+                )
+            },
+            newTrim = { trim -> if (trim >= end) trim + added else trim },
+        )
+    }
+
+    override fun deleteBars(fromBar: Int, toBar: Int) {
+        val s = _state.value
+        if (!idle() || !s.take.hasAudio) return
+        val fullFrames = engine.fullLengthFrames(GUITAR_TRACK)
+        val bar = barFrames()
+        val lastBar = kotlin.math.ceil(fullFrames / bar).toInt().coerceAtLeast(1)
+        val from = fromBar.coerceIn(1, lastBar)
+        val to = toBar.coerceIn(from, lastBar)
+        val start = ((from - 1) * bar).toLong()
+        val end = minOf((to * bar).toLong(), fullFrames)
+        // Nothing would be left: that's deleting the take.
+        if (start <= 0 && end >= fullFrames) {
+            deleteTake()
+            return
+        }
+        val secS = start.toDouble() / sampleRate
+        val secE = end.toDouble() / sampleRate
+        val newFull = fullFrames - (end - start)
+        editAllTracks(
+            undoLabel = if (to == from) "Undo delete bar $from" else "Undo delete bars $from–$to",
+            editAudio = { t -> engine.deleteFrames(t, start, end) },
+            editAnalysis = { a ->
+                a.copy(
+                    notes = Arrange.deleteNotes(a.notes, secS, secE),
+                    pitchTrack = Arrange.deleteFrames(a.pitchTrack, a.frameSeconds, secS, secE),
+                )
+            },
+            newTrim = { trim ->
+                val moved = when {
+                    trim < 0 -> -1L
+                    trim >= end -> trim - (end - start)
+                    trim > start -> start
+                    else -> trim
+                }
+                // A cut at (or past) the new end is no cut.
+                if (moved >= newFull || moved <= 0) -1L else moved
+            },
+        )
+    }
+
+    /**
+     * An edit in song time that every track follows (repeating or deleting
+     * bars): applies [editAudio] to each recorded track and [editAnalysis] to
+     * the melody's notes, moves the cut, and keeps the old idea for Undo.
+     */
+    private fun editAllTracks(
+        undoLabel: String,
+        editAudio: (track: Int) -> Unit,
+        editAnalysis: (HumAnalysis) -> HumAnalysis,
+        newTrim: (Long) -> Long,
+    ) {
+        val s = _state.value
         val trim = store.trimEnd(GUITAR_TRACK)
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.IO) {
@@ -302,30 +369,24 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 backUpHum()
                 for (t in listOf(GUITAR_TRACK, HUM_TRACK, HUM_RAW_TRACK)) {
                     if (engine.fullLengthFrames(t) <= 0) continue
-                    engine.repeatFrames(t, start, end, times)
+                    editAudio(t)
                     engine.saveTrack(t, store.trackFile(t).absolutePath)
                 }
                 if (engine.fullLengthFrames(HUM_RAW_TRACK) > 0) {
                     engine.saveReference(HUM_RAW_TRACK, store.referenceFile(HUM_RAW_TRACK).absolutePath)
                 }
-                val a = s.hum.analysis?.let { a ->
-                    val secS = start.toDouble() / sampleRate
-                    val secE = end.toDouble() / sampleRate
-                    a.copy(
-                        notes = Arrange.repeatNotes(a.notes, secS, secE, times),
-                        pitchTrack = Arrange.repeatFrames(a.pitchTrack, a.frameSeconds, secS, secE, times),
-                    )
-                }
+                val a = s.hum.analysis?.let(editAnalysis)
                 a?.let { humStore.saveAnalysis(it) }
                 a
             }
-            store.saveTrimEnd(GUITAR_TRACK, if (trim >= end) trim + added else trim)
+            val trimAfter = newTrim(trim)
+            store.saveTrimEnd(GUITAR_TRACK, trimAfter)
             _state.update { it.copy(hum = it.hum.copy(analysis = analysis)) }
             refreshTake()
             reshapeNotes()
             applyDrumsToEngine()
             applyMutes()
-            pushUndo(UndoStep.RestoreAll(if (to == from) "Undo repeat bar $from" else "Undo repeat bars $from–$to"))
+            pushUndo(UndoStep.RestoreAll(undoLabel))
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         }
     }

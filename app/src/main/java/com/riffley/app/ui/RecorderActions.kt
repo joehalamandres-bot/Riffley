@@ -40,6 +40,8 @@ interface RecorderActions {
 
     // Guitar take
     fun deleteTake()
+    /** Take bars [fromBar]..[toBar] (1-based, inclusive) out; every track follows, later bars move up. Undo puts them back. */
+    fun deleteBars(fromBar: Int, toBar: Int)
     /** Move the end of the take to the bar line nearest [seconds]. */
     fun trimAt(seconds: Double)
     /** Take the cut off, so the whole take plays (can itself be undone). */

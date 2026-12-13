@@ -27,6 +27,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -97,6 +99,8 @@ import com.riffley.app.ui.theme.Surface
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -214,6 +218,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onSolo = actions::toggleSolo,
                         onVolume = actions::setVolume,
                         onDelete = actions::deleteTake,
+                        onDeleteBars = actions::deleteBars,
                         onMicGain = actions::setMicGain,
                         onTrimAt = actions::trimAt,
                         onUndoTrim = actions::undoTrim,
@@ -480,6 +485,7 @@ private fun TrackLane(
     onSolo: (Lane) -> Unit,
     onVolume: (Lane, Float) -> Unit,
     onDelete: () -> Unit,
+    onDeleteBars: (Int, Int) -> Unit,
     onMicGain: (Int) -> Unit,
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
@@ -489,6 +495,11 @@ private fun TrackLane(
     val take = state.take
     val recording = state.recordingGuitar && state.transport == Transport.Recording
     var details by rememberSaveable { mutableStateOf(false) }
+    // Bars picked by dragging across the waveform (0 = none); a new or edited take clears them.
+    var pickFrom by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
+    var pickTo by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
+    val picked = if (pickFrom > 0) minOf(pickFrom, pickTo)..maxOf(pickFrom, pickTo) else null
+    val onPick: (IntRange?) -> Unit = { r -> pickFrom = r?.first ?: 0; pickTo = r?.last ?: 0 }
     Column(Modifier.fillMaxWidth()) {
         TrackHeading(
             state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
@@ -500,7 +511,7 @@ private fun TrackLane(
                 Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
             }
         }
-        if (details || recording || !take.hasAudio) Waveform(state, onTrimAt)
+        if (details || recording || !take.hasAudio) Waveform(state, onTrimAt, picked = picked, onPick = onPick)
         if (details || recording || state.inputLevel >= 0.98f) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
@@ -511,10 +522,24 @@ private fun TrackLane(
                     MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
                     Spacer(Modifier.weight(1f))
                     if (state.transport == Transport.Idle) {
-                        TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                        if (picked != null) {
+                            TextButton(onClick = { onPick(null); onDeleteBars(picked.first, picked.last) }) {
+                                Text(if (picked.first == picked.last) "Delete bar ${picked.first}" else "Delete bars ${picked.first}–${picked.last}")
+                            }
+                        } else {
+                            TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                        }
                     }
                 }
                 VolumeRow(state.mix, Lane.Guitar, onVolume)
+            }
+            if (picked != null && !recording) {
+                Text(
+                    (if (picked.first == picked.last) "Bar ${picked.first}" else "Bars ${picked.first}–${picked.last}") +
+                        " picked. Every track loses them; Undo puts them back. Tap the waveform to clear.",
+                    color = TextDim,
+                    fontSize = FontSizes.caption,
+                )
             }
             if (take.hasAudio && !recording) {
                 val trim = take.trimSeconds
@@ -555,10 +580,25 @@ private fun TrackLane(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete this take?") },
-            text = { Text("You can bring it back with Undo until you record a new take.") },
+            title = { Text("Delete the whole take?") },
+            text = {
+                Text(
+                    "You can bring it back with Undo until you record a new take. " +
+                        "To delete just some bars, drag across them on the waveform first.",
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
+                val trim = take.trimSeconds
+                Row {
+                    // The dimmed part after the cut can go on its own.
+                    if (trim != null) {
+                        val cutBar = barOf(state, trim)
+                        TextButton(onClick = { confirmDelete = false; onDeleteBars(cutBar + 1, takeBars(state)) }) {
+                            Text("Dimmed end only")
+                        }
+                    }
+                    TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Whole take") }
+                }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
         )
@@ -569,13 +609,24 @@ private fun barSecondsOf(state: RecorderUiState) = state.settings.beatsPerBar * 
 
 private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
 
+/** Bars the whole take spans, cut-off part included. */
+private fun takeBars(state: RecorderUiState) = ceil(state.take.seconds / barSecondsOf(state) - 0.01).toInt().coerceAtLeast(1)
+
 @Composable
-private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit, compact: Boolean = false) {
+private fun Waveform(
+    state: RecorderUiState,
+    onTrimAt: (Double) -> Unit,
+    compact: Boolean = false,
+    picked: IntRange? = null,
+    onPick: (IntRange?) -> Unit = {},
+) {
     val take = state.take
     val barSeconds = barSecondsOf(state)
     val canTrim = !compact && take.hasAudio && !take.live && state.transport != Transport.Recording
     val currentTake by rememberUpdatedState(take)
     val currentOnTrim by rememberUpdatedState(onTrimAt)
+    val currentOnPick by rememberUpdatedState(onPick)
+    val currentState by rememberUpdatedState(state)
     Box(
         Modifier
             .fillMaxWidth()
@@ -585,23 +636,41 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit, compact
                 if (!canTrim) return@pointerInput
                 // Drag the end handle to move the cut; it snaps to the nearest bar line.
                 // Only a drag that starts on the handle moves it, so a stray swipe
-                // across the waveform can't cut most of the take away.
+                // across the waveform can't cut most of the take away. A drag
+                // anywhere else picks whole bars (nothing changes until Delete).
                 var draggingHandle = false
+                var anchorBar = 0
                 val grab = Sizes.trimHandleGrab.toPx()
+                fun barAt(x: Float): Int {
+                    val seconds = x / size.width * currentTake.seconds
+                    return (floor(seconds / barSecondsOf(currentState)).toInt() + 1).coerceIn(1, takeBars(currentState))
+                }
                 detectHorizontalDragGestures(
                     onDragStart = { start ->
                         val t = currentTake
                         val handleX = ((t.trimSeconds ?: t.seconds) / t.seconds * size.width).toFloat()
                         draggingHandle = abs(start.x - handleX) <= grab
+                        if (!draggingHandle) {
+                            anchorBar = barAt(start.x)
+                            currentOnPick(anchorBar..anchorBar)
+                        }
                     },
                     onDragEnd = { draggingHandle = false },
                     onDragCancel = { draggingHandle = false },
                 ) { change, _ ->
+                    change.consume()
                     if (draggingHandle) {
-                        change.consume()
                         currentOnTrim(change.position.x / size.width * currentTake.seconds)
+                    } else {
+                        val bar = barAt(change.position.x)
+                        currentOnPick(minOf(anchorBar, bar)..maxOf(anchorBar, bar))
                     }
                 }
+            }
+            .pointerInput(canTrim) {
+                if (!canTrim) return@pointerInput
+                // A tap clears the picked bars.
+                detectTapGestures(onTap = { currentOnPick(null) })
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -654,6 +723,13 @@ private fun Waveform(state: RecorderUiState, onTrimAt: (Double) -> Unit, compact
                     )
                     i += step
                 }
+            }
+
+            // Picked bars are highlighted.
+            if (picked != null && !compact && take.hasAudio && !take.live) {
+                val x0 = ((picked.first - 1) * barSeconds * pxPerSecond).toFloat()
+                val x1 = (minOf(picked.last * barSeconds, totalSeconds) * pxPerSecond).toFloat()
+                drawRect(Accent.copy(alpha = 0.28f), topLeft = Offset(x0, 0f), size = Size(x1 - x0, size.height))
             }
 
             // The part cut off is dimmed, with a handle at the cut.

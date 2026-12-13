@@ -25,4 +25,27 @@ class ArrangeTest {
         val v = floatArrayOf(0f, 1f, 2f, 3f)
         assertArrayEquals(floatArrayOf(0f, 1f, 2f, 1f, 2f, 3f), Arrange.repeatFrames(v, 1.0, 1.0, 3.0, 2), 0f)
     }
+
+    @Test
+    fun deletingBarsRemovesNotesAndMovesLaterOnesEarlier() {
+        val notes = listOf(
+            HumNote(0.0, 1.0, 60f),   // before: stays
+            HumNote(2.5, 3.0, 62f),   // inside: goes
+            HumNote(1.5, 2.5, 64f),   // crosses the start: keeps 1.5-2.0
+            HumNote(3.5, 4.5, 65f),   // crosses the end: keeps 2.0-2.5
+            HumNote(5.0, 6.0, 67f),   // after: moves 2 s earlier
+        )
+        val out = Arrange.deleteNotes(notes, 2.0, 4.0)
+        assertEquals(listOf(60, 64, 65, 67f), out.map { it.pitch })
+        assertEquals(2.0, out[1].end, 1e-9)
+        assertEquals(2.0, out[2].start, 1e-9)
+        assertEquals(2.5, out[2].end, 1e-9)
+        assertEquals(3.0, out[3].start, 1e-9)
+    }
+
+    @Test
+    fun deletingFramesFollowsTheSameMap() {
+        val v = floatArrayOf(0f, 1f, 2f, 3f, 4f)
+        assertArrayEquals(floatArrayOf(0f, 3f, 4f), Arrange.deleteFrames(v, 1.0, 1.0, 3.0), 0f)
+    }
 }

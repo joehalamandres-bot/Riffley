@@ -38,6 +38,7 @@ object NoOpActions : RecorderActions {
     override fun setLatencyOffset(ms: Int) {}
     override fun setMicGain(db: Int) {}
     override fun deleteTake() {}
+    override fun deleteBars(fromBar: Int, toBar: Int) {}
     override fun trimAt(seconds: Double) {}
     override fun undoTrim() {}
     override fun undo() {}
