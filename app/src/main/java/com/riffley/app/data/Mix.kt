@@ -1,7 +1,21 @@
 package com.riffley.app.data
 
-/** The lanes with their own mute and solo buttons. */
-enum class Lane { Guitar, Melody, Drums }
+/** The lanes with their own mute and solo buttons: guitar, drums and each instrument track. */
+sealed class Lane(
+    /** Saved under this name. */
+    val key: String,
+) {
+    data object Guitar : Lane("Guitar")
+    data object Drums : Lane("Drums")
+    /** Instrument track [index] (0 until [MAX_PARTS]). Part 0 keeps the old "Melody" key. */
+    data class Part(val index: Int) : Lane(if (index == 0) "Melody" else "Part$index")
+
+    companion object {
+        /** The first instrument track (the only one before there were several). */
+        val Melody: Lane = Part(0)
+        val all: List<Lane> get() = listOf(Guitar, Drums) + (0 until MAX_PARTS).map { Part(it) }
+    }
+}
 
 /** One lane's M and S buttons and its volume fader (0..[MAX_VOLUME], 1 = as recorded). */
 data class LaneMix(val muted: Boolean = false, val soloed: Boolean = false, val volume: Float = 1f)
@@ -27,6 +41,8 @@ data class Mix(val lanes: Map<Lane, LaneMix> = emptyMap()) {
     fun toggleMute(lane: Lane) = with(lane, this[lane].copy(muted = !this[lane].muted))
     fun toggleSolo(lane: Lane) = with(lane, this[lane].copy(soloed = !this[lane].soloed))
     fun setVolume(lane: Lane, volume: Float) = with(lane, this[lane].copy(volume = volume.coerceIn(0f, MAX_VOLUME)))
+    /** Back to unmuted, unsoloed, 100% (a new or removed track must not keep an old solo). */
+    fun reset(lane: Lane) = Mix(lanes - lane)
 
     private fun with(lane: Lane, m: LaneMix) = Mix(lanes + (lane to m))
 }

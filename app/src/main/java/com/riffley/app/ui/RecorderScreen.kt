@@ -69,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -177,7 +178,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
             // Leave room below the tracks rather than stretching both gaps around the beat lights.
             // Taller content can still use the entire viewport before it needs to scroll.
             val minimumContentHeight = maxHeight * 0.8f
-            var humOpen by rememberSaveable { mutableStateOf(false) }
+            // The instrument track whose card is open (HumUiState.index), -1 for none.
+            var openPart by rememberSaveable { mutableIntStateOf(-1) }
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .heightIn(min = minimumContentHeight).padding(horizontal = Spacing.xxl, vertical = Spacing.xl),
@@ -229,56 +231,58 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     )
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
-                    val hasMelody = state.hum.hasTake || state.hum.analysing
-                    if (hasMelody || humOpen) {
-                        // The melody track is named after its instrument; M, S and the
-                        // record-arm dot sit in its header like the other tracks.
+                    // Instrument tracks, each named after its sound ("Bass", "Piano 2"),
+                    // with M, S and the record-arm dot in its header like the other tracks.
+                    // One track's card is open at a time.
+                    val names = state.partNames
+                    for (hum in state.parts) key(hum.index) {
+                        val i = hum.index
+                        val open = openPart == i
+                        val hasContent = hum.hasContent
                         TrackHeading(
-                            state, Lane.Melody, state.hum.settings.sound.label, Instrument.Melody, humOpen,
+                            state, hum.lane, names[i] ?: hum.settings.sound.label, Instrument.Melody, open,
                             {
-                                humOpen = !humOpen
-                                // Closing an empty melody track drops it: record goes back to guitar.
-                                if (!humOpen && !hasMelody) actions.arm(Lane.Guitar)
+                                openPart = if (open) -1 else i
+                                // Closing an empty track drops it: record goes back to guitar.
+                                if (open && !hasContent) actions.removeEmptyPart(i)
                             },
-                            onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasMelody,
-                            armed = state.armed == Lane.Melody, onArm = { actions.arm(Lane.Melody) },
+                            onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
+                            armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },
                         ) {
-                            if (hasMelody) MelodyStrip(state)
+                            if (hasContent) MelodyStrip(state, hum)
                             else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
                         }
-                    }
-                    if (state.take.hasAudio || hasMelody) {
-                        // Shown whether or not the melody card is open: you see your hum as you go.
-                        if (state.recordingHum) {
-                            LiveHumRoll(state)
+                        // Shown whether or not the card is open: you see your hum as you go.
+                        if (state.recordingPart == i) {
+                            LiveHumRoll(state, hum)
                             Spacer(Modifier.height(Spacing.ml))
                         }
-                        if (humOpen) {
+                        if (open) {
                             HumTestCard(
                                 state = state,
-                                onChange = actions::updateHum,
-                                onGuessKey = actions::guessKey,
-                                onDelete = actions::deleteHum,
+                                hum = hum,
+                                onChange = { change -> actions.updateHum(i, change) },
+                                onGuessKey = { actions.guessKey(i) },
+                                onDelete = { actions.deleteHum(i) },
                                 onCancel = {
-                                    humOpen = false
-                                    actions.arm(Lane.Guitar)
+                                    openPart = -1
+                                    actions.removeEmptyPart(i)
                                 },
                                 onVolume = actions::setVolume,
-                                onEditNote = actions::editNote,
-                                onDeleteNote = actions::deleteNote,
-                                onQuantize = actions::quantizeNotes,
+                                onEditNote = { n, note -> actions.editNote(i, n, note) },
+                                onDeleteNote = { n -> actions.deleteNote(i, n) },
+                                onQuantize = { beats -> actions.quantizeNotes(i, beats) },
                             )
                         }
                     }
                     if (state.transport == Transport.Idle) {
                         AddTrackButton(
                             state,
-                            hasMelody = hasMelody || humOpen,
                             onDrums = actions::openDrumFinder,
                             onMelody = { sound ->
-                                actions.updateHum { it.copy(sound = sound) }
-                                humOpen = true
-                                actions.arm(Lane.Melody)
+                                // A new instrument track, armed so Record hums onto it.
+                                val part = actions.addPart(sound)
+                                if (part >= 0) openPart = part
                             },
                         )
                     }
@@ -810,7 +814,7 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         if (!playing) RoundButton(
             label = when {
                 recordingOrCounting -> "Stop"
-                state.armed == Lane.Melody -> "Record melody"
+                state.armed is Lane.Part -> "Record " + (state.partNames[(state.armed as Lane.Part).index] ?: "melody").lowercase()
                 state.take.hasAudio -> "Record guitar"
                 else -> "Record"
             },
@@ -949,17 +953,16 @@ internal fun formatTime(seconds: Double): String {
 
 /**
  * "+ Add track" with a menu of track types: drums (pick a beat, with
- * preview) or a hummed melody played by the chosen instrument.
+ * preview) or a hummed instrument track (up to MAX_PARTS) played by the chosen sound.
  */
 @Composable
 private fun AddTrackButton(
     state: RecorderUiState,
-    hasMelody: Boolean,
     onDrums: () -> Unit,
     onMelody: (Sound) -> Unit,
 ) {
     val canDrums = state.drums.chosen == null
-    val canMelody = !hasMelody
+    val canMelody = state.canAddPart
     if (!canDrums && !canMelody) return
     var open by remember { mutableStateOf(false) }
     Box {

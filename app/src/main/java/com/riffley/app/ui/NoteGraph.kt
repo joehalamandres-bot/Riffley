@@ -68,15 +68,19 @@ private const val MAX_ZOOM_Y = 4f
 @Composable
 fun NoteGraph(
     state: RecorderUiState,
+    /** The instrument track whose notes are drawn and edited. */
+    hum: HumUiState,
     snapSeconds: Double,
     selected: Int,
     onSelect: (Int) -> Unit,
     onEdit: (Int, PlayedNote) -> Unit,
 ) {
-    val hum = state.hum
-    val analysis = hum.analysis ?: return
+    // Written notes (no hum) have no pitch line to draw under them.
+    val analysis = hum.analysis
     val notes = hum.notes
-    val track = analysis.pitchTrack
+    if (analysis == null && notes.isEmpty()) return
+    val track = analysis?.pitchTrack ?: FloatArray(0)
+    val frameSeconds = analysis?.frameSeconds ?: 0.01
     val octave = 12 * hum.settings.octaveShift
     val barSeconds = state.settings.beatsPerBar * 60.0 / state.settings.bpm
     val beatSeconds = 60.0 / state.settings.bpm
@@ -103,7 +107,7 @@ fun NoteGraph(
     val low = frozenRange[0]
     val high = frozenRange[1]
     // One spare bar after the last note so notes can be stretched past the end.
-    val seconds = max(track.size * analysis.frameSeconds, notes.maxOfOrNull { it.end } ?: 1.0) + barSeconds
+    val seconds = max(track.size * frameSeconds, notes.maxOfOrNull { it.end } ?: 1.0) + barSeconds
 
     val density = LocalDensity.current
     val edgePx = with(density) { Sizes.noteEdgeGrab.toPx() }
@@ -256,7 +260,7 @@ fun NoteGraph(
             // Hummed pitch.
             track.forEachIndexed { f, p ->
                 if (p > 0f) {
-                    val xx = x(f * analysis.frameSeconds)
+                    val xx = x(f * frameSeconds)
                     if (xx >= 0 && xx <= size.width) drawCircle(Beat, radius = 2.2f, center = Offset(xx, y(p)))
                 }
             }

@@ -23,11 +23,19 @@ data class HumSettings(
     val phoneEchoCancel: Boolean = false,
 )
 
-/** Saves hum settings and the last analysis next to the song's track files. */
-class HumStore(context: Context, songId: String = "current") {
-    private val prefs = context.getSharedPreferences("hum_$songId", Context.MODE_PRIVATE)
-    private val file = File(context.filesDir, "songs/$songId/hum.txt")
-    private val notesFile = File(context.filesDir, "songs/$songId/notes.txt")
+/**
+ * Saves one instrument track's settings, hum analysis and notes next to the
+ * song's track files. Part 0 uses the names the single melody track had.
+ */
+class HumStore(context: Context, songId: String = "current", part: Int = 0) {
+    private val suffix = if (part == 0) "" else "_p$part"
+    private val prefs = context.getSharedPreferences(prefsName(songId, part), Context.MODE_PRIVATE)
+    private val file = File(context.filesDir, "songs/$songId/hum$suffix.txt")
+    private val notesFile = File(context.filesDir, "songs/$songId/notes$suffix.txt")
+
+    companion object {
+        fun prefsName(songId: String, part: Int) = if (part == 0) "hum_$songId" else "hum_${songId}_p$part"
+    }
 
     fun loadSettings() = HumSettings(
         keyRoot = prefs.getInt("keyRoot", 0),

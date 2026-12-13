@@ -4,10 +4,12 @@
 
 namespace riffley {
 
-// The song is built from up to 6 tracks (see the spec): 2 audio tracks
-// (guitar, headphone vocal) and 4 instrument tracks. Step 1 uses track 0 only,
-// but the engine already mixes and records any of them by index.
-constexpr int kMaxTracks = 6;
+// Engine track slots. Each slot holds an audio take, a note track and a drum
+// track, mixed and recorded by index. The app maps its tracks onto them
+// (data/Parts.kt): 0 guitar, 1 headphone vocal (later), 4 drums, and for each
+// of up to 4 hummed instrument tracks a notes slot (2, 5, 7, 9) plus a slot
+// for the hum as the mic heard it (3, 6, 8, 10). 11 is spare.
+constexpr int kMaxTracks = 12;
 
 constexpr int kSongSampleRate = 48000;
 constexpr double kMinBpm = 40.0;

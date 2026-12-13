@@ -6,7 +6,10 @@ import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
 import com.riffley.app.data.LiveNote
 import com.riffley.app.data.LivePitch
+import com.riffley.app.data.MAX_PARTS
 import com.riffley.app.data.Mix
+import com.riffley.app.data.Parts
+import com.riffley.app.data.Slots
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.TunerReading
@@ -33,7 +36,11 @@ data class RecorderUiState(
     val take: TakeUi = TakeUi(),
     val inputLevel: Float = 0f,
     val message: String? = null,
-    val hum: HumUiState = HumUiState(),
+    /**
+     * The instrument tracks (hummed or generated notes), in track order, up to
+     * MAX_PARTS. Includes a track just added that has nothing in it yet.
+     */
+    val parts: List<HumUiState> = emptyList(),
     /** Which track the recording in progress goes to, -1 if none. */
     val recordingTrack: Int = -1,
     /** What Undo would undo ("Undo cut", "Undo delete", "Undo new take"); null when there is nothing. */
@@ -43,7 +50,7 @@ data class RecorderUiState(
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
-    /** The track Record records onto (DAW-style record arm): Guitar or Melody. */
+    /** The track Record records onto (DAW-style record arm): Guitar or an instrument track ([Lane.Part]). */
     val armed: Lane = Lane.Guitar,
     /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
     val continueTake: Boolean = false,
@@ -55,8 +62,17 @@ data class RecorderUiState(
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
     val recordingGuitar: Boolean get() = takingTake && recordingTrack == GUITAR_TRACK
+    /** The instrument track a hum is being counted in for or recorded onto, -1 if none. */
+    val recordingPart: Int get() = if (takingTake) Slots.partOfRaw(recordingTrack) else -1
     /** Counting in for, or recording, a hum. */
-    val recordingHum: Boolean get() = takingTake && recordingTrack == HUM_RAW_TRACK
+    val recordingHum: Boolean get() = recordingPart >= 0
+
+    /** Instrument track [index], or null if there is none. */
+    fun part(index: Int): HumUiState? = parts.firstOrNull { it.index == index }
+    /** Another instrument track can be added (fewer than MAX_PARTS). */
+    val canAddPart: Boolean get() = parts.size < MAX_PARTS
+    /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
+    val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
 
 /** The open idea and the list of saved ideas. Everything saves as it happens. */
@@ -119,8 +135,10 @@ data class GrooveUi(
     val drummer: Int,
 )
 
-/** The headphone-free hum test. */
+/** One instrument track: hummed over the guitar (headphone-free), or notes written for it. */
 data class HumUiState(
+    /** Which instrument track (0 until MAX_PARTS); its mix lane is Lane.Part(index). */
+    val index: Int = 0,
     val settings: HumSettings = HumSettings(),
     val hasTake: Boolean = false,
     val analysing: Boolean = false,
@@ -132,7 +150,11 @@ data class HumUiState(
     val livePitch: List<LivePitch> = emptyList(),
     /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
     val liveNotes: List<LiveNote> = emptyList(),
-)
+) {
+    val lane: Lane get() = Lane.Part(index)
+    /** Has a hum or notes (an empty track was just added and waits for a hum). */
+    val hasContent: Boolean get() = hasTake || analysing || analysis != null || notes.isNotEmpty()
+}
 
 /** Track 1's take as drawn in its lane. */
 data class TakeUi(

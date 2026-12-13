@@ -46,18 +46,18 @@ class SongStore(context: Context, songId: String = "current") {
     fun saveGrooveId(id: Int) = prefs.edit().putInt("grooveId", id).apply()
 
     fun loadMix(): Mix = Mix(
-        Lane.entries.associateWith { LaneMix(
-                muted = prefs.getBoolean("mute_${it.name}", false),
-                soloed = prefs.getBoolean("solo_${it.name}", false),
-                volume = prefs.getFloat("volume_${it.name}", 1f),
+        Lane.all.associateWith { LaneMix(
+                muted = prefs.getBoolean("mute_${it.key}", false),
+                soloed = prefs.getBoolean("solo_${it.key}", false),
+                volume = prefs.getFloat("volume_${it.key}", 1f),
             ) },
     )
 
     fun saveMix(mix: Mix) {
         val e = prefs.edit()
-        for (lane in Lane.entries) {
-            e.putBoolean("mute_${lane.name}", mix[lane].muted).putBoolean("solo_${lane.name}", mix[lane].soloed)
-                .putFloat("volume_${lane.name}", mix[lane].volume)
+        for (lane in Lane.all) {
+            e.putBoolean("mute_${lane.key}", mix[lane].muted).putBoolean("solo_${lane.key}", mix[lane].soloed)
+                .putFloat("volume_${lane.key}", mix[lane].volume)
         }
         e.apply()
     }

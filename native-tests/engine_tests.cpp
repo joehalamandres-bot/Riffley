@@ -521,7 +521,57 @@ static void testSamplerPlaysChords() {
     CHECK(std::fabs(out[29000]) < 0.01f);            // released
 }
 
+// Four instrument tracks (the app's slots 2, 5, 7, 9) play together, each
+// with its own mute and gain, and a hum can record on slot 10 while they play.
+static void testSeveralInstrumentTracksPlayTogether() {
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setClickVolume(0.0f);
+    h.core.setClickWhilePlaying(false);
+    const int slots[] = {2, 5, 7, 9};
+    // Each track holds one note in its own half second.
+    for (int k = 0; k < 4; ++k) {
+        const int64_t start = k * 24000;
+        h.core.notes(slots[k]).setNotes({{start, start + 9000, 57 + 4 * k}}, Instrument::Lead, kRate);
+    }
+    h.core.notes(7).muted.store(true);
+    CHECK(h.core.songLengthFrames() == 3 * 24000 + 9000);
+    CHECK(h.core.startPlayback());
+    h.core.setAudioRunning(true);
+    float peak[4] = {0, 0, 0, 0};
+    std::vector<float> in(kBlock), out(kBlock * 2);
+    for (int64_t f = 0; f < 4 * 24000; f += kBlock) {
+        h.core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        const int k = static_cast<int>(f / 24000);
+        if (f % 24000 < 1000 || f % 24000 > 8000) continue;  // skip attacks and releases
+        for (int i = 0; i < kBlock; ++i) peak[k] = std::max(peak[k], std::fabs(out[i * 2]));
+    }
+    h.core.stopAndWait();
+    h.core.setAudioRunning(false);
+    std::printf("instrument track peaks %.3f %.3f %.4f %.3f\n", peak[0], peak[1], peak[2], peak[3]);
+    CHECK(peak[0] > 0.05f);
+    CHECK(peak[1] > 0.05f);
+    CHECK(peak[2] < peak[1] * 0.05f);  // slot 7 muted (only the release of slot 5 is left)
+    CHECK(peak[3] > 0.05f);
+
+    // Hum onto the 4th track's raw slot (10): the others play and are kept as the reference.
+    h.core.notes(7).muted.store(false);
+    h.core.notes(9).muted.store(true);  // the track being hummed onto stays silent
+    h.core.setCountInBars(0);
+    CHECK(h.core.startRecording(10, 0, 5, true));
+    h.core.setAudioRunning(true);
+    h.run(48000 / kBlock);
+    h.core.stopAndWait();
+    h.core.setAudioRunning(false);
+    const std::vector<float> ref = h.core.track(10).referenceCopy();
+    float refPeak = 0;
+    for (float v : ref) refPeak = std::max(refPeak, std::fabs(v));
+    CHECK(h.core.track(10).lengthFrames() > 40000);
+    CHECK(refPeak > 0.05f);
+}
+
 int main() {
+    testSeveralInstrumentTracksPlayTogether();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();

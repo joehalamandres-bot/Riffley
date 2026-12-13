@@ -52,13 +52,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Test-quality card for the headphone-free hum test: hum over the guitar
- * playing out loud, see the notes that come out, snap and quantize them, and
- * compare what the mic heard with the cleaned hum and the notes.
+ * One instrument track's card: its sound, hum over the song playing out loud
+ * (headphone-free), see the notes that come out, then edit, snap and
+ * quantize them. Also edits notes written for the track instead of hummed.
  */
 @Composable
 fun HumTestCard(
     state: RecorderUiState,
+    /** The instrument track shown. The callbacks act on it. */
+    hum: HumUiState,
     onChange: ((HumSettings) -> HumSettings) -> Unit,
     onGuessKey: () -> Unit,
     onDelete: () -> Unit,
@@ -69,10 +71,11 @@ fun HumTestCard(
     onDeleteNote: (Int) -> Unit,
     onQuantize: (Double) -> Unit,
 ) {
-    val hum = state.hum
     val s = hum.settings
     val analysis = hum.analysis
-    val recordingHum = state.recordingHum
+    val recordingHum = state.recordingPart == hum.index
+    // Notes to show and edit: from a hum, or written for the track.
+    val hasNotes = analysis != null || hum.notes.isNotEmpty()
     val idle = state.transport == Transport.Idle || state.transport == Transport.ClickOnly
 
     var editNotes by rememberSaveable { mutableStateOf(false) }
@@ -111,7 +114,7 @@ fun HumTestCard(
                 }
             }
         }
-        if (analysis != null) VolumeRow(state.mix, Lane.Melody, onVolume)
+        if (hasNotes) VolumeRow(state.mix, hum.lane, onVolume)
         Spacer(Modifier.height(Spacing.ml))
 
         // Recording goes through the main Record button, onto the track whose
@@ -125,10 +128,11 @@ fun HumTestCard(
                 }
                 !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
                 recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
-                !hum.hasTake && idle -> Text("Press Record and hum over the guitar.", color = TextDim, fontSize = FontSizes.small)
-                analysis != null -> {
+                state.recordingHum -> Text("Recording another track.", color = TextDim, fontSize = FontSizes.small)
+                !hasNotes && idle -> Text("Press Record and hum over the song.", color = TextDim, fontSize = FontSizes.small)
+                hasNotes -> {
                     Text(
-                        "Found ${hum.notes.size} notes",
+                        if (analysis != null) "Found ${hum.notes.size} notes" else "${hum.notes.size} notes",
                         color = TextDim,
                         fontSize = FontSizes.small,
                     )
@@ -136,15 +140,16 @@ fun HumTestCard(
             }
             Spacer(Modifier.weight(1f))
             if (idle && !hum.analysing) {
-                if (hum.hasTake) TextButton(onClick = onDelete) { Text("Delete") }
+                if (hasNotes || hum.hasTake) TextButton(onClick = onDelete) { Text("Delete") }
                 else TextButton(onClick = onCancel) { Text("Cancel") }
             }
         }
 
-        if (analysis != null) {
+        if (hasNotes) {
             Spacer(Modifier.height(Spacing.ml))
             NoteGraph(
                 state = state,
+                hum = hum,
                 snapSeconds = if (quantizeBeats > 0) quantizeBeats * 60.0 / state.settings.bpm else 0.0,
                 selected = selected,
                 onSelect = { picked = it },
@@ -154,7 +159,7 @@ fun HumTestCard(
                 },
             )
             Text(
-                "Bars are the notes that play, dots are your hum. Drag a note to move it, " +
+                (if (analysis != null) "Bars are the notes that play, dots are your hum. " else "") + "Drag a note to move it, " +
                     "drag its end to make it longer or shorter. Pinch to zoom.",
                 color = TextDim,
                 fontSize = FontSizes.caption,
@@ -199,7 +204,7 @@ fun HumTestCard(
             if (editNotes) {
                 Label("Key: wrong notes move to the nearest note in this key")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
+                    if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
                     NOTE_NAMES.forEachIndexed { i, name ->
                         FilterChip(
                             selected = s.keyRoot == i,
