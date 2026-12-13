@@ -82,7 +82,7 @@ fun NoteGraph(
     val beatSeconds = 60.0 / state.settings.bpm
 
     // The view: how much is zoomed in and where it is scrolled to (pixels of the zoomed content).
-    var size by remember { mutableStateOf(IntSize.Zero) }
+    var area by remember { mutableStateOf(IntSize.Zero) }
     var zoomX by remember { mutableFloatStateOf(1f) }
     var zoomY by remember { mutableFloatStateOf(1f) }
     var scrollX by remember { mutableFloatStateOf(0f) }
@@ -110,8 +110,8 @@ fun NoteGraph(
     val touchPx = with(density) { Sizes.noteTouchHeight.toPx() }
     val slopPx = with(density) { Sizes.dragSlop.toPx() }
 
-    val w = size.width.toFloat()
-    val h = size.height.toFloat()
+    val w = area.width.toFloat()
+    val h = area.height.toFloat()
     val pxPerSecond = if (w > 0) w * zoomX / seconds.toFloat() else 1f
     val pxPerSemitone = if (h > 0) h * zoomY / (high - low) else 1f
     fun clampScroll() {
@@ -130,7 +130,7 @@ fun NoteGraph(
 
     Box(
         Modifier.fillMaxWidth().height(Sizes.pianoRollHeight).clip(RiffleyShapes.panel).background(SurfaceHigh)
-            .onSizeChanged { size = it }
+            .onSizeChanged { area = it }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -339,7 +339,7 @@ private class GraphView(
  * gap changed, zoom up-down from the up-down gap (so the graph can be zoomed
  * in time or pitch alone), plus how far the fingers moved together.
  */
-private inline fun pinch(
+private fun pinch(
     a: PointerInputChange,
     b: PointerInputChange,
     apply: (zoomX: Float, zoomY: Float, centroid: Offset, pan: Offset) -> Unit,
