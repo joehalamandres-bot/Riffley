@@ -36,7 +36,7 @@ class ArrangeTest {
             HumNote(5.0, 6.0, 67f),   // after: moves 2 s earlier
         )
         val out = Arrange.deleteNotes(notes, 2.0, 4.0)
-        assertEquals(listOf(60, 64, 65, 67f), out.map { it.pitch })
+        assertEquals(listOf(60f, 64f, 65f, 67f), out.map { it.pitch })
         assertEquals(2.0, out[1].end, 1e-9)
         assertEquals(2.0, out[2].start, 1e-9)
         assertEquals(2.5, out[2].end, 1e-9)
