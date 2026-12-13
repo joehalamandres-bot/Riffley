@@ -29,6 +29,7 @@ import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Leak
 import com.riffley.app.data.Lane
+import com.riffley.app.data.TrackFx
 import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_LENGTHS
 import com.riffley.app.data.PlayedNote
@@ -65,6 +66,8 @@ fun HumTestCard(
     /** Close an empty melody track without humming. */
     onCancel: () -> Unit,
     onVolume: (Lane, Float) -> Unit,
+    onFx: (Lane, TrackFx) -> Unit,
+    onResetFx: (Lane) -> Unit,
     onEditNote: (Int, PlayedNote) -> Unit,
     onDeleteNote: (Int) -> Unit,
     onQuantize: (Double) -> Unit,
@@ -111,7 +114,10 @@ fun HumTestCard(
                 }
             }
         }
-        if (analysis != null) VolumeRow(state.mix, Lane.Melody, onVolume)
+        if (analysis != null) {
+            VolumeRow(state.mix, Lane.Melody, onVolume)
+            SoundRow(state, Lane.Melody, soundTitle(Lane.Melody), onFx, onResetFx)
+        }
         Spacer(Modifier.height(Spacing.ml))
 
         // Recording goes through the main Record button, onto the track whose

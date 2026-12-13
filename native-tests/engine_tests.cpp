@@ -521,7 +521,195 @@ static void testSamplerPlaysChords() {
     CHECK(std::fabs(out[29000]) < 0.01f);            // released
 }
 
+// ---- Effects ----
+
+// Plays the song from the top and returns `frames` of interleaved stereo.
+static std::vector<float> playStereo(EngineCore& core, int64_t frames) {
+    core.setClickWhilePlaying(false);
+    std::vector<float> in(kBlock, 0.0f), out(kBlock * 2), all;
+    core.setAudioRunning(true);
+    core.startPlayback();
+    for (int64_t done = 0; done < frames; done += kBlock) {
+        core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    core.setAudioRunning(false);
+    core.stop();
+    return all;
+}
+
+static std::vector<float> sine(double hz, float amp, int frames) {
+    std::vector<float> v(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) v[static_cast<size_t>(i)] = amp * static_cast<float>(std::sin(2 * 3.14159265358979 * hz * i / kRate));
+    return v;
+}
+
+// RMS of one channel (0 left, 1 right) over frames [from, to).
+static double rms(const std::vector<float>& st, int ch, int64_t from, int64_t to) {
+    double sum = 0;
+    for (int64_t i = from; i < to; ++i) sum += st[static_cast<size_t>(i * 2 + ch)] * st[static_cast<size_t>(i * 2 + ch)];
+    return std::sqrt(sum / static_cast<double>(to - from));
+}
+
+static void testNeutralFxLeavesTakeUntouched() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(440, 0.5f, kRate));
+    std::vector<float> out = playStereo(core, kRate / 2);
+    bool same = true;
+    const std::vector<float> ref = sine(440, 0.5f, kRate);
+    for (int i = 0; i < kRate / 2; ++i) {
+        if (std::fabs(out[static_cast<size_t>(i * 2)] - ref[static_cast<size_t>(i)]) > 1e-6f ||
+            out[static_cast<size_t>(i * 2)] != out[static_cast<size_t>(i * 2 + 1)]) same = false;
+    }
+    CHECK(same);
+}
+
+static void testPanMovesTrackBetweenSpeakers() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(440, 0.3f, kRate));
+    FxSettings s;
+    s.pan = -1.0f;
+    core.fx(0).set(s);
+    std::vector<float> out = playStereo(core, kRate / 2);
+    const double l = rms(out, 0, 1000, 20000), r = rms(out, 1, 1000, 20000);
+    std::printf("pan hard left: L %.3f R %.5f\n", l, r);
+    CHECK(r < 1e-4);
+    CHECK(std::fabs(l - 0.3 / std::sqrt(2.0) * std::sqrt(2.0)) < 0.01);  // +3 dB on the near side
+    s.pan = 0.5f;
+    core.fx(0).set(s);
+    out = playStereo(core, kRate / 2);
+    CHECK(rms(out, 1, 1000, 20000) > rms(out, 0, 1000, 20000));
+}
+
+static void testEqShapesTheTone() {
+    auto level = [](double hz, FxSettings s) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(hz, 0.1f, kRate));
+        core.fx(0).set(s);
+        return rms(playStereo(core, kRate / 2), 0, 4800, 24000);
+    };
+    const double flat60 = level(60, {}), flat10k = level(10000, {}), flat1k = level(1000, {});
+    FxSettings bass;   bass.bassDb = 12;
+    FxSettings treble; treble.trebleDb = -12;
+    FxSettings mid;    mid.middleDb = 6;
+    FxSettings cut;    cut.lowCutHz = 100;
+    const double b = level(60, bass) / flat60, t = level(10000, treble) / flat10k;
+    const double m = level(1000, mid) / flat1k, c = level(40, cut) / level(40, {});
+    std::printf("EQ: bass +12 at 60 Hz x%.2f, treble -12 at 10 kHz x%.2f, middle +6 at 1 kHz x%.2f, low cut 100 at 40 Hz x%.2f\n", b, t, m, c);
+    CHECK(b > 3.0);                    // ~+11 dB
+    CHECK(t < 0.35);                   // ~-11 dB
+    CHECK(std::fabs(m - 2.0) < 0.15);  // +6 dB
+    CHECK(c < 0.25);
+    // Bass boost leaves the treble alone.
+    CHECK(std::fabs(level(10000, bass) / flat10k - 1.0) < 0.05);
+}
+
+static void testSquashEvensOutLevels() {
+    auto level = [](float amp, float squash) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(220, amp, kRate));
+        FxSettings s;
+        s.squash = squash;
+        core.fx(0).set(s);
+        return rms(playStereo(core, kRate / 2), 0, 9600, 24000);
+    };
+    const double dry = level(0.5f, 0) / level(0.05f, 0);
+    const double squashed = level(0.5f, 0.6f) / level(0.05f, 0.6f);
+    std::printf("loud/quiet: dry %.1f, squashed %.1f\n", dry, squashed);
+    CHECK(std::fabs(dry - 10.0) < 0.1);
+    CHECK(squashed < 4.5);
+    CHECK(level(0.05f, 0.6f) > level(0.05f, 0));  // make-up gain lifts the quiet part
+}
+
+static void testReverbAndEchoAddTails() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.setTempo(120.0);  // echo = dotted eighth = 18000 frames
+    std::vector<float> click(kRate, 0.0f);
+    click[0] = 0.8f;
+    core.track(0).setTake(std::move(click));
+
+    std::vector<float> dry = playStereo(core, kRate);
+    CHECK(rms(dry, 0, 2000, kRate) < 1e-6);
+
+    FxSettings s;
+    s.reverb = 0.5f;
+    core.fx(0).set(s);
+    std::vector<float> wet = playStereo(core, kRate);
+    const double early = rms(wet, 0, 2000, 12000), late = rms(wet, 0, 36000, 46000);
+    std::printf("reverb tail rms: early %.5f late %.5f\n", early, late);
+    CHECK(early > 1e-4);
+    CHECK(late < early);  // it dies away
+    CHECK(rms(wet, 0, 2000, 12000) != rms(wet, 1, 2000, 12000) || rms(wet, 1, 2000, 12000) > 0);
+
+    s.reverb = 0;
+    s.echo = 0.5f;
+    core.fx(0).set(s);
+    std::vector<float> echo = playStereo(core, kRate);
+    // First repeat on the left a dotted eighth later, the next on the right.
+    int64_t first = -1;
+    for (int64_t i = 2000; i < kRate; ++i) {
+        if (std::fabs(echo[static_cast<size_t>(i * 2)]) > 0.02f) { first = i; break; }
+    }
+    std::printf("first echo at frame %lld\n", static_cast<long long>(first));
+    CHECK(first >= 18000 && first < 18100);
+    CHECK(rms(echo, 1, 36000, 36400) > rms(echo, 0, 36000, 36400));
+}
+
+static void testLimiterKeepsLoudMixFromClipping() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    for (int t = 0; t < 3; ++t) core.track(t).setTake(sine(110 * (t + 1), 0.7f, kRate));
+    std::vector<float> out = playStereo(core, kRate / 2);
+    float peak = 0;
+    int clipped = 0;
+    for (float v : out) {
+        peak = std::max(peak, std::fabs(v));
+        if (std::fabs(v) >= 0.999f) ++clipped;
+    }
+    std::printf("loud mix peak %.3f, clipped samples %d\n", peak, clipped);
+    CHECK(peak <= 0.951f);
+    CHECK(clipped == 0);
+}
+
+static void testReverbRingsOutAfterStop() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(300, 0.5f, kRate / 4));
+    FxSettings s;
+    s.reverb = 1.0f;
+    core.fx(0).set(s);
+    // Playback stops by itself at the end of the take (+0.5 s); keep rendering.
+    core.setClickWhilePlaying(false);
+    std::vector<float> in(kBlock, 0.0f), out(kBlock * 2), all;
+    core.setAudioRunning(true);
+    core.startPlayback();
+    for (int b = 0; b < kRate * 6 / kBlock; ++b) {
+        core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    core.setAudioRunning(false);
+    CHECK(core.status().state == TransportState::Idle);
+    const int64_t stopped = kRate / 4 + kRate / 2;
+    const double justAfter = rms(all, 0, stopped + 100, stopped + 4800);
+    const double muchLater = rms(all, 0, stopped + kRate * 4, stopped + kRate * 5);
+    std::printf("after stop: %.5f, 4 s later %.6f\n", justAfter, muchLater);
+    CHECK(justAfter > 1e-5);
+    CHECK(muchLater == 0.0);
+}
+
 int main() {
+    testNeutralFxLeavesTakeUntouched();
+    testPanMovesTrackBetweenSpeakers();
+    testEqShapesTheTone();
+    testSquashEvensOutLevels();
+    testReverbAndEchoAddTails();
+    testLimiterKeepsLoudMixFromClipping();
+    testReverbRingsOutAfterStop();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();

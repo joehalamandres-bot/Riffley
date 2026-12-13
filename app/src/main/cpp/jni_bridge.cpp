@@ -14,6 +14,7 @@
 
 using riffley::EngineCore;
 using riffley::OboeEngine;
+using riffley::FxSettings;
 
 namespace {
 OboeEngine* engine(jlong handle) { return reinterpret_cast<OboeEngine*>(handle); }
@@ -248,6 +249,17 @@ JNI_FN(void, nativeSetTrackGain)(JNIEnv*, jobject, jlong h, jint track, jfloat a
     engine(h)->core().track(track).gain.store(std::clamp(audioGain, 0.0f, 8.0f));
     engine(h)->core().notes(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
     engine(h)->core().drums(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
+}
+
+// A track's effects, in FxSettings order: low cut Hz, bass dB, middle dB,
+// treble dB, squash 0..1, pan -1..1, reverb send 0..1, echo send 0..1.
+// Safe while playing: the audio thread picks the change up on its next frame.
+JNI_FN(void, nativeSetTrackFx)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray values) {
+    if (!validTrack(track)) return;
+    float v[FxSettings::kCount] = {};
+    const jsize n = std::min<jsize>(env->GetArrayLength(values), FxSettings::kCount);
+    env->GetFloatArrayRegion(values, 0, n, v);
+    engine(h)->core().fx(track).set(FxSettings::fromArray(v, n));
 }
 
 // One velocity layer (0 = softest) of a drum piece, mono at the engine's rate.

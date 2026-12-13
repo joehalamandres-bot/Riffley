@@ -62,6 +62,10 @@ class SongStore(context: Context, songId: String = "current") {
         e.apply()
     }
 
+    /** Each lane's sound; lanes never changed are left out (they use the defaults). */
+    fun loadEffects(): Effects = Effects.decode(prefs.getString("effects", null))
+    fun saveEffects(fx: Effects) = prefs.edit().putString("effects", fx.encode()).apply()
+
     fun load(): SongSettings = SongSettings(
         bpm = prefs.getInt("bpm", 90),
         beatsPerBar = prefs.getInt("beatsPerBar", 4),

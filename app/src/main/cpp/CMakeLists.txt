@@ -15,6 +15,7 @@ add_library(riffley_core STATIC
         core/Synth.cpp
         core/Sampler.cpp
         core/Drums.cpp
+        core/Effects.cpp
         core/Tuner.cpp
         core/HumAnalyzer.cpp
         core/WavFile.cpp)

@@ -24,6 +24,8 @@ import com.riffley.app.data.LiveHum
 import com.riffley.app.data.LivePitch
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
+import com.riffley.app.data.Effects
+import com.riffley.app.data.TrackFx
 import com.riffley.app.data.HumStore
 import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.NoteShaper
@@ -81,6 +83,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             settings = store.load(),
             hum = HumUiState(settings = humStore.loadSettings()),
             mix = store.loadMix(),
+            fx = store.loadEffects(),
             ideas = ideasUi(ideaStore, listOpen = false),
         )
     )
@@ -106,6 +109,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     init {
         applySettingsToEngine(_state.value.settings)
         applyGains()
+        applyEffects()
         viewModelScope.launch { loadSong() }
         viewModelScope.launch { loadDrums() }
     }
@@ -219,6 +223,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 micReady = it.micReady,
                 hum = HumUiState(settings = humStore.loadSettings()),
                 mix = store.loadMix(),
+                fx = store.loadEffects(),
                 drums = DrumUiState(
                     ready = drumsReady,
                     chosen = grooves.getOrNull(store.grooveId())?.let { g -> grooveUi(g, null) },
@@ -229,6 +234,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applySettingsToEngine(_state.value.settings)
         applyDrumsToEngine()
         applyGains()
+        applyEffects()
         applyMutes()
         viewModelScope.launch { loadSong() }
     }
@@ -869,6 +875,24 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(mix = mix) }
         store.saveMix(mix)
         applyGains()
+    }
+
+    override fun setEffects(lane: Lane, fx: TrackFx) = changeEffects(_state.value.fx.with(lane, fx))
+    override fun resetEffects(lane: Lane) = changeEffects(_state.value.fx.reset(lane))
+
+    private fun changeEffects(fx: Effects) {
+        _state.update { it.copy(fx = fx) }
+        store.saveEffects(fx)
+        applyEffects()
+    }
+
+    /** Each lane's sound to the engine slots that play it. Live (atomics in the engine). */
+    private fun applyEffects() {
+        val fx = _state.value.fx
+        engine.setTrackFx(GUITAR_TRACK, fx[Lane.Guitar].toEngine())
+        engine.setTrackFx(HUM_TRACK, fx[Lane.Melody].toEngine())
+        engine.setTrackFx(HUM_RAW_TRACK, fx[Lane.Melody].toEngine())
+        engine.setTrackFx(DRUM_TRACK, fx[Lane.Drums].toEngine())
     }
 
     /** Track levels: the guitar's automatic boost and the synth's level, times each fader. Live. */

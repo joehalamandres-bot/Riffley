@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
+import com.riffley.app.data.TrackFx
 
 /**
  * Everything the screens can ask the app to do. RiffleyViewModel implements
@@ -54,6 +55,10 @@ interface RecorderActions {
     fun toggleSolo(lane: Lane)
     /** Track volume, 0..MAX_VOLUME (1 = as recorded). */
     fun setVolume(lane: Lane, volume: Float)
+    /** A track's sound (tone, even out, pan, room, echo). Live while playing; saved with the idea. */
+    fun setEffects(lane: Lane, fx: TrackFx)
+    /** Back to the smart defaults for that kind of track. */
+    fun resetEffects(lane: Lane)
 
     // Tuner (listens to the mic; only while nothing is playing)
     fun openTuner()

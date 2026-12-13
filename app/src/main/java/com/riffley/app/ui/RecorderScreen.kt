@@ -89,6 +89,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Lane
+import com.riffley.app.data.TrackFx
 import com.riffley.app.data.SongSettings
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
@@ -220,6 +221,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onMute = actions::toggleMute,
                         onSolo = actions::toggleSolo,
                         onVolume = actions::setVolume,
+                        onFx = actions::setEffects,
+                        onResetFx = actions::resetEffects,
                         onDelete = actions::deleteTake,
                         onDeleteBars = actions::deleteBars,
                         onMicGain = actions::setMicGain,
@@ -264,6 +267,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                     actions.arm(Lane.Guitar)
                                 },
                                 onVolume = actions::setVolume,
+                                onFx = actions::setEffects,
+                                onResetFx = actions::resetEffects,
                                 onEditNote = actions::editNote,
                                 onDeleteNote = actions::deleteNote,
                                 onQuantize = actions::quantizeNotes,
@@ -505,6 +510,8 @@ private fun TrackLane(
     onMute: (Lane) -> Unit,
     onSolo: (Lane) -> Unit,
     onVolume: (Lane, Float) -> Unit,
+    onFx: (Lane, TrackFx) -> Unit,
+    onResetFx: (Lane) -> Unit,
     onDelete: () -> Unit,
     onDeleteBars: (Int, Int) -> Unit,
     onMicGain: (Int) -> Unit,
@@ -553,6 +560,7 @@ private fun TrackLane(
                     }
                 }
                 VolumeRow(state.mix, Lane.Guitar, onVolume)
+                SoundRow(state, Lane.Guitar, soundTitle(Lane.Guitar), onFx, onResetFx)
             }
             if (picked != null && !recording) {
                 Text(

@@ -8,7 +8,7 @@
 namespace riffley {
 
 EngineCore::EngineCore() {
-    mMetronome.setSampleRate(mSampleRate);
+    setSampleRate(mSampleRate);
     mPads.setKit(&mKit);
     for (DrumTrack& d : mDrumTracks) d.setKit(&mKit);
     auto setup = [this](Instrument i, bool sustains, float release) {
@@ -25,6 +25,21 @@ EngineCore::EngineCore() {
 void EngineCore::setSampleRate(int sampleRate) {
     mSampleRate = sampleRate > 0 ? sampleRate : 48000;
     mMetronome.setSampleRate(mSampleRate);
+    for (TrackFx& f : mFx) f.setSampleRate(mSampleRate);
+    mReverb.setSampleRate(mSampleRate);
+    mEcho.setSampleRate(mSampleRate);
+    mLimiter.setSampleRate(mSampleRate);
+    resetEffects();
+}
+
+void EngineCore::resetEffects() {
+    for (TrackFx& f : mFx) f.reset();
+    mReverb.reset();
+    mEcho.reset();
+    mLimiter.reset();
+    mFxTailFrames = 0;
+    // A dotted eighth: the classic echo that sits between the beats.
+    mEcho.setDelayFrames(0.75 * Metronome::framesPerBeat(mSampleRate, mBpm.load()));
 }
 
 void EngineCore::setAudioRunning(bool running) { mAudioRunning.store(running); }
@@ -147,6 +162,8 @@ void EngineCore::applyCommand(Command command) {
     mStopAtFrame = -1;
     for (NoteTrack& n : mNoteTracks) n.reset();
     for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    mEcho.setDelayFrames(0.75 * mRunFramesPerBeat);
     switch (command) {
         case Command::CountIn: {
             const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
@@ -206,7 +223,6 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
 
     for (int i = 0; i < outputFrames; ++i) {
         bool click = false;
-        float mix = 0.0f;
         switch (state) {
             case TransportState::Idle:
                 break;
@@ -221,40 +237,35 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                 click = mClickWhilePlaying.load(std::memory_order_relaxed);
                 break;
         }
+        float left = 0.0f, right = 0.0f;
         // Continuing a song (songStart > 0): the count-in plays the bars before.
         if (state == TransportState::Recording || state == TransportState::Playing ||
             (state == TransportState::CountIn && songStart > 0)) {
             const int64_t songFrame = frame - countIn + songStart;
-            for (int t = 0; t < kMaxTracks; ++t) {
-                // Never play back what we are recording (the old take does play before it).
-                if (t == armed && songFrame >= songStart) continue;
-                const Track& track = mTracks[static_cast<size_t>(t)];
-                if (!track.muted.load(std::memory_order_relaxed)) {
-                    mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
-                }
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
-                if (notes.muted.load(std::memory_order_relaxed)) continue;
-                mix += notes.render(songFrame);
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
-                if (drums.empty()) continue;
-                const float d = drums.render(songFrame, true);
-                if (!drums.muted.load(std::memory_order_relaxed)) mix += d;
-            }
+            // Never play back what we are recording (the old take does play before it).
+            mixSongFrame(songFrame, songFrame >= songStart ? armed : -1, left, right);
+            mFxTailFrames = 3 * static_cast<int64_t>(mSampleRate);
+        } else if (mFxTailFrames > 0) {
+            // Stopped: let the reverb and echo ring out instead of cutting them.
+            --mFxTailFrames;
+            mixBuses(0.0f, 0.0f, left, right);
+            mLimiter.process(left, right);
         }
-        mix += mPads.render(-1, false);
-        if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
+        float mono = mPads.render(-1, false);
+        if (click) mono += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
 
-        mix = std::clamp(mix, -1.0f, 1.0f);
+        left = std::clamp(left + mono, -1.0f, 1.0f);
+        right = std::clamp(right + mono, -1.0f, 1.0f);
         if (state == TransportState::Recording && captureReference) {
-            mTracks[static_cast<size_t>(armed)].writeReference(mix);
+            mTracks[static_cast<size_t>(armed)].writeReference(0.5f * (left + right));
         }
-        for (int c = 0; c < channels; ++c) output[i * channels + c] = mix;
+        if (channels == 1) {
+            output[i] = 0.5f * (left + right);
+        } else {
+            output[i * channels] = left;
+            output[i * channels + 1] = right;
+            for (int c = 2; c < channels; ++c) output[i * channels + c] = 0.5f * (left + right);
+        }
 
         if (state != TransportState::Idle) ++frame;
         if (state == TransportState::CountIn && frame >= countIn) {
@@ -289,6 +300,36 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                                  std::chrono::steady_clock::now().time_since_epoch()).count(),
                          std::memory_order_relaxed);
     mBlocksRendered.fetch_add(1, std::memory_order_release);
+}
+
+void EngineCore::mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right) {
+    left = right = 0.0f;
+    float reverbIn = 0.0f, echoIn = 0.0f;
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t == skipTrack) continue;
+        const size_t i = static_cast<size_t>(t);
+        float x = 0.0f;
+        const Track& track = mTracks[i];
+        if (!track.muted.load(std::memory_order_relaxed)) {
+            x += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+        }
+        NoteTrack& notes = mNoteTracks[i];
+        if (!notes.muted.load(std::memory_order_relaxed)) x += notes.render(songFrame);
+        DrumTrack& drums = mDrumTracks[i];
+        if (!drums.empty()) {
+            // Drums always render (to keep their voices in time) and are dropped when muted.
+            const float d = drums.render(songFrame, true);
+            if (!drums.muted.load(std::memory_order_relaxed)) x += d;
+        }
+        mFx[i].process(x, left, right, reverbIn, echoIn);
+    }
+    mixBuses(reverbIn, echoIn, left, right);
+    mLimiter.process(left, right);
+}
+
+void EngineCore::mixBuses(float reverbIn, float echoIn, float& left, float& right) {
+    mReverb.process(reverbIn, left, right);
+    mEcho.process(echoIn, left, right);
 }
 
 std::vector<float> EngineCore::recentInput(int frames) const {
