@@ -207,21 +207,6 @@ fun HumTestCard(
             Text(if (advanced) "Hide hum settings" else "Hum settings")
         }
         if (advanced) {
-            if (analysis != null) {
-                Label("Also play your voice under the notes")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    FilterChip(selected = s.hearCleanHum, onClick = { onChange { it.copy(hearCleanHum = !it.hearCleanHum) } }, label = { Text("Your hum") })
-                    FilterChip(selected = s.hearRawHum, onClick = { onChange { it.copy(hearRawHum = !it.hearRawHum) } }, label = { Text("Raw mic") })
-                }
-            }
-
-            Spacer(Modifier.height(Spacing.m))
-            SwitchRow(
-                title = "Take the guitar out of my hum",
-                caption = "So only your voice turns into notes. Best left on.",
-                checked = s.removeEcho,
-                onChange = { on -> onChange { it.copy(removeEcho = on) } },
-            )
             SwitchRow(
                 title = "Extra phone clean-up",
                 caption = "Try it if guitar notes sneak in. Works from your next hum.",

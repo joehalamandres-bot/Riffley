@@ -37,9 +37,12 @@ class HumStore(context: Context, songId: String = "current") {
             else Sound.fromEngineIndex(prefs.getInt("instrument", 3)),
         chords = prefs.getBoolean("chords", false),
         chordShape = ChordShape.entries.getOrElse(prefs.getInt("chordShape", 0)) { ChordShape.OnTop },
-        hearCleanHum = prefs.getBoolean("hearCleanHum", false),
-        hearRawHum = prefs.getBoolean("hearRawHum", false),
-        removeEcho = prefs.getBoolean("removeEcho", true),
+        // The listen-under-the-notes test aids and the echo-removal switch are
+        // no longer in the UI: always load them as off, off, on (an old test
+        // setting must not stay stuck).
+        hearCleanHum = false,
+        hearRawHum = false,
+        removeEcho = true,
         phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
     )
 
