@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import com.riffley.app.BuildConfig
 import com.riffley.app.audio.Transport
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.Spacing
@@ -55,10 +56,18 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
 fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
     val idle = state.transport == Transport.Idle
     var saving by remember { mutableStateOf(false) }
-    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        TextButton(onClick = { saving = true }, enabled = idle) { Text("Save") }
-        TextButton(onClick = actions::newIdea, enabled = idle) { Text("New idea") }
-        TextButton(onClick = actions::openIdeas, enabled = idle) { Text("Ideas") }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            TextButton(onClick = { saving = true }, enabled = idle) { Text("Save") }
+            TextButton(onClick = actions::newIdea, enabled = idle) { Text("New idea") }
+            TextButton(onClick = actions::openIdeas, enabled = idle) { Text("Ideas") }
+        }
+        // Which build this is (PR number or main, and commit), for phone testing.
+        Text(
+            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME}",
+            color = TextDim, fontSize = FontSizes.small,
+            modifier = Modifier.padding(horizontal = Spacing.s),
+        )
     }
     if (saving) {
         NameDialog(
