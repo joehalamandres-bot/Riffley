@@ -124,6 +124,8 @@ data class HumUiState(
     val analysing: Boolean = false,
     val analysis: HumAnalysis? = null,
     val notes: List<PlayedNote> = emptyList(),
+    /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
+    val edited: Boolean = false,
 )
 
 /** Track 1's take as drawn in its lane. */

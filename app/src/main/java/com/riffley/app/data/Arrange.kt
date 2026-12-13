@@ -32,6 +32,11 @@ object Arrange {
         return out.sortedBy { it.start }
     }
 
+    /** The same repeat for notes that were edited by hand. */
+    fun repeatPlayed(notes: List<PlayedNote>, start: Double, end: Double, times: Int): List<PlayedNote> =
+        repeatNotes(notes.map { HumNote(it.start, it.end, it.midi.toFloat()) }, start, end, times)
+            .map { PlayedNote(it.start, it.end, it.pitch.toInt()) }
+
     /** A per-frame track (e.g. the hum's pitch line) after the same repeat. */
     fun repeatFrames(values: FloatArray, frameSeconds: Double, start: Double, end: Double, times: Int): FloatArray {
         if (times < 2 || end <= start || frameSeconds <= 0) return values

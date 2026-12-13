@@ -46,6 +46,9 @@ object NoOpActions : RecorderActions {
     override fun updateHum(change: (HumSettings) -> HumSettings) {}
     override fun guessKey() {}
     override fun deleteHum() {}
+    override fun editNote(index: Int, note: com.riffley.app.data.PlayedNote) {}
+    override fun deleteNote(index: Int) {}
+    override fun quantizeNotes(beats: Double) {}
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}

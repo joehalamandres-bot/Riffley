@@ -23,6 +23,7 @@ import com.riffley.app.data.Lane
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.HumStore
+import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -122,14 +123,26 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
                 val ref = store.referenceFile(HUM_RAW_TRACK)
                 if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-                humStore.loadAnalysis()
+                humStore.loadAnalysis() to humStore.loadNotes()
             }
-            _state.update {
-                it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
-            }
-            reshapeNotes()
-            applyMutes()
+            setHumLoaded(analysis.first, analysis.second)
         }
+    }
+
+    /** Shows a melody part just loaded (or restored): its analysis and any hand-edited notes. */
+    private fun setHumLoaded(analysis: HumAnalysis?, edited: List<PlayedNote>?) {
+        _state.update {
+            it.copy(
+                hum = it.hum.copy(
+                    analysis = analysis,
+                    hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0,
+                    edited = edited != null,
+                    notes = edited ?: it.hum.notes,
+                ),
+            )
+        }
+        reshapeNotes()
+        applyMutes()
     }
 
     // ---- ideas ----
@@ -319,10 +332,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     )
                 }
                 a?.let { humStore.saveAnalysis(it) }
-                a
+                val edited = if (s.hum.edited) {
+                    Arrange.repeatPlayed(s.hum.notes, start.toDouble() / sampleRate, end.toDouble() / sampleRate, times)
+                        .also { humStore.saveNotes(it) }
+                } else null
+                a to edited
             }
             store.saveTrimEnd(GUITAR_TRACK, if (trim >= end) trim + added else trim)
-            _state.update { it.copy(hum = it.hum.copy(analysis = analysis)) }
+            _state.update {
+                it.copy(hum = it.hum.copy(analysis = analysis.first, notes = analysis.second ?: it.hum.notes))
+            }
             refreshTake()
             reshapeNotes()
             applyDrumsToEngine()
@@ -362,6 +381,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Files that make up the melody part, kept in hum_previous/ for Undo. */
     private fun humFiles() = listOf(
         store.trackFile(HUM_TRACK), store.trackFile(HUM_RAW_TRACK), store.referenceFile(HUM_RAW_TRACK), humStore.analysisFile(),
+        humStore.notesFile(),
     )
 
     private fun humBackupDir() = java.io.File(store.trackFile(HUM_TRACK).parentFile, "hum_previous")
@@ -390,13 +410,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             val ref = store.referenceFile(HUM_RAW_TRACK)
             if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-            humStore.loadAnalysis()
+            humStore.loadAnalysis() to humStore.loadNotes()
         }
-        _state.update {
-            it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
-        }
-        reshapeNotes()
-        applyMutes()
+        setHumLoaded(analysis.first, analysis.second)
     }
 
     private fun beginRecording(track: Int) {
@@ -451,6 +467,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreHum(label: String) : UndoStep(label)
         /** Both: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String) : UndoStep(label)
+        /** Put the melody's notes back as they were before a drag, delete or quantize. */
+        class Notes(
+            label: String,
+            val notes: List<PlayedNote>,
+            val edited: Boolean,
+            val quantizeBeats: Double,
+        ) : UndoStep(label)
     }
 
     private val undoSteps = ArrayDeque<UndoStep>()
@@ -461,9 +484,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Backups hold one version each, so steps that rely on an overwritten backup go.
         val takeBackup = step is UndoStep.RestoreTake || step is UndoStep.RestoreAll
         val humBackup = step is UndoStep.RestoreHum || step is UndoStep.RestoreAll
+        // Note edits belong to the melody they were made on, so a new melody backup ends them too.
         undoSteps.removeAll {
             (takeBackup && (it is UndoStep.RestoreTake || it is UndoStep.RestoreAll)) ||
-                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll))
+                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll || it is UndoStep.Notes))
         }
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
@@ -490,6 +514,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 restoreHum()
             }
             is UndoStep.RestoreTake -> restoreGuitarTake()
+            is UndoStep.Notes -> {
+                val h = _state.value.hum
+                if (h.settings.quantizeBeats != step.quantizeBeats) {
+                    val next = h.settings.copy(quantizeBeats = step.quantizeBeats)
+                    _state.update { it.copy(hum = it.hum.copy(settings = next)) }
+                    humStore.saveSettings(next)
+                }
+                setEditedNotes(if (step.edited) step.notes else null)
+            }
         }
     }
 
@@ -563,6 +596,18 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (next == before) return
         _state.update { it.copy(hum = it.hum.copy(settings = next)) }
         humStore.saveSettings(next)
+        if (_state.value.hum.edited) {
+            // Hand-edited notes: move them into the new key or octave rather than
+            // remaking them from the hum (which would lose the edits).
+            var notes = _state.value.hum.notes
+            if (next.octaveShift != before.octaveShift) {
+                notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
+            }
+            if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
+                notes = NoteShaper.snapToKey(notes, next.keyRoot, next.scale)
+            }
+            if (notes != _state.value.hum.notes) setEditedNotes(notes)
+        }
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
             next.octaveShift != before.octaveShift || next.sound != before.sound ||
             next.chords != before.chords || next.chordShape != before.chordShape
@@ -596,7 +641,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 engine.setNotes(HUM_TRACK, FloatArray(0), 0)
                 humStore.clear()
             }
-            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList())) }
+            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false)) }
             pushUndo(UndoStep.RestoreHum("Undo delete melody"))
         }
     }
@@ -611,10 +656,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (a != null) {
                     engine.saveTrack(HUM_TRACK, store.trackFile(HUM_TRACK).absolutePath)
                     humStore.saveAnalysis(a)
+                    humStore.saveNotes(null) // a new hum: notes come fresh from it
                 }
                 a
             }
-            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true)) }
+            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true, edited = false)) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
             reshapeNotes()
@@ -626,13 +672,58 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun reshapeNotes() {
         val s = _state.value
         val analysis = s.hum.analysis
-        val notes = if (analysis == null) emptyList() else NoteShaper.shape(
+        val notes = if (s.hum.edited) s.hum.notes else if (analysis == null) emptyList() else NoteShaper.shape(
             analysis.notes, s.hum.settings.keyRoot, s.hum.settings.scale, s.hum.settings.quantizeBeats,
             s.settings.bpm, s.hum.settings.octaveShift,
         )
         _state.update { it.copy(hum = it.hum.copy(notes = notes)) }
         // Changing the notes stops the transport, so wait until it is idle.
         if (s.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
+    }
+
+    /** Hand-edited notes become the melody (null: back to the notes made from the hum). */
+    private fun setEditedNotes(notes: List<PlayedNote>?) {
+        _state.update { it.copy(hum = it.hum.copy(edited = notes != null, notes = notes ?: it.hum.notes)) }
+        viewModelScope.launch(Dispatchers.IO) { humStore.saveNotes(notes) }
+        reshapeNotes()
+    }
+
+    private fun pushNotesUndo(label: String) {
+        val h = _state.value.hum
+        pushUndo(UndoStep.Notes(label, h.notes, h.edited, h.settings.quantizeBeats))
+    }
+
+    override fun editNote(index: Int, note: PlayedNote) {
+        val h = _state.value.hum
+        if (index !in h.notes.indices || h.notes[index] == note) return
+        pushNotesUndo("Undo note change")
+        setEditedNotes(NoteEdit.replace(h.notes, index, note))
+    }
+
+    override fun deleteNote(index: Int) {
+        val h = _state.value.hum
+        if (index !in h.notes.indices) return
+        pushNotesUndo("Undo delete note")
+        setEditedNotes(NoteEdit.remove(h.notes, index))
+    }
+
+    override fun quantizeNotes(beats: Double) {
+        val h = _state.value.hum
+        if (h.analysis == null) return
+        if (!h.edited) {
+            // Untouched notes are remade from the hum's own timing, so any grid (or none) works.
+            if (beats == h.settings.quantizeBeats) return
+            pushNotesUndo("Undo quantize")
+            updateHum { it.copy(quantizeBeats = beats) }
+            return
+        }
+        val q = NoteShaper.quantize(h.notes, beats, _state.value.settings.bpm)
+        if (q == h.notes) return
+        pushNotesUndo("Undo quantize")
+        setEditedNotes(q)
+        val next = h.settings.copy(quantizeBeats = beats)
+        _state.update { it.copy(hum = it.hum.copy(settings = next)) }
+        humStore.saveSettings(next)
     }
 
     private fun applyNotesToEngine() {

@@ -48,7 +48,13 @@ object Sizes {
     val previewButton = 40.dp
     val previewGlyph = 24.dp
     val waveformHeight = 96.dp
-    val pianoRollHeight = 150.dp
+    val pianoRollHeight = 220.dp
+    /** How close to a note's end a touch stretches it instead of moving it. */
+    val noteEdgeGrab = 14.dp
+    /** Notes are at least this tall to touch, however far the graph is zoomed out. */
+    val noteTouchHeight = 28.dp
+    /** How far a finger moves before a touch counts as a drag. */
+    val dragSlop = 6.dp
     val meterHeight = 6.dp
     val meterLabelWidth = 56.dp
     val sliderLabelWidth = 72.dp

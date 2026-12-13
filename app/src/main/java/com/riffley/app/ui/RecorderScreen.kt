@@ -254,6 +254,9 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                     actions.arm(Lane.Guitar)
                                 },
                                 onVolume = actions::setVolume,
+                                onEditNote = actions::editNote,
+                                onDeleteNote = actions::deleteNote,
+                                onQuantize = actions::quantizeNotes,
                             )
                         }
                     }

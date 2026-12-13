@@ -82,6 +82,11 @@ interface RecorderActions {
     fun updateHum(change: (HumSettings) -> HumSettings)
     fun guessKey()
     fun deleteHum()
+    /** Replace note [index] of the melody after a drag in the graph. */
+    fun editNote(index: Int, note: com.riffley.app.data.PlayedNote)
+    fun deleteNote(index: Int)
+    /** Line the melody's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
+    fun quantizeNotes(beats: Double)
 
     /** Guitar: Record adds bars at the end of the take (on) or records a new take (off). */
     fun setContinueTake(on: Boolean)
