@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -45,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyFonts
@@ -56,7 +53,6 @@ import com.riffley.app.data.ChordShape
 import com.riffley.app.data.SOUND_CREDITS
 import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.Beat
-import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.max
@@ -70,12 +66,11 @@ import kotlin.math.min
 @Composable
 fun HumTestCard(
     state: RecorderUiState,
-    onArm: () -> Unit,
     onChange: ((HumSettings) -> HumSettings) -> Unit,
     onGuessKey: () -> Unit,
     onDelete: () -> Unit,
-    onMute: (Lane) -> Unit,
-    onSolo: (Lane) -> Unit,
+    /** Close an empty melody track without humming. */
+    onCancel: () -> Unit,
     onVolume: (Lane, Float) -> Unit,
 ) {
     val hum = state.hum
@@ -87,23 +82,41 @@ fun HumTestCard(
     var editNotes by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (analysis != null) MuteSoloButtons(state.mix, Lane.Melody, onMute, onSolo)
-            Spacer(Modifier.weight(1f))
-            if (hum.hasTake && idle && !hum.analysing) TextButton(onClick = onDelete) { Text("Delete") }
+        // The instrument voice is the first choice, before or after humming.
+        Label("Instrument")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Sound.entries.forEach { sound ->
+                FilterChip(
+                    selected = s.sound == sound,
+                    onClick = { onChange { it.copy(sound = sound) } },
+                    label = { Text(sound.label) },
+                )
+            }
+        }
+        if (s.sound.canChord) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                FilterChip(
+                    selected = s.chords,
+                    onClick = { onChange { it.copy(chords = !it.chords) } },
+                    label = { Text("Chords") },
+                )
+                if (s.chords) {
+                    ChordShape.entries.forEach { shape ->
+                        FilterChip(
+                            selected = s.chordShape == shape,
+                            onClick = { onChange { it.copy(chordShape = shape) } },
+                            label = { Text(shape.label) },
+                        )
+                    }
+                }
+            }
         }
         if (analysis != null) VolumeRow(state.mix, Lane.Melody, onVolume)
         Spacer(Modifier.height(Spacing.ml))
 
+        // Recording goes through the main Record button, onto the track whose
+        // red dot is lit in its header; no "armed" wording here.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Recording goes through the main Record button, onto the armed track.
-            if (state.armed != Lane.Melody && idle && state.take.hasAudio) {
-                Button(
-                    onClick = onArm,
-                    colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Background),
-                ) { Text("Arm melody") }
-                Spacer(Modifier.width(Spacing.l))
-            }
             when {
                 hum.analysing -> {
                     CircularProgressIndicator(Modifier.size(Sizes.progress), strokeWidth = Sizes.progressStroke)
@@ -112,11 +125,7 @@ fun HumTestCard(
                 }
                 !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
                 recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
-                state.armed == Lane.Melody && idle -> Text(
-                    if (hum.hasTake) "Armed. Record hums a new melody (Undo brings this one back)."
-                    else "Armed. Press Record and hum over the guitar.",
-                    color = TextDim, fontSize = FontSizes.small,
-                )
+                !hum.hasTake && idle -> Text("Press Record and hum over the guitar.", color = TextDim, fontSize = FontSizes.small)
                 analysis != null -> {
                     val echo = if (analysis.echoCancelled) {
                         "  ·  guitar ${"%.0f".format(analysis.echoReductionDb)} dB quieter"
@@ -128,6 +137,11 @@ fun HumTestCard(
                     )
                 }
             }
+            Spacer(Modifier.weight(1f))
+            if (idle && !hum.analysing) {
+                if (hum.hasTake) TextButton(onClick = onDelete) { Text("Delete") }
+                else TextButton(onClick = onCancel) { Text("Cancel") }
+            }
         }
 
         if (analysis != null) {
@@ -136,7 +150,7 @@ fun HumTestCard(
             Spacer(Modifier.height(Spacing.ml))
 
             TextButton(onClick = { editNotes = !editNotes }) {
-                Text(if (editNotes) "Hide note settings" else "Key, timing and sound")
+                Text(if (editNotes) "Hide note settings" else "Key and timing")
             }
             if (editNotes) {
                 Label("Key")
@@ -187,34 +201,6 @@ fun HumTestCard(
                     }
                 }
                 Spacer(Modifier.height(Spacing.xs))
-                Label("Sound")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    Sound.entries.forEach { sound ->
-                        FilterChip(
-                            selected = s.sound == sound,
-                            onClick = { onChange { it.copy(sound = sound) } },
-                            label = { Text(sound.label) },
-                        )
-                    }
-                }
-                if (s.sound.canChord) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                        FilterChip(
-                            selected = s.chords,
-                            onClick = { onChange { it.copy(chords = !it.chords) } },
-                            label = { Text("Chords") },
-                        )
-                        if (s.chords) {
-                            ChordShape.entries.forEach { shape ->
-                                FilterChip(
-                                    selected = s.chordShape == shape,
-                                    onClick = { onChange { it.copy(chordShape = shape) } },
-                                    label = { Text(shape.label) },
-                                )
-                            }
-                        }
-                    }
-                }
                 Text(SOUND_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
                 Spacer(Modifier.height(Spacing.xs))
             }

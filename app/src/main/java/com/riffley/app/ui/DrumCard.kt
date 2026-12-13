@@ -71,7 +71,10 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
     val chosen = drums.chosen
     var open by rememberSaveable { mutableStateOf(false) }
     if (!drums.finderOpen && chosen != null) {
-        TrackHeading(state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open }) {
+        TrackHeading(
+            state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open },
+            onMute = actions::toggleMute, onSolo = actions::toggleSolo,
+        ) {
             Text(chosen.style, color = Beat, fontFamily = RiffleyFonts.numbers)
         }
         if (!open) return
@@ -81,7 +84,6 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
             Text("Tap a rhythm", fontWeight = FontWeight.Bold, fontSize = FontSizes.brand)
         } else if (chosen != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MuteSoloButtons(state.mix, Lane.Drums, actions::toggleMute, actions::toggleSolo)
                 Spacer(Modifier.weight(1f))
                 if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
             }

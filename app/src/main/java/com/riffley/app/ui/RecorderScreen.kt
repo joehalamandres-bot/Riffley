@@ -225,32 +225,34 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
                     val hasMelody = state.hum.hasTake || state.hum.analysing
-                    if (hasMelody) {
+                    if (hasMelody || humOpen) {
+                        // The melody track is named after its instrument; M, S and the
+                        // record-arm dot sit in its header like the other tracks.
                         TrackHeading(
-                            state, Lane.Melody, "Melody", Instrument.Melody, humOpen, { humOpen = !humOpen },
+                            state, Lane.Melody, state.hum.settings.sound.label, Instrument.Melody, humOpen,
+                            {
+                                humOpen = !humOpen
+                                // Closing an empty melody track drops it: record goes back to guitar.
+                                if (!humOpen && !hasMelody) actions.arm(Lane.Guitar)
+                            },
+                            onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasMelody,
                             armed = state.armed == Lane.Melody, onArm = { actions.arm(Lane.Melody) },
                         ) {
-                            MelodyStrip(state)
-                        }
-                    } else if (humOpen) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("New ${state.hum.settings.sound.label.lowercase()} part", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                humOpen = false
-                                actions.arm(Lane.Guitar)
-                            }) { Text("Cancel") }
+                            if (hasMelody) MelodyStrip(state)
+                            else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
                         }
                     }
                     if (state.take.hasAudio || hasMelody) {
                         if (humOpen) {
                             HumTestCard(
                                 state = state,
-                                onArm = { actions.arm(Lane.Melody) },
                                 onChange = actions::updateHum,
                                 onGuessKey = actions::guessKey,
                                 onDelete = actions::deleteHum,
-                                onMute = actions::toggleMute,
-                                onSolo = actions::toggleSolo,
+                                onCancel = {
+                                    humOpen = false
+                                    actions.arm(Lane.Guitar)
+                                },
                                 onVolume = actions::setVolume,
                             )
                         }
@@ -503,6 +505,7 @@ private fun TrackLane(
     Column(Modifier.fillMaxWidth()) {
         TrackHeading(
             state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
+            onMute = onMute, onSolo = onSolo, mixButtons = take.hasAudio,
             armed = if (take.hasAudio) state.armed == Lane.Guitar else null, onArm = { onArm(Lane.Guitar) },
         ) {
             if (take.hasAudio && !details && !recording) {
@@ -519,7 +522,6 @@ private fun TrackLane(
         if (details) {
             if (take.hasAudio) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MuteSoloButtons(state.mix, Lane.Guitar, onMute, onSolo)
                     Spacer(Modifier.weight(1f))
                     if (state.transport == Transport.Idle) {
                         TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
