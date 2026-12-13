@@ -4,10 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -16,6 +18,7 @@ concurrency:
 jobs:
   engine-tests:
     name: Engine tests (desktop)
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +41,17 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@v4
+
+      # Shown in the app under Save / New idea, so it is clear which build is
+      # on the phone. Kept ASCII because it goes into generated Java source.
+      - name: Name this build
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$PR" ]; then where="PR #$PR"; else where="$GITHUB_REF_NAME"; fi
+          echo "RIFFLEY_BUILD_LABEL=$where, ${HEAD_SHA::7}" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
 
       - name: Unit tests and debug APK
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
@@ -79,3 +93,56 @@ jobs:
             --title "Riffley (preview of ${GITHUB_REF_NAME})" \
             --notes "Preview built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, not merged yet. Open this page on your phone and tap riffley.apk to install." \
             --prerelease
+
+      # Every pull request gets its own release, tagged pr-<number>, so
+      # threads working in parallel never overwrite each other's APK. The link
+      # stays the same for the life of the PR and always has its newest build:
+      # releases/download/pr-<number>/riffley.apk
+      - name: Publish PR build
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          tag="pr-$PR"
+          link="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/riffley.apk"
+          notes="Test build of PR #$PR ($TITLE) at ${HEAD_SHA::7}, not merged yet. Open this page on your phone and tap riffley.apk to install. The app shows \"Build: PR #$PR, ${HEAD_SHA::7}\" under Save / New idea."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Swap the file in place, so the link never 404s mid-build.
+            gh release upload "$tag" out/riffley.apk --clobber
+            gh release edit "$tag" --title "Riffley PR #$PR" --notes "$notes"
+          else
+            gh release create "$tag" out/riffley.apk --target "$HEAD_SHA" \
+              --title "Riffley PR #$PR" --notes "$notes" --prerelease
+          fi
+          echo "Phone APK: $link" >> "$GITHUB_STEP_SUMMARY"
+
+          # One comment on the PR holds the link, edited in place on each build.
+          body="📱 **Phone test build:** [riffley.apk]($link) (built from ${HEAD_SHA::7}). The app shows \"Build: PR #$PR, ${HEAD_SHA::7}\" under Save / New idea.<!-- riffley-apk -->"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
+            --jq '[.[] | select(.body | contains("<!-- riffley-apk -->"))][0].id // empty')
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$body" >/dev/null
+          fi
+
+  # When a PR is merged or closed its test release is removed. Each build of
+  # main also sweeps up any pr-* release whose PR is already closed.
+  cleanup:
+    name: Remove closed PR builds
+    if: github.event.action == 'closed' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete test releases of closed PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName | select(startswith("pr-"))'); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${tag#pr-}" --jq .state 2>/dev/null || echo unknown)
+            if [ "$state" = "closed" ]; then
+              echo "Removing $tag"
+              gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            fi
+          done

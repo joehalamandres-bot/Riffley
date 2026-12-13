@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import com.riffley.app.BuildConfig
 import com.riffley.app.audio.Transport
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.Spacing
@@ -64,15 +65,23 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
             actions.shareOpened()
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        TextButton(onClick = { saving = true }, enabled = idle) { Text("Save") }
-        TextButton(onClick = actions::newIdea, enabled = idle) { Text("New idea") }
-        TextButton(onClick = actions::openIdeas, enabled = idle) { Text("Ideas") }
-        // The click alone may be running: Share stops it.
-        TextButton(
-            onClick = actions::shareIdea,
-            enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting,
-        ) { Text(if (state.exporting) "Mixing…" else "Share") }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            TextButton(onClick = { saving = true }, enabled = idle) { Text("Save") }
+            TextButton(onClick = actions::newIdea, enabled = idle) { Text("New idea") }
+            TextButton(onClick = actions::openIdeas, enabled = idle) { Text("Ideas") }
+            // The click alone may be running: Share stops it.
+            TextButton(
+                onClick = actions::shareIdea,
+                enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting,
+            ) { Text(if (state.exporting) "Mixing…" else "Share") }
+        }
+        // Which build this is (PR number or main, and commit), for phone testing.
+        Text(
+            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME}",
+            color = TextDim, fontSize = FontSizes.small,
+            modifier = Modifier.padding(horizontal = Spacing.s),
+        )
     }
     if (saving) {
         NameDialog(
