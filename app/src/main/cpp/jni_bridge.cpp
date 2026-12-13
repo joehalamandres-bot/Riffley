@@ -150,6 +150,16 @@ std::vector<float> repeatRange(const std::vector<float>& in, int64_t start, int6
     out.insert(out.end(), src.begin() + end, src.end());
     return out;
 }
+
+// samples with [start, end) taken out.
+std::vector<float> removeRange(const std::vector<float>& in, int64_t start, int64_t end) {
+    const int64_t n = static_cast<int64_t>(in.size());
+    const int64_t a = std::min(start, n);
+    const int64_t b = std::min(end, n);
+    std::vector<float> out(in.begin(), in.begin() + a);
+    out.insert(out.end(), in.begin() + b, in.end());
+    return out;
+}
 }  // namespace
 
 // Repeats song frames [start, end) of a track's take (and of what was played
@@ -168,6 +178,23 @@ JNI_FN(void, nativeRepeatFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
     const std::vector<float> ref = t.referenceCopy();
     if (!ref.empty()) t.setReference(repeatRange(ref, start, end, times));
     if (playEnd >= 0) t.setPlayEnd(playEnd >= end ? playEnd + (end - start) * (times - 1) : playEnd);
+}
+
+// Takes song frames [start, end) out of a track's take (and of what was played
+// while it was recorded); everything after moves earlier. Stops the transport.
+JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong start, jlong end) {
+    if (!validTrack(track) || start < 0 || end <= start) return;
+    EngineCore& core = engine(h)->core();
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    riffley::Track& t = core.track(track);
+    const std::vector<float> take = t.takeCopy();
+    if (take.empty()) return;
+    const int64_t playEnd = t.playEnd();
+    t.setTake(removeRange(take, start, end));
+    const std::vector<float> ref = t.referenceCopy();
+    if (!ref.empty()) t.setReference(removeRange(ref, start, end));
+    if (playEnd >= 0) t.setPlayEnd(playEnd >= end ? playEnd - (end - start) : std::min(playEnd, start));
 }
 
 // After a recording that continued the song from startFrame: puts the old

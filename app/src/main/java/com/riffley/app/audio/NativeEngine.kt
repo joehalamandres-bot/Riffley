@@ -109,6 +109,8 @@ class NativeEngine {
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
+    /** Takes song frames [start, end) out of a track; later audio moves earlier. Stops the transport. */
+    fun deleteFrames(track: Int, start: Long, end: Long) = nativeDeleteFrames(handle, track, start, end)
     /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
     fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
         nativeSpliceTake(handle, track, oldPath, startFrame, outPath)
@@ -187,6 +189,7 @@ class NativeEngine {
         songStartFrame: Long,
     ): Boolean
     private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
+    private external fun nativeDeleteFrames(h: Long, track: Int, start: Long, end: Long)
     private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
