@@ -55,6 +55,8 @@ object Sizes {
     val noteTouchHeight = 28.dp
     /** How far a finger moves before a touch counts as a drag. */
     val dragSlop = 6.dp
+    val liveRollHeight = 200.dp // the piano roll drawn while humming
+    val liveRollKeys = 26.dp // its keyboard down the side
     val meterHeight = 6.dp
     val meterLabelWidth = 56.dp
     val sliderLabelWidth = 72.dp

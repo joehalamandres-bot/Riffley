@@ -20,6 +20,8 @@ import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
+import com.riffley.app.data.LiveHum
+import com.riffley.app.data.LivePitch
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.HumStore
@@ -436,7 +438,38 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val ok = engine.startRecording(
             HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
         )
-        if (ok) beginRecording(HUM_RAW_TRACK) else applyMutes()
+        if (ok) {
+            beginRecording(HUM_RAW_TRACK)
+            startLiveHum()
+        } else applyMutes()
+    }
+
+    private var liveHumJob: Job? = null
+
+    /** Reads the pitch the mic hears while a hum is recorded, for the live piano roll. */
+    private fun startLiveHum() {
+        liveHumJob?.cancel()
+        _state.update { it.copy(hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
+        liveHumJob = viewModelScope.launch {
+            val points = ArrayList<LivePitch>()
+            val recent = ArrayDeque<Float>()
+            while (isActive && recordingTrack == HUM_RAW_TRACK) {
+                if (_state.value.transport == Transport.Recording) {
+                    val (hz, heard) = withContext(Dispatchers.Default) { engine.tunerPitch() to engine.heardSongSeconds() }
+                    recent.addLast(hz)
+                    if (recent.size > 3) recent.removeFirst()
+                    // The pitch window is the last 100 ms the mic heard: date it to its middle.
+                    val seconds = heard - 0.05
+                    if (seconds >= 0) {
+                        points += LivePitch(seconds, LiveHum.midiOf(Tuning.smooth(recent.toList())))
+                        val snapshot = points.toList()
+                        val notes = withContext(Dispatchers.Default) { LiveHum.notes(snapshot) }
+                        _state.update { it.copy(hum = it.hum.copy(livePitch = snapshot, liveNotes = notes)) }
+                    }
+                }
+                delay((LiveHum.STEP_SECONDS * 1000).toLong())
+            }
+        }
     }
 
     /** Files that make up the melody part, kept in hum_previous/ for Undo. */
@@ -953,7 +986,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val track = recordingTrack
         val recorded = reachedRecording
         recordingTrack = -1
-        _state.update { it.copy(recordingTrack = -1) }
+        liveHumJob?.cancel()
+        _state.update { it.copy(recordingTrack = -1, hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
         if (track < 0) return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {

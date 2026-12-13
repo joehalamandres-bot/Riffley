@@ -4,6 +4,8 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
+import com.riffley.app.data.LiveNote
+import com.riffley.app.data.LivePitch
 import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -126,6 +128,10 @@ data class HumUiState(
     val notes: List<PlayedNote> = emptyList(),
     /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
     val edited: Boolean = false,
+    /** While a hum is recorded: the pitch heard so far (song time), for the live piano roll. */
+    val livePitch: List<LivePitch> = emptyList(),
+    /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
+    val liveNotes: List<LiveNote> = emptyList(),
 )
 
 /** Track 1's take as drawn in its lane. */
