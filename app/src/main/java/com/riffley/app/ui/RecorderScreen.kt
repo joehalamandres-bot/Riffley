@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.riffley.app.ui.theme.Background
@@ -111,6 +113,9 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
     val snackbar = remember { SnackbarHostState() }
     val busy = state.transport != Transport.Idle
     val locked = busy && state.transport != Transport.ClickOnly
+    // Pin the visual click to the top only while recording. Playback keeps the
+    // card where it is, so pressing Play doesn't shove the whole page around.
+    val pinMetronome = state.transport == Transport.Recording || state.transport == Transport.CountIn
 
     // Keep the screen awake while the metronome or a take is running.
     val view = LocalView.current
@@ -143,7 +148,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         containerColor = MaterialTheme.colorScheme.background,
         // Keep the visual click in view even when recording from further down the page.
         topBar = {
-            if (locked) {
+            if (pinMetronome) {
                 Box(Modifier.statusBarsPadding().padding(horizontal = Spacing.xl)) {
                     MetronomeCard(state, onClick = actions::onMetronomePressed)
                 }
@@ -154,10 +159,9 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 Modifier.fillMaxWidth().background(Background).navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (state.transport == Transport.Idle) {
-                    state.undoLabel?.let { label ->
-                        TextButton(onClick = actions::undo) { Text(label) }
-                    }
+                // Greyed out rather than hidden while busy, so the bar keeps its height.
+                state.undoLabel?.let { label ->
+                    TextButton(onClick = actions::undo, enabled = state.transport == Transport.Idle) { Text(label) }
                 }
                 TransportRow(
                     state,
@@ -182,8 +186,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 Column {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Header(state, actions)
-                        if (!state.tuner.open && state.transport == Transport.Idle) {
-                            TextButton(onClick = actions::openTuner, enabled = state.micReady) { Text("Tuner & tuning") }
+                        if (!state.tuner.open) {
+                            TextButton(onClick = actions::openTuner, enabled = state.micReady && state.transport == Transport.Idle) { Text("Tuner & tuning") }
                         }
                     }
                     IdeaButtons(state, actions)
@@ -209,7 +213,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     }
                     if (state.engineReady && !state.micReady) MicCard(onAskMic)
                 }
-                if (!locked) MetronomeCard(state, onClick = actions::onMetronomePressed)
+                if (!pinMetronome) MetronomeCard(state, onClick = actions::onMetronomePressed)
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                     TrackLane(
                         state,
@@ -275,17 +279,15 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                             )
                         }
                     }
-                    if (state.transport == Transport.Idle) {
-                        AddTrackButton(
-                            state,
-                            onDrums = actions::openDrumFinder,
-                            onMelody = { sound ->
-                                // A new instrument track, armed so Record hums onto it.
-                                val part = actions.addPart(sound)
-                                if (part >= 0) openPart = part
-                            },
-                        )
-                    }
+                    AddTrackButton(
+                        state,
+                        onDrums = actions::openDrumFinder,
+                        onMelody = { sound ->
+                            // A new instrument track, armed so Record hums onto it.
+                            val part = actions.addPart(sound)
+                            if (part >= 0) openPart = part
+                        },
+                    )
                 }
             }
         }
@@ -371,6 +373,21 @@ private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
 
 @Composable
 private fun MetronomeHeadline(state: RecorderUiState) {
+    // Every state gets the height of the tallest one (two lines with the big bar
+    // number), so the card keeps its size when Play, Record or the click start.
+    Box(contentAlignment = Alignment.Center) {
+        Column(Modifier.alpha(0f).clearAndSetSemantics {}, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(" ", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
+            Text(" ", fontSize = FontSizes.big, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            MetronomeHeadlineText(state)
+        }
+    }
+}
+
+@Composable
+private fun MetronomeHeadlineText(state: RecorderUiState) {
     when (state.transport) {
         Transport.CountIn -> {
             Text("Get ready", color = TextDim, fontSize = FontSizes.body)
@@ -559,21 +576,21 @@ private fun TrackLane(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ZoomButtons(view.zoom, onZoom = { z -> setView(view.zoomedTo(z, take.seconds)) })
                     Spacer(Modifier.weight(1f))
-                    if (state.transport == Transport.Idle) {
-                        if (picked != null) {
-                            TextButton(onClick = { onPick(null); onDeleteBars(picked.first, picked.last) }) {
-                                Text(if (picked.first == picked.last) "Delete bar ${picked.first}" else "Delete bars ${picked.first}–${picked.last}")
-                            }
+                    // Greyed out while playing rather than hidden, so the row keeps its size.
+                    val idle = state.transport == Transport.Idle
+                    if (picked != null) {
+                        TextButton(onClick = { onPick(null); onDeleteBars(picked.first, picked.last) }, enabled = idle) {
+                            Text(if (picked.first == picked.last) "Delete bar ${picked.first}" else "Delete bars ${picked.first}–${picked.last}")
+                        }
+                    } else {
+                        // No pop-up: Delete removes the dimmed end if there is one, else
+                        // the take. Undo (at the top) brings it back.
+                        val trim = take.trimSeconds
+                        val cutBar = if (trim != null) barOf(state, trim) else 0
+                        if (trim != null && cutBar in 1 until takeBars(state)) {
+                            TextButton(onClick = { onDeleteBars(cutBar + 1, takeBars(state)) }, enabled = idle) { Text("Delete dimmed end") }
                         } else {
-                            // No pop-up: Delete removes the dimmed end if there is one, else
-                            // the take. Undo (at the top) brings it back.
-                            val trim = take.trimSeconds
-                            val cutBar = if (trim != null) barOf(state, trim) else 0
-                            if (trim != null && cutBar in 1 until takeBars(state)) {
-                                TextButton(onClick = { onDeleteBars(cutBar + 1, takeBars(state)) }) { Text("Delete dimmed end") }
-                            } else {
-                                TextButton(onClick = onDelete) { Text("Delete take") }
-                            }
+                            TextButton(onClick = onDelete, enabled = idle) { Text("Delete take") }
                         }
                     }
                 }
@@ -660,7 +677,8 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.m),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        if (!playing) RoundButton(
+        // Record stays (greyed out) while playing so Stop doesn't slide into its place.
+        RoundButton(
             label = when {
                 recordingOrCounting -> "Stop"
                 state.armed is Lane.Part -> "Record " + (state.partNames[(state.armed as Lane.Part).index] ?: "melody").lowercase()
@@ -808,7 +826,8 @@ private fun AddTrackButton(
     if (!canDrums && !canMelody) return
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }) { Text("+  Add track") }
+        // Greyed out (not hidden) while playing so the page below doesn't jump.
+        TextButton(onClick = { open = true }, enabled = state.transport == Transport.Idle) { Text("+  Add track") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (canDrums) {
                 DropdownMenuItem(
