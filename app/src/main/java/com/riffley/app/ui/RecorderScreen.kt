@@ -280,8 +280,9 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     // A bass written from the chords sits right under the guitar it
                     // follows, with the chords (and Rewrite) below it.
                     val bass = state.part(state.bassTrack)
-                    if (bass != null) partTrack(bass)
-                    BassCard(state, actions)
+                    BassCard(state, actions) {
+                        if (bass != null) partTrack(bass)
+                    }
                     ChordCard(state, actions)
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
@@ -798,12 +799,17 @@ internal fun SwitchRow(title: String, caption: String?, checked: Boolean, onChan
 // ---------------------------------------------------------------- bits
 
 @Composable
-internal fun RCard(content: @Composable () -> Unit) {
+internal fun RCard(
+    trackHeader: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RiffleyShapes.card,
         colors = CardDefaults.cardColors(containerColor = Surface),
     ) {
+        // Give a track's mix buttons and note strip nearly the full width of a narrow phone.
+        if (trackHeader != null) Column(Modifier.padding(horizontal = Spacing.s)) { trackHeader() }
         Column(Modifier.padding(Spacing.sheetInset)) { content() }
     }
 }

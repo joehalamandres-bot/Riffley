@@ -35,6 +35,9 @@ object RiffleyShapes {
 
 /** Fixed component sizes. */
 object Sizes {
+    val controlHeight = 48.dp
+    val menuIcon = 18.dp
+    val hairline = 1.dp
     val beatDot = 76.dp
     val beatOutline = 2.dp
     val tempoButton = 48.dp
@@ -86,6 +89,7 @@ object FontSizes {
     val small = 14.sp
     val body = 16.sp
     val title = 22.sp
+    val dialogTitle = 28.sp
     val brand = 38.sp
     val brandTracking = (-1).sp
     val big = 40.sp

@@ -6,16 +6,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.BassStyle
 import com.riffley.app.data.Chord
@@ -41,6 +43,7 @@ import com.riffley.app.data.Scale
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyShapes
+import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
@@ -92,7 +95,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                 }
             }
             if (chords.detecting) {
-                CircularProgressIndicator(Modifier.padding(Spacing.xs), strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.padding(Spacing.xs), strokeWidth = Sizes.progressStroke)
             } else if (open) {
                 TextButton(
                     onClick = { if (chart?.edited == true) confirmFind = true else actions.findChords() },
@@ -116,7 +119,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                         Modifier
                             .weight(1f)
                             .border(
-                                width = if (barIndex == playingBar) 2.dp else 1.dp,
+                                width = if (barIndex == playingBar) Sizes.beatOutline else Sizes.hairline,
                                 color = if (barIndex == playingBar) Accent else SurfaceHigh,
                                 shape = RiffleyShapes.panel,
                             )
@@ -242,46 +245,76 @@ private fun rememberOpenPref(key: String): OpenPref {
  * go when there is none yet.
  */
 @Composable
-fun BassCard(state: RecorderUiState, actions: RecorderActions) {
+internal fun BassCard(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    track: @Composable () -> Unit,
+) {
     val chords = state.chords
-    val chart = chords.chart ?: return
-    if (!state.take.hasAudio || chart.isEmpty) return
+    val hasBass = state.bassTrack >= 0
+    val showStyles = state.take.hasAudio && chords.chart?.isEmpty == false
+    // Keep an existing track accessible while the chart is being recalculated.
+    if (!showStyles) {
+        if (hasBass) track()
+        return
+    }
+
     val idle = state.transport == Transport.Idle
     val playing = state.transport == Transport.Playing
-    val hasBass = state.bassTrack >= 0
-    var confirmRewrite by rememberSaveable { mutableStateOf(false) }
-    RCard {
-        Text(if (hasBass) "Bass style" else "Bass that follows the chords", fontWeight = FontWeight.Bold)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            for (style in BassStyle.entries) {
-                FilterChip(
-                    selected = chords.bassStyle == style,
-                    onClick = { actions.setBassStyle(style) },
-                    // Switchable while playing: the bass changes on the spot.
-                    enabled = idle || playing,
-                    label = { Text(style.label) },
-                )
-            }
+    var confirmRewrite by rememberSaveable(chords.bassPartId) { mutableStateOf(false) }
+    RCard(trackHeader = if (hasBass) track else null) {
+        if (hasBass) {
+            HorizontalDivider(color = SurfaceHigh)
+            Spacer(Modifier.height(Spacing.l))
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                // A bass changed by hand is only replaced after asking.
-                onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
-                enabled = idle || (hasBass && playing),
-            ) {
-                Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
-            }
-            Spacer(Modifier.weight(1f))
+        Text(if (hasBass) "Bass style" else "Bass that follows the chords", fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(Spacing.m))
+        BassStyles(chords.bassStyle, enabled = idle || playing, onSelect = actions::setBassStyle)
+        Spacer(Modifier.height(Spacing.m))
+        Button(
+            onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
+            enabled = idle || (hasBass && playing),
+            modifier = Modifier.fillMaxWidth(),
+            shape = RiffleyShapes.panel,
+        ) {
+            Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
         }
     }
-    if (confirmRewrite) {
+    if (confirmRewrite && hasBass) {
         AlertDialog(
             onDismissRequest = { confirmRewrite = false },
             title = { Text("Replace your bass changes?") },
             text = { Text("You changed the bass by hand. Rewriting it follows the chords again and replaces those changes. Undo brings them back.") },
-            confirmButton = { TextButton(onClick = { confirmRewrite = false; actions.writeBass() }) { Text("Replace") } },
+            confirmButton = {
+                TextButton(
+                    enabled = idle || playing,
+                    onClick = { confirmRewrite = false; actions.writeBass() },
+                ) { Text("Replace") }
+            },
             dismissButton = { TextButton(onClick = { confirmRewrite = false }) { Text("Keep mine") } },
         )
+    }
+}
+
+@Composable
+private fun BassStyles(selected: BassStyle, enabled: Boolean, onSelect: (BassStyle) -> Unit) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        for (pair in BassStyle.entries.chunked(2)) {
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                for (style in pair) {
+                    ChoiceKey(
+                        label = style.label,
+                        selected = selected == style,
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelect(style) },
+                    )
+                }
+            }
+        }
     }
 }
 
