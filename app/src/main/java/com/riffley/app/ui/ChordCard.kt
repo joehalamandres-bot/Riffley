@@ -22,10 +22,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.riffley.app.audio.Transport
@@ -59,19 +62,28 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
     var confirmForget by rememberSaveable { mutableStateOf(false) }
     var confirmRewrite by rememberSaveable { mutableStateOf(false) }
     var confirmDeleteCopies by rememberSaveable { mutableStateOf(false) }
+    val openPref = rememberOpenPref("chords_open")
+    var open by rememberSaveable { mutableStateOf(openPref.value) }
+    val toggle = {
+        open = !open
+        openPref.value = open
+        picked = -1
+    }
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            // Tap the heading to fold the card down to one line, or open it again.
+            Column(Modifier.weight(1f).clickable(role = Role.Button, onClick = toggle)) {
                 Text("Chords", fontWeight = FontWeight.Bold)
                 val sub = when {
                     chords.detecting -> "Listening to your guitar for chords…"
                     chart == null -> "No chords yet"
                     chart.isEmpty -> "No clear chords heard"
+                    !open -> chordSummary(chart)
                     else -> "Key: ${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
                 }
-                Text(sub, color = TextDim, fontSize = FontSizes.caption)
+                Text(sub, color = TextDim, fontSize = FontSizes.caption, maxLines = 1)
                 val st = state.settings
-                if (st.tuning != com.riffley.app.data.GuitarTuning.Standard || st.detune != 0 || st.capo > 0) {
+                if (open && st.tuning != com.riffley.app.data.GuitarTuning.Standard || st.detune != 0 || st.capo > 0) {
                     val parts = listOfNotNull(
                         st.tuning.label,
                         com.riffley.app.data.DETUNE_OPTIONS.firstOrNull { it.first == st.detune && st.detune != 0 }?.second,
@@ -82,14 +94,15 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             }
             if (chords.detecting) {
                 CircularProgressIndicator(Modifier.padding(Spacing.xs), strokeWidth = 2.dp)
-            } else {
+            } else if (open) {
                 TextButton(
                     onClick = { if (chart?.edited == true) confirmFind = true else actions.findChords() },
                     enabled = idle,
                 ) { Text("Listen again") }
             }
+            TextButton(onClick = toggle) { Text(if (open) "Hide" else "Show") }
         }
-        if (chart == null) return@RCard
+        if (chart == null || !open) return@RCard
 
         // The chart: four bars to a row, each bar split into its chords.
         val shownBars = if (state.songBars > 0) minOf(state.songBars, chart.barCount) else chart.barCount
@@ -236,6 +249,26 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** The chart's chords in order, repeats folded, for the folded card: "G · D · Em · C". */
+private fun chordSummary(chart: com.riffley.app.data.ChordChart): String {
+    val names = chart.spans.mapNotNull { it.chord?.name }
+        .fold(mutableListOf<String>()) { acc, n -> if (acc.lastOrNull() != n) acc.add(n); acc }
+    return if (names.size > 8) names.take(8).joinToString(" · ") + " …" else names.joinToString(" · ")
+}
+
+/** A card's open or folded state, remembered on this phone between launches. */
+private class OpenPref(private val prefs: android.content.SharedPreferences, private val key: String) {
+    var value: Boolean
+        get() = prefs.getBoolean(key, true)
+        set(v) { prefs.edit().putBoolean(key, v).apply() }
+}
+
+@Composable
+private fun rememberOpenPref(key: String): OpenPref {
+    val context = LocalContext.current
+    return remember(key) { OpenPref(context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE), key) }
 }
 
 /** Pick a root and a type for one chord, or split / join it. */

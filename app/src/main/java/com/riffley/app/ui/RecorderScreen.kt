@@ -226,14 +226,11 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onArm = actions::arm,
                         onPlayFrom = actions::setPlayFrom,
                     )
-                    BarsCard(state, actions)
-                    ChordCard(state, actions)
-                    if (state.drums.chosen != null) DrumCard(state, actions)
                     // Instrument tracks, each named after its sound ("Bass", "Piano 2"),
                     // with M, S and the record-arm dot in its header like the other tracks.
                     // One track's card is open at a time.
                     val names = state.partNames
-                    for (hum in state.parts) key(hum.index) {
+                    val partTrack: @Composable (HumUiState) -> Unit = { hum -> key(hum.index) {
                         val i = hum.index
                         val open = openPart == i
                         val hasContent = hum.hasContent
@@ -274,7 +271,15 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 onQuantize = { beats -> actions.quantizeNotes(i, beats) },
                             )
                         }
-                    }
+                    } }
+                    // A bass written from the chords sits right under the guitar it
+                    // follows, with the chords (and Rewrite) below it.
+                    val bass = state.part(state.bassTrack)
+                    if (bass != null) partTrack(bass)
+                    ChordCard(state, actions)
+                    BarsCard(state, actions)
+                    if (state.drums.chosen != null) DrumCard(state, actions)
+                    for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
                     if (state.transport == Transport.Idle) {
                         AddTrackButton(
                             state,
