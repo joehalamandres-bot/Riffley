@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,13 +29,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.window.Dialog
 import com.riffley.app.BuildConfig
-import com.riffley.app.data.SOUND_CREDITS
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.SOUND_CREDITS
+import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.Cream
 import com.riffley.app.ui.theme.FontSizes
+import com.riffley.app.ui.theme.RiffleyFonts
+import com.riffley.app.ui.theme.RiffleyShapes
+import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
+import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import java.text.DateFormat
 import java.util.Date
@@ -78,13 +95,7 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
                 enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting,
             ) { Text(if (state.exporting) "Mixing…" else "Share") }
         }
-        // Which build this is (PR number or main, and commit), for phone testing.
-        // Tapping it opens About, which holds the sound credits.
-        Text(
-            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME} · About",
-            color = TextDim, fontSize = FontSizes.small,
-            modifier = Modifier.clickable { about = true }.padding(horizontal = Spacing.s, vertical = Spacing.xs),
-        )
+        BuildLine { about = true }
     }
     if (about) AboutDialog(onDismiss = { about = false })
     if (saving) {
@@ -170,24 +181,66 @@ private fun NameDialog(title: String, initial: String, onDone: (String) -> Unit,
     )
 }
 
-/**
- * About: version and the credits the sample licences ask for. The piano is
- * CC BY 3.0 and the drum grooves CC BY 4.0, so these must stay reachable here.
- */
+@Composable
+internal fun BuildLine(onAbout: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Sizes.controlHeight)
+            .clickable(role = Role.Button, onClickLabel = "Open About", onClick = onAbout)
+            .padding(horizontal = Spacing.s),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME}",
+            modifier = Modifier.weight(1f), color = TextDim, fontSize = FontSizes.caption,
+        )
+        Text("About ›", color = Accent, fontSize = FontSizes.small, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 private fun AboutDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("About Riffley") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_LABEL})", color = TextDim, fontSize = FontSizes.small)
-                Text("Sounds", fontWeight = FontWeight.Bold)
-                Text(SOUND_CREDITS, fontSize = FontSizes.small)
-                Text("Drums", fontWeight = FontWeight.Bold)
-                Text(DRUM_CREDITS, fontSize = FontSizes.small)
+    Dialog(onDismissRequest = onDismiss) { AboutPanel(onDismiss) }
+}
+
+/** Keep Close in reach even when the licence text needs to scroll. */
+@Composable
+internal fun AboutPanel(onDismiss: () -> Unit) {
+    Surface(shape = RiffleyShapes.card, color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.xxl)) {
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    .padding(vertical = Spacing.xxl),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xl),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    Text(
+                        "About Riffley", color = Cream, fontFamily = RiffleyFonts.display,
+                        fontSize = FontSizes.dialogTitle, fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic, modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        "Version ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_LABEL}",
+                        color = TextDim, fontSize = FontSizes.small,
+                    )
+                }
+                HorizontalDivider(color = SurfaceHigh)
+                CreditSection("Sounds", SOUND_CREDITS)
+                CreditSection("Drums", DRUM_CREDITS)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+            HorizontalDivider(color = SurfaceHigh)
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Close") }
+        }
+    }
+}
+
+@Composable
+private fun CreditSection(title: String, credit: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Text(
+            title, color = Accent, fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(credit, color = Cream, style = MaterialTheme.typography.bodyLarge)
+    }
 }

@@ -2,18 +2,25 @@
 
 package com.riffley.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -22,34 +29,36 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.ChordShape
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
-import com.riffley.app.data.TrackFx
 import com.riffley.app.data.NOTE_NAMES
-import com.riffley.app.data.QUANTIZE_LENGTHS
 import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.PlayedNote
+import com.riffley.app.data.QUANTIZE_LENGTHS
 import com.riffley.app.data.Scale
+import com.riffley.app.data.Sound
+import com.riffley.app.data.TrackFx
 import com.riffley.app.data.noteName
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyFonts
+import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
-import com.riffley.app.data.ChordShape
-import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.max
 import kotlin.math.min
@@ -104,28 +113,7 @@ fun HumTestCard(
                 )
             }
         }
-        if (s.sound.canChord) {
-            // Harmony: each note becomes a chord in the key. Below tune keeps the
-            // hummed note on top (chord under it); Above tune builds up from it.
-            Label("Harmony")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                FilterChip(
-                    selected = !s.chords,
-                    onClick = { onChange { it.copy(chords = false) } },
-                    label = { Text("Off") },
-                )
-                FilterChip(
-                    selected = s.chords && s.chordShape == ChordShape.OnTop,
-                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.OnTop) } },
-                    label = { Text("Below tune") },
-                )
-                FilterChip(
-                    selected = s.chords && s.chordShape == ChordShape.Root,
-                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.Root) } },
-                    label = { Text("Above tune") },
-                )
-            }
-        }
+        HarmonyRow(s, onChange)
         // The key comes before humming too: the notes are snapped to it as they come in.
         Label("Key")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
@@ -294,5 +282,34 @@ private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
+    }
+}
+
+@Composable
+internal fun HarmonyRow(settings: HumSettings, onChange: ((HumSettings) -> HumSettings) -> Unit) {
+    AnimatedVisibility(
+        visible = settings.sound.canChord,
+        enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(160)),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(160)),
+    ) {
+        Column(Modifier.padding(bottom = Spacing.m)) {
+            Label("Harmony")
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()
+                    .background(Background, RiffleyShapes.card).padding(Spacing.xxs),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+            ) {
+                ChoiceKey("Off", !settings.chords, Modifier.weight(0.62f)) {
+                    onChange { it.copy(chords = false) }
+                }
+                // OnTop keeps the hummed note on top of the chord.
+                ChoiceKey("Below tune", settings.chords && settings.chordShape == ChordShape.OnTop, Modifier.weight(1f)) {
+                    onChange { it.copy(chords = true, chordShape = ChordShape.OnTop) }
+                }
+                ChoiceKey("Above tune", settings.chords && settings.chordShape == ChordShape.Root, Modifier.weight(1f)) {
+                    onChange { it.copy(chords = true, chordShape = ChordShape.Root) }
+                }
+            }
+        }
     }
 }

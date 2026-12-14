@@ -2,9 +2,10 @@
 
 package com.riffley.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,11 +14,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -31,7 +38,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.riffley.app.data.CompType
 import com.riffley.app.data.DelayType
@@ -39,10 +49,13 @@ import com.riffley.app.data.FxLabels
 import com.riffley.app.data.Lane
 import com.riffley.app.data.ReverbType
 import com.riffley.app.data.TrackFx
+import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.Cream
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
 import com.riffley.app.ui.theme.Surface
+import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 
 /**
@@ -89,43 +102,54 @@ private fun SoundSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Surface,
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.xl).navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("$title sound", fontWeight = FontWeight.Bold, fontSize = FontSizes.title, modifier = Modifier.weight(1f))
-                if (!isDefault) TextButton(onClick = onReset) { Text("Back to default") }
-            }
-            Spacer(Modifier.height(Spacing.m))
+        SoundPanel(title, fx, isDefault, onChange, onReset)
+    }
+}
 
-            FxSlider("Reverb", fx.room, 0f..1f, FxLabels.percent(fx.room),
-                type = { TypePicker(fx.reverbType, ReverbType.entries, { it.label }) { onChange(fx.copy(reverbType = it)) } },
-            ) { onChange(fx.copy(room = it)) }
-            FxSlider("Delay", fx.echo, 0f..1f, FxLabels.percent(fx.echo),
-                type = { TypePicker(fx.delayType, DelayType.entries, { it.label }) { onChange(fx.copy(delayType = it)) } },
-            ) { onChange(fx.copy(echo = it)) }
-            FxSlider("Pan", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
-                snapTo = 0f) { onChange(fx.copy(pan = it)) }
-            FxSlider("Compression", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut),
-                type = { TypePicker(fx.compType, CompType.entries, { it.label }) { onChange(fx.copy(compType = it)) } },
-            ) { onChange(fx.copy(evenOut = it)) }
-
-            Spacer(Modifier.height(Spacing.m))
-            Text("EQ", fontWeight = FontWeight.Bold)
-            val db = -TrackFx.MAX_DB..TrackFx.MAX_DB
-            FxSlider("Bass", fx.bass, db, FxLabels.db(fx.bass), snapTo = 0f) {
-                onChange(fx.copy(bass = it))
-            }
-            FxSlider("Middle", fx.middle, db, FxLabels.db(fx.middle), snapTo = 0f) {
-                onChange(fx.copy(middle = it))
-            }
-            FxSlider("Treble", fx.treble, db, FxLabels.db(fx.treble), snapTo = 0f) {
-                onChange(fx.copy(treble = it))
-            }
-            Spacer(Modifier.height(Spacing.xl))
+@Composable
+internal fun SoundPanel(
+    title: String,
+    fx: TrackFx,
+    isDefault: Boolean,
+    onChange: (TrackFx) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.xl).navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        Row(Modifier.heightIn(min = Sizes.controlHeight), verticalAlignment = Alignment.CenterVertically) {
+            Text("$title sound", fontWeight = FontWeight.Bold, fontSize = FontSizes.title, modifier = Modifier.weight(1f))
+            if (!isDefault) TextButton(onClick = onReset) { Text("Back to default") }
         }
+        Spacer(Modifier.height(Spacing.m))
+
+        FxSlider("Reverb", fx.room, 0f..1f, FxLabels.percent(fx.room),
+            type = { TypePicker(fx.reverbType, ReverbType.entries, { it.label }) { onChange(fx.copy(reverbType = it)) } },
+        ) { onChange(fx.copy(room = it)) }
+        FxSlider("Delay", fx.echo, 0f..1f, FxLabels.percent(fx.echo),
+            type = { TypePicker(fx.delayType, DelayType.entries, { it.label }) { onChange(fx.copy(delayType = it)) } },
+        ) { onChange(fx.copy(echo = it)) }
+        FxSlider("Pan", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
+            snapTo = 0f) { onChange(fx.copy(pan = it)) }
+        FxSlider("Compression", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut),
+            type = { TypePicker(fx.compType, CompType.entries, { it.label }) { onChange(fx.copy(compType = it)) } },
+        ) { onChange(fx.copy(evenOut = it)) }
+
+        Spacer(Modifier.height(Spacing.m))
+        Text("EQ", fontWeight = FontWeight.Bold)
+        val db = -TrackFx.MAX_DB..TrackFx.MAX_DB
+        FxSlider("Bass", fx.bass, db, FxLabels.db(fx.bass), snapTo = 0f) {
+            onChange(fx.copy(bass = it))
+        }
+        FxSlider("Middle", fx.middle, db, FxLabels.db(fx.middle), snapTo = 0f) {
+            onChange(fx.copy(middle = it))
+        }
+        FxSlider("Treble", fx.treble, db, FxLabels.db(fx.treble), snapTo = 0f) {
+            onChange(fx.copy(treble = it))
+        }
+        Spacer(Modifier.height(Spacing.xl))
     }
 }
 
@@ -146,14 +170,15 @@ private fun FxSlider(
 ) {
     val span = range.endInclusive - range.start
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label)
-            if (type != null) {
-                Spacer(Modifier.width(Spacing.s))
-                type()
-            }
-            Spacer(Modifier.weight(1f))
-            Text(valueText, fontSize = FontSizes.caption)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = Sizes.controlHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Text(label, fontWeight = FontWeight.SemiBold, fontSize = FontSizes.small)
+            // Measure the value first so a long type can wrap without displacing it.
+            Box(Modifier.weight(1f)) { type?.invoke() }
+            Text(valueText, color = TextDim, fontSize = FontSizes.caption)
         }
         Slider(
             value = value,
@@ -163,15 +188,41 @@ private fun FxSlider(
     }
 }
 
-/** The current type as a tappable "Hall ▾" that opens a drop-down of all of them. */
+/** The visible pill is compact, but the full height of its row accepts taps. */
 @Composable
 private fun <T> TypePicker(current: T, all: List<T>, label: (T) -> String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }) { Text("${label(current)} ▾") }
+        Box(
+            Modifier.clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Choose type") { open = true }
+                .heightIn(min = Sizes.controlHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.background(SurfaceHigh, CircleShape)
+                    .padding(start = Spacing.l, end = Spacing.m, top = Spacing.s, bottom = Spacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                Text(
+                    label(current), modifier = Modifier.weight(1f, fill = false),
+                    color = Cream, fontWeight = FontWeight.Medium, fontSize = FontSizes.small,
+                )
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(Sizes.menuIcon), tint = Accent)
+            }
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (t in all) {
-                DropdownMenuItem(text = { Text(label(t)) }, onClick = { open = false; onPick(t) })
+            for (item in all) {
+                val active = item == current
+                DropdownMenuItem(
+                    text = { Text(label(item), color = if (active) Accent else Cream) },
+                    trailingIcon = {
+                        if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Accent)
+                    },
+                    modifier = Modifier.semantics { selected = active },
+                    onClick = { open = false; onPick(item) },
+                )
             }
         }
     }
