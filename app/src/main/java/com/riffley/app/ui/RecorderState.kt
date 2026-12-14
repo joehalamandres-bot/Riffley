@@ -56,8 +56,11 @@ data class RecorderUiState(
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
-    /** The track Record records onto (DAW-style record arm): Guitar or an instrument track ([Lane.Part]). */
-    val armed: Lane = Lane.Guitar,
+    /**
+     * The track Record records onto (DAW-style record arm): Guitar or an instrument
+     * track ([Lane.Part]). Null = nothing armed: the mic is closed and Record is greyed out.
+     */
+    val armed: Lane? = Lane.Guitar,
     /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
     val continueTake: Boolean = false,
     /** The bar (from 1) a continued take starts at: the first bar after the take. */
