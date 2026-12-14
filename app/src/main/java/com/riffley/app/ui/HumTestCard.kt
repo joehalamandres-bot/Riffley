@@ -100,21 +100,25 @@ fun HumTestCard(
             }
         }
         if (s.sound.canChord) {
+            // Harmony: each note becomes a chord in the key. Below tune keeps the
+            // hummed note on top (chord under it); Above tune builds up from it.
+            Label("Harmony")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                 FilterChip(
-                    selected = s.chords,
-                    onClick = { onChange { it.copy(chords = !it.chords) } },
-                    label = { Text("Chords") },
+                    selected = !s.chords,
+                    onClick = { onChange { it.copy(chords = false) } },
+                    label = { Text("Off") },
                 )
-                if (s.chords) {
-                    ChordShape.entries.forEach { shape ->
-                        FilterChip(
-                            selected = s.chordShape == shape,
-                            onClick = { onChange { it.copy(chordShape = shape) } },
-                            label = { Text(shape.label) },
-                        )
-                    }
-                }
+                FilterChip(
+                    selected = s.chords && s.chordShape == ChordShape.OnTop,
+                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.OnTop) } },
+                    label = { Text("Below tune") },
+                )
+                FilterChip(
+                    selected = s.chords && s.chordShape == ChordShape.Root,
+                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.Root) } },
+                    label = { Text("Above tune") },
+                )
             }
         }
         if (hasNotes) {

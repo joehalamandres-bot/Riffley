@@ -285,8 +285,8 @@ JNI_FN(void, nativeLoadInstrumentZone)(JNIEnv* env, jobject, jlong h, jint instr
     zone.data.resize(static_cast<size_t>(env->GetArrayLength(samples)));
     env->GetFloatArrayRegion(samples, 0, static_cast<jsize>(zone.data.size()), zone.data.data());
     EngineCore& core = engine(h)->core();
+    // No stop: a zone becomes visible to the audio thread only once complete.
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
     core.instrument(instrument).addZone(std::move(zone));
 }
 
@@ -378,6 +378,25 @@ JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatAr
     const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
     riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
     core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(inst), core.sampleRate(), sampler);
+}
+
+// New notes (or sound) for a track while it plays: no stop, see NoteTrack::queueNotes.
+JNI_FN(void, nativeQueueNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
+    if (!validTrack(track)) return;
+    EngineCore& core = engine(h)->core();
+    const jsize n = env->GetArrayLength(notes) / 3;
+    std::vector<float> raw(static_cast<size_t>(n) * 3);
+    env->GetFloatArrayRegion(notes, 0, n * 3, raw.data());
+    std::vector<riffley::Note> out;
+    const double rate = core.sampleRate();
+    for (jsize i = 0; i < n; ++i) {
+        const int64_t start = std::llround(raw[i * 3] * rate);
+        const int64_t end = std::llround(raw[i * 3 + 1] * rate);
+        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(raw[i * 3 + 2]))});
+    }
+    const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
+    riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
+    core.notes(track).queueNotes(std::move(out), static_cast<riffley::Instrument>(inst), sampler);
 }
 
 // After a hum take on rawTrack: removes the playback, writes the cleaned

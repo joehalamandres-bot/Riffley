@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -8,8 +9,9 @@ namespace riffley {
 
 // A sampled instrument: recorded notes ("zones") at a few pitches and up to
 // two dynamics. A note is played from the zone with the nearest root, pitched
-// by resampling. Zones are loaded on the control thread while the engine is
-// stopped; the audio thread only reads them.
+// by resampling. Zones are added on the control thread, also while playing
+// (a sound picked mid-song): each goes into a fixed slot before the count
+// that makes it visible to the audio thread, which only reads them.
 class SampledInstrument {
 public:
     struct Zone {
@@ -19,9 +21,9 @@ public:
         std::vector<float> data;  // mono
     };
 
+    static constexpr int kMaxZones = 64;
     void addZone(Zone zone);
-    void clear() { mZones.clear(); }
-    bool empty() const { return mZones.empty(); }
+    bool empty() const { return mCount.load(std::memory_order_acquire) == 0; }
     // The zone for a pitch at a velocity (0..1), or nullptr if none loaded.
     const Zone* pick(int pitch, float velocity) const;
 
@@ -31,7 +33,8 @@ public:
     float releaseSeconds = 0.2f;
 
 private:
-    std::vector<Zone> mZones;
+    std::array<Zone, kMaxZones> mZones{};
+    std::atomic<int> mCount{0};
 };
 
 // One playing note of a sampled instrument.

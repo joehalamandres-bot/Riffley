@@ -1130,8 +1130,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             s.settings.bpm, p.settings.octaveShift,
         )
         updatePart(part) { it.copy(notes = notes) }
-        // Changing the notes stops the transport, so wait until it is idle.
-        if (s.transport == Transport.Idle) applyNotesToEngine(part) else notesDirty += part
+        // While playing, the new notes (or sound) take over at once; while
+        // recording, setting notes would stop the take, so wait until idle.
+        when (s.transport) {
+            Transport.Idle -> applyNotesToEngine(part)
+            Transport.Playing -> applyNotesToEngine(part, live = true)
+            else -> notesDirty += part
+        }
     }
 
     private fun reshapeAllNotes() {
@@ -1184,22 +1189,34 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         humStores[part].saveSettings(next)
     }
 
-    private fun applyNotesToEngine(part: Int) {
+    /** [live]: the transport is playing; swap the notes in without stopping it. */
+    private fun applyNotesToEngine(part: Int, live: Boolean = false) {
         notesDirty -= part
         val p = _state.value.part(part)
         if (p == null) {
-            engine.setNotes(Slots.notes(part), FloatArray(0), 0)
+            if (live) { engine.queueNotes(Slots.notes(part), FloatArray(0), 0); notesDirty += part }
+            else engine.setNotes(Slots.notes(part), FloatArray(0), 0)
             return
         }
         val h = p.settings
         val sound = h.sound
         val played = if (sound.canChord && h.chords) Chords.build(p.notes, h.keyRoot, h.scale, h.chordShape) else p.notes
-        engine.setNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
+        if (live) {
+            engine.queueNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
+            // Set them once more after the stop, so the song's length fits the new notes exactly.
+            notesDirty += part
+        } else {
+            engine.setNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
+        }
         if (sound.folder != null && sound !in loadedSounds) {
-            // Load the samples once, then set the notes again (the synth stands in meanwhile).
+            // Load the samples once (playing on meanwhile), then set the notes again.
             viewModelScope.launch {
                 if (!loadSound(sound)) return@launch
-                if (_state.value.transport == Transport.Idle) applyNotesToEngine(part) else notesDirty += part
+                when (_state.value.transport) {
+                    Transport.Idle -> applyNotesToEngine(part)
+                    Transport.Playing -> applyNotesToEngine(part, live = true)
+                    else -> notesDirty += part
+                }
             }
         }
     }
@@ -1776,7 +1793,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun writeBass(undoMeta: ChordMeta) {
         val s = _state.value
         val chart = s.chords.chart ?: return
-        if (!idle()) return
+        // While playing, a bass track that is already there is rewritten live
+        // (a new track needs the transport stopped).
+        val live = s.transport == Transport.Playing && s.bassTrack >= 0
+        if (!live && !idle()) return
         val notes = bassFor(chart)
         if (notes.isEmpty()) {
             _state.update { it.copy(message = "No chords to follow yet.") }
