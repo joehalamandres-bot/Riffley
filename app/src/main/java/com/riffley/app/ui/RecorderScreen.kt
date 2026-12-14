@@ -574,7 +574,11 @@ private fun TrackLane(
                 view = view, onView = setView, onPlayFrom = onPlayFrom,
             )
         }
-        if (details || recording || state.inputLevel >= 0.98f) {
+        // The "Too loud" meter pops up by itself only when nothing is playing. During
+        // playback the phone's mic hears its own speaker, and every loud drum hit
+        // would make the meter flick in and out and shove the page up and down.
+        val clippingAlert = state.transport == Transport.Idle && state.inputLevel >= 0.98f
+        if (details || recording || clippingAlert) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
         }
