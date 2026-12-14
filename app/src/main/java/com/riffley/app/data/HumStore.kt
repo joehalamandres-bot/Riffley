@@ -19,8 +19,6 @@ data class HumSettings(
     val hearRawHum: Boolean = false,
     /** Remove the playback from the mic with Riffley's own echo canceller. */
     val removeEcho: Boolean = true,
-    /** Record the hum in voice-call mode, which turns on the phone's own echo canceller. */
-    val phoneEchoCancel: Boolean = false,
     /**
      * This track's own id, new for every track made (0 = not given one yet).
      * Slots are reused, so links to a track (the written bass) check this too.
@@ -59,7 +57,6 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
         hearCleanHum = false,
         hearRawHum = false,
         removeEcho = true,
-        phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
         partId = prefs.getLong("partId", 0L),
         keyFromChords = prefs.getBoolean("keyFromChords", true),
     )
@@ -76,7 +73,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
             .putBoolean("hearCleanHum", s.hearCleanHum)
             .putBoolean("hearRawHum", s.hearRawHum)
             .putBoolean("removeEcho", s.removeEcho)
-            .putBoolean("phoneEchoCancel", s.phoneEchoCancel)
+            .remove("phoneEchoCancel")  // voice-call mic mode is gone: guitar removal is automatic
             .putLong("partId", s.partId)
             .putBoolean("keyFromChords", s.keyFromChords)
             .apply()

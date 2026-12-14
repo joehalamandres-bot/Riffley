@@ -321,7 +321,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     fun startEngine(micPermission: Boolean) {
         this.micPermission = micPermission
-        val ok = engine.start(withInput = micPermission, phoneEchoCancel = phoneEchoCancel())
+        val ok = engine.start(withInput = micPermission)
         val mic = ok && engine.hasInput
         _state.update {
             it.copy(
@@ -336,10 +336,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         startPolling()
     }
-
-    /** Voice-call mic mode (the phone's own echo canceller): one setting for the whole idea. */
-    private fun phoneEchoCancel(): Boolean =
-        _state.value.parts.firstOrNull()?.settings?.phoneEchoCancel ?: humStores[0].loadSettings().phoneEchoCancel
 
     fun stopEngine() {
         pollJob?.cancel()
@@ -1036,20 +1032,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         applyMutes()
         if (next.removeEcho != before.removeEcho && p.hasTake) analyseHum(part)
-        if (next.phoneEchoCancel != before.phoneEchoCancel) {
-            // One mic mode for the whole idea: every track follows.
-            for (other in _state.value.parts) {
-                if (other.index == part) continue
-                val o = other.settings.copy(phoneEchoCancel = next.phoneEchoCancel)
-                updatePart(other.index) { it.copy(settings = o) }
-                humStores[other.index].saveSettings(o)
-            }
-            if (_state.value.transport == Transport.Idle) {
-                // Reopen the mic in (or out of) voice-call mode.
-                engine.stop()
-                startEngine(micPermission)
-            }
-        }
     }
 
     override fun guessKey(part: Int) {

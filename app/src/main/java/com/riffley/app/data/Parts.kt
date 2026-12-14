@@ -54,7 +54,6 @@ object Parts {
         val base = HumSettings(sound = sound, partId = partId)
         return if (like == null) base else base.copy(
             keyRoot = like.keyRoot, scale = like.scale, keyFromChords = like.keyFromChords, quantizeBeats = like.quantizeBeats,
-            phoneEchoCancel = like.phoneEchoCancel,
         )
     }
 }

@@ -28,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
-import com.riffley.app.data.Leak
 import com.riffley.app.data.Lane
 import com.riffley.app.data.TrackFx
 import com.riffley.app.data.NOTE_NAMES
@@ -272,21 +271,6 @@ fun HumTestCard(
                     }
                 }
                 Spacer(Modifier.height(Spacing.xs))
-            }
-        }
-        // No permanent clean-up switch: offer the phone's extra clean-up only
-        // when the guitar seems to have crept into the notes.
-        val leak = analysis != null && !s.phoneEchoCancel && !hum.analysing &&
-            Leak.guitarCreptIn(analysis.notes, analysis.echoCancelled, analysis.echoReductionDb)
-        if (leak) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Guitar crept in.", color = TextDim, fontSize = FontSizes.small, modifier = Modifier.weight(1f))
-                TextButton(onClick = { onChange { it.copy(phoneEchoCancel = true) } }) { Text("Try extra clean-up") }
-            }
-        } else if (s.phoneEchoCancel) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Extra clean-up is on for your next hums.", color = TextDim, fontSize = FontSizes.small, modifier = Modifier.weight(1f))
-                TextButton(onClick = { onChange { it.copy(phoneEchoCancel = false) } }) { Text("Turn off") }
             }
         }
     }
