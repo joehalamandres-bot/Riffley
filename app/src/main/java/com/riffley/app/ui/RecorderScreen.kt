@@ -274,6 +274,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 onDeleteNote = { n -> actions.deleteNote(i, n) },
                                 onEvenVelocities = { actions.evenNoteVelocities(i) },
                                 onQuantize = { beats -> actions.quantizeNotes(i, beats) },
+                                onPlayFrom = actions::setPlayFrom,
                             )
                         }
                     } }

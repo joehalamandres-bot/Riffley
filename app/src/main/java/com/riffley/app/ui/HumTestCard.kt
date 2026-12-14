@@ -78,6 +78,8 @@ fun HumTestCard(
     /** All notes back at one velocity. */
     onEvenVelocities: () -> Unit,
     onQuantize: (Double) -> Unit,
+    /** Tap empty space on the note graph: Play starts there. */
+    onPlayFrom: (Double) -> Unit = {},
 ) {
     val s = hum.settings
     val analysis = hum.analysis
@@ -204,6 +206,7 @@ fun HumTestCard(
                     onEditNote(i, n)
                     picked = -1
                 },
+                onPlayFrom = onPlayFrom,
             )
             if (selected >= 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
