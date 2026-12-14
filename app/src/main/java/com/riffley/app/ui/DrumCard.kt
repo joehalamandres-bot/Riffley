@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.Lane
@@ -85,7 +86,8 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
         } else if (chosen != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
-                if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
+                // Greyed out while playing rather than hidden, so the card keeps its height.
+                TextButton(onClick = actions::removeDrums, enabled = state.transport == Transport.Idle) { Text("Remove") }
             }
             VolumeRow(state.mix, Lane.Drums, actions::setVolume)
             SoundRow(state, Lane.Drums, soundTitle(Lane.Drums), actions::setEffects, actions::resetEffects)
@@ -224,6 +226,9 @@ private fun GrooveRow(groove: GrooveUi, playing: Boolean, actions: RecorderActio
                 if (playing) "Previewing with your song" else "Drummer ${groove.drummer}  ·  played at ${groove.originalBpm} BPM",
                 color = TextDim,
                 fontSize = FontSizes.caption,
+                // One line either way, so starting a preview doesn't change the row's height.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         TextButton(onClick = { actions.useGroove(groove.id) }) { Text("Add") }

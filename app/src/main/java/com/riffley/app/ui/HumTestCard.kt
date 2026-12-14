@@ -145,9 +145,10 @@ fun HumTestCard(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (idle && !hum.analysing) {
-                if (hasNotes || hum.hasTake) TextButton(onClick = onDelete) { Text("Delete") }
-                else TextButton(onClick = onCancel) { Text("Cancel") }
+            // Greyed out while playing rather than hidden, so the card keeps its height.
+            if (!hum.analysing) {
+                if (hasNotes || hum.hasTake) TextButton(onClick = onDelete, enabled = idle) { Text("Delete") }
+                else TextButton(onClick = onCancel, enabled = idle) { Text("Cancel") }
             }
         }
 
