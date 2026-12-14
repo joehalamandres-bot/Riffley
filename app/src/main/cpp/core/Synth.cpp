@@ -66,6 +66,12 @@ void NoteTrack::takeQueued(int64_t songFrame) {
         // them go; the synth fades in on the new note.
         if (mSampler != nullptr && next->sampler == nullptr) {
             for (SamplerVoice& v : mVoices) v = SamplerVoice{};
+        } else if (mSampler != nullptr && next->sampler != mSampler) {
+            // Sampled -> another sampled sound: let go of the old notes (they fade with
+            // the new sound's release). Left held they would be looped or cut by the
+            // new sound's settings (e.g. a plucked bass bounced back and forth like a
+            // sustained synth bass), which is heard as rumble.
+            for (SamplerVoice& v : mVoices) if (v.active) v.end = 0;
         }
         mEnv = 0.0f;
         mAttacking = false;

@@ -1214,7 +1214,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val h = p.settings
         val sound = h.sound
         val played = if (sound.canChord && h.chords) Chords.build(p.notes, h.keyRoot, h.scale, h.chordShape) else p.notes
-        if (live) {
+        if (live && sound.folder != null && sound !in loadedSounds) {
+            // The new sound's samples are still loading: swapping to it now would play the
+            // few zones loaded so far, pitched far from where they were recorded (rumble and
+            // wrong notes). Keep the old sound going and swap once it is complete (below).
+            notesDirty += part
+        } else if (live) {
             engine.queueNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
             // Set them once more after the stop, so the song's length fits the new notes exactly.
             notesDirty += part
