@@ -40,6 +40,8 @@ interface RecorderActions {
 
     // Guitar take
     fun deleteTake()
+    /** Take bars [fromBar]..[toBar] (1-based, inclusive) out; every track follows, later bars move up. Undo puts them back. */
+    fun deleteBars(fromBar: Int, toBar: Int)
     /** Move the end of the take to the bar line nearest [seconds]. */
     fun trimAt(seconds: Double)
     /** Take the cut off, so the whole take plays (can itself be undone). */
@@ -65,9 +67,15 @@ interface RecorderActions {
     /** A pad was pressed. Call on touch-down, not release, so the timing is right. */
     fun tapDrum(pad: DrumPad)
     fun clearDrumTaps()
-    /** Play the song with this groove on the drum track, to try it. */
+    /**
+     * Preview: play the song with this groove on the drum track (or the
+     * groove alone before there is a take), to try it before adding it.
+     * Pressing it again while it plays stops it. Nothing changes until [useGroove].
+     */
     fun auditionGroove(id: Int)
-    /** Put this groove on the drum track (it loops to fill the song). */
+    /** Show grooves of this style (a label from [DrumUiState.styles]) to preview, no tapping needed. */
+    fun browseDrumStyle(style: String)
+    /** Add this groove to the drum track (it loops to fill the song). */
     fun useGroove(id: Int)
     fun closeDrumFinder()
     fun removeDrums()
@@ -76,6 +84,11 @@ interface RecorderActions {
     fun updateHum(change: (HumSettings) -> HumSettings)
     fun guessKey()
     fun deleteHum()
+    /** Replace note [index] of the melody after a drag in the graph. */
+    fun editNote(index: Int, note: com.riffley.app.data.PlayedNote)
+    fun deleteNote(index: Int)
+    /** Line the melody's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
+    fun quantizeNotes(beats: Double)
 
     /** Guitar: Record adds bars at the end of the take (on) or records a new take (off). */
     fun setContinueTake(on: Boolean)

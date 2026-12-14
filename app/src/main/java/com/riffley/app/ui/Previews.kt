@@ -21,6 +21,7 @@ object NoOpActions : RecorderActions {
     override fun tapDrum(pad: com.riffley.app.data.DrumPad) {}
     override fun clearDrumTaps() {}
     override fun auditionGroove(id: Int) {}
+    override fun browseDrumStyle(style: String) {}
     override fun useGroove(id: Int) {}
     override fun closeDrumFinder() {}
     override fun removeDrums() {}
@@ -38,6 +39,7 @@ object NoOpActions : RecorderActions {
     override fun setLatencyOffset(ms: Int) {}
     override fun setMicGain(db: Int) {}
     override fun deleteTake() {}
+    override fun deleteBars(fromBar: Int, toBar: Int) {}
     override fun trimAt(seconds: Double) {}
     override fun undoTrim() {}
     override fun undo() {}
@@ -45,6 +47,9 @@ object NoOpActions : RecorderActions {
     override fun updateHum(change: (HumSettings) -> HumSettings) {}
     override fun guessKey() {}
     override fun deleteHum() {}
+    override fun editNote(index: Int, note: com.riffley.app.data.PlayedNote) {}
+    override fun deleteNote(index: Int) {}
+    override fun quantizeNotes(beats: Double) {}
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}

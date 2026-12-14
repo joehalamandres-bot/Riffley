@@ -27,6 +27,7 @@ data class HumSettings(
 class HumStore(context: Context, songId: String = "current") {
     private val prefs = context.getSharedPreferences("hum_$songId", Context.MODE_PRIVATE)
     private val file = File(context.filesDir, "songs/$songId/hum.txt")
+    private val notesFile = File(context.filesDir, "songs/$songId/notes.txt")
 
     fun loadSettings() = HumSettings(
         keyRoot = prefs.getInt("keyRoot", 0),
@@ -37,9 +38,12 @@ class HumStore(context: Context, songId: String = "current") {
             else Sound.fromEngineIndex(prefs.getInt("instrument", 3)),
         chords = prefs.getBoolean("chords", false),
         chordShape = ChordShape.entries.getOrElse(prefs.getInt("chordShape", 0)) { ChordShape.OnTop },
-        hearCleanHum = prefs.getBoolean("hearCleanHum", false),
-        hearRawHum = prefs.getBoolean("hearRawHum", false),
-        removeEcho = prefs.getBoolean("removeEcho", true),
+        // The listen-under-the-notes test aids and the echo-removal switch are
+        // no longer in the UI: always load them as off, off, on (an old test
+        // setting must not stay stuck).
+        hearCleanHum = false,
+        hearRawHum = false,
+        removeEcho = true,
         phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
     )
 
@@ -85,7 +89,30 @@ class HumStore(context: Context, songId: String = "current") {
         HumAnalysis(notes, h[0].toDouble(), track.toFloatArray(), h[1].toFloat(), h[2].toFloat(), h[3] == "1")
     }.getOrNull()
 
+    /** Where hand-edited notes are saved (for backups). Absent when the notes are as made from the hum. */
+    fun notesFile(): File = notesFile
+
+    /** Saves hand-edited notes, one "start end midi" line each; null forgets them. */
+    fun saveNotes(notes: List<PlayedNote>?) {
+        if (notes == null) {
+            notesFile.delete()
+            return
+        }
+        notesFile.parentFile?.mkdirs()
+        notesFile.writeText(notes.joinToString("") { "${it.start} ${it.end} ${it.midi}\n" })
+    }
+
+    /** Hand-edited notes, or null when there are none (use the notes made from the hum). */
+    fun loadNotes(): List<PlayedNote>? = runCatching {
+        if (!notesFile.exists()) return null
+        notesFile.readLines().filter { it.isNotBlank() }.map { line ->
+            val p = line.split(' ')
+            PlayedNote(p[0].toDouble(), p[1].toDouble(), p[2].toInt())
+        }
+    }.getOrNull()
+
     fun clear() {
         file.delete()
+        notesFile.delete()
     }
 }

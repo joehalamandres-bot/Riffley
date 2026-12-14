@@ -4,6 +4,8 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
+import com.riffley.app.data.LiveNote
+import com.riffley.app.data.LivePitch
 import com.riffley.app.data.Mix
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -97,6 +99,12 @@ data class DrumUiState(
     val chosen: GrooveUi? = null,
     /** The song isn't in 4/4: the library only has 4/4 grooves. */
     val needsFourFour: Boolean = false,
+    /** Styles to browse without tapping ("Rock", "Funk", ...), most grooves first. */
+    val styles: List<String> = emptyList(),
+    /** The style being browsed (one of [styles]), or null before one is picked. */
+    val browseStyle: String? = null,
+    /** Grooves of [browseStyle] to preview, nearest the song's tempo first. */
+    val browse: List<GrooveUi> = emptyList(),
 )
 
 /** A groove in the list. */
@@ -118,6 +126,12 @@ data class HumUiState(
     val analysing: Boolean = false,
     val analysis: HumAnalysis? = null,
     val notes: List<PlayedNote> = emptyList(),
+    /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
+    val edited: Boolean = false,
+    /** While a hum is recorded: the pitch heard so far (song time), for the live piano roll. */
+    val livePitch: List<LivePitch> = emptyList(),
+    /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
+    val liveNotes: List<LiveNote> = emptyList(),
 )
 
 /** Track 1's take as drawn in its lane. */

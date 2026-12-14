@@ -23,6 +23,9 @@ fun noteName(midi: Int): String = NOTE_NAMES[((midi % 12) + 12) % 12] + (floor(m
 /** Quantize choices, in beats (0 = off). */
 val QUANTIZE_OPTIONS = listOf(0.0 to "Off", 1.0 to "1/4", 0.5 to "1/8", 0.25 to "1/16")
 
+/** Note lengths the Quantize button offers, in beats. Dragged notes snap to the chosen one. */
+val QUANTIZE_LENGTHS = listOf(1.0 to "1/4", 0.5 to "1/8", 0.25 to "1/16", 0.125 to "1/32")
+
 /**
  * Turns hummed notes into playable ones: pitch locked to the nearest note of
  * the key (like autotune), timing snapped to the beat grid, octave shifted.
@@ -75,6 +78,25 @@ object NoteShaper {
         }
         return out
     }
+
+    /**
+     * Snaps already-made notes to a grid of [quantizeBeats] beats (the Quantize
+     * button on edited notes). A note that would collapse keeps one grid step.
+     */
+    fun quantize(notes: List<PlayedNote>, quantizeBeats: Double, bpm: Int): List<PlayedNote> {
+        if (quantizeBeats <= 0 || bpm <= 0) return notes
+        val grid = quantizeBeats * 60.0 / bpm
+        return notes.map { n ->
+            val start = ((n.start / grid).roundToInt() * grid).coerceAtLeast(0.0)
+            var end = (n.end / grid).roundToInt() * grid
+            if (end <= start) end = start + grid
+            n.copy(start = start, end = end)
+        }.sortedBy { it.start }
+    }
+
+    /** Edited notes moved into a new key: each note goes to the nearest note of the key. */
+    fun snapToKey(notes: List<PlayedNote>, keyRoot: Int, scale: Scale): List<PlayedNote> =
+        notes.map { it.copy(midi = snap(it.midi.toFloat(), keyRoot, scale)) }
 
     /** Best-fitting major or minor key for the notes, weighting by length. Returns (root, scale). */
     fun guessKey(notes: List<HumNote>): Pair<Int, Scale> {

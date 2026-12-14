@@ -92,15 +92,18 @@ out loud, with no headphones.
 
 No beatboxing: tap a rough beat and pick a real drummer's groove.
 
-1. On the Drums card tap **Find drums**. The song starts playing (or just the
-   click, before there is a guitar take).
+1. Tap **+ Add track** and pick **Drums**. Nothing plays yet: press
+   **Tap along** to start the song (or just the click, before there is a
+   guitar take), or skip tapping and browse beats by style (Rock, Funk, ...).
 2. Tap the **Kick** and **Snare** pads along with it, for a bar or two or
    over and over. Taps snap to 16ths; a step tapped in only one pass out of
    several is ignored.
 3. Matches update as you tap: grooves ranked by % match of their accented
    kicks and snares (a hit one 16th off counts half), with a style tag, one
    per recorded performance.
-4. Tap a match to hear it with your guitar; **Use** puts it on the drum track,
+4. Press **Preview** (the play button) on a match or a browsed beat to hear
+   it with your song first (press again to stop; a preview is heard even if
+   the drum track is muted). **Add** puts it on the drum track,
    looped from bar 1 to the end of the guitar take, at the song's tempo with
    the drummer's own timing and dynamics. 4/4 only for now.
 

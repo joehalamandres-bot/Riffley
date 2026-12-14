@@ -20,9 +20,12 @@ import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
+import com.riffley.app.data.LiveHum
+import com.riffley.app.data.LivePitch
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.HumStore
+import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
@@ -96,6 +99,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private val tapTimes = ArrayDeque<Long>()
     private var grooves: List<Groove> = emptyList()
     private val drumTaps = ArrayList<DrumTap>()
+    /** Style label ("Hip-hop") to the library's style name ("hiphop"). */
+    private var styleKeys: Map<String, String> = emptyMap()
     private var drumHitsBars = -1
 
     init {
@@ -120,14 +125,26 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
                 val ref = store.referenceFile(HUM_RAW_TRACK)
                 if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-                humStore.loadAnalysis()
+                humStore.loadAnalysis() to humStore.loadNotes()
             }
-            _state.update {
-                it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
-            }
-            reshapeNotes()
-            applyMutes()
+            setHumLoaded(analysis.first, analysis.second)
         }
+    }
+
+    /** Shows a melody part just loaded (or restored): its analysis and any hand-edited notes. */
+    private fun setHumLoaded(analysis: HumAnalysis?, edited: List<PlayedNote>?) {
+        _state.update {
+            it.copy(
+                hum = it.hum.copy(
+                    analysis = analysis,
+                    hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0,
+                    edited = edited != null,
+                    notes = edited ?: it.hum.notes,
+                ),
+            )
+        }
+        reshapeNotes()
+        applyMutes()
     }
 
     // ---- ideas ----
@@ -295,6 +312,76 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val start = ((from - 1) * bar).toLong()
         val end = (to * bar).toLong()
         val added = (end - start) * (times - 1)
+        val secS = start.toDouble() / sampleRate
+        val secE = end.toDouble() / sampleRate
+        editAllTracks(
+            undoLabel = if (to == from) "Undo repeat bar $from" else "Undo repeat bars $from–$to",
+            editAudio = { t -> engine.repeatFrames(t, start, end, times) },
+            editAnalysis = { a ->
+                a.copy(
+                    notes = Arrange.repeatNotes(a.notes, secS, secE, times),
+                    pitchTrack = Arrange.repeatFrames(a.pitchTrack, a.frameSeconds, secS, secE, times),
+                )
+            },
+            editNotes = { Arrange.repeatPlayed(it, secS, secE, times) },
+            newTrim = { trim -> if (trim >= end) trim + added else trim },
+        )
+    }
+
+    override fun deleteBars(fromBar: Int, toBar: Int) {
+        val s = _state.value
+        if (!idle() || !s.take.hasAudio) return
+        val fullFrames = engine.fullLengthFrames(GUITAR_TRACK)
+        val bar = barFrames()
+        val lastBar = kotlin.math.ceil(fullFrames / bar).toInt().coerceAtLeast(1)
+        val from = fromBar.coerceIn(1, lastBar)
+        val to = toBar.coerceIn(from, lastBar)
+        val start = ((from - 1) * bar).toLong()
+        val end = minOf((to * bar).toLong(), fullFrames)
+        // Nothing would be left: that's deleting the take.
+        if (start <= 0 && end >= fullFrames) {
+            deleteTake()
+            return
+        }
+        val secS = start.toDouble() / sampleRate
+        val secE = end.toDouble() / sampleRate
+        val newFull = fullFrames - (end - start)
+        editAllTracks(
+            undoLabel = if (to == from) "Undo delete bar $from" else "Undo delete bars $from–$to",
+            editAudio = { t -> engine.deleteFrames(t, start, end) },
+            editAnalysis = { a ->
+                a.copy(
+                    notes = Arrange.deleteNotes(a.notes, secS, secE),
+                    pitchTrack = Arrange.deleteFrames(a.pitchTrack, a.frameSeconds, secS, secE),
+                )
+            },
+            editNotes = { Arrange.deletePlayed(it, secS, secE) },
+            newTrim = { trim ->
+                val moved = when {
+                    trim < 0 -> -1L
+                    trim >= end -> trim - (end - start)
+                    trim > start -> start
+                    else -> trim
+                }
+                // A cut at (or past) the new end is no cut.
+                if (moved >= newFull || moved <= 0) -1L else moved
+            },
+        )
+    }
+
+    /**
+     * An edit in song time that every track follows (repeating or deleting
+     * bars): applies [editAudio] to each recorded track and [editAnalysis] to
+     * the melody's notes, moves the cut, and keeps the old idea for Undo.
+     */
+    private fun editAllTracks(
+        undoLabel: String,
+        editAudio: (track: Int) -> Unit,
+        editAnalysis: (HumAnalysis) -> HumAnalysis,
+        editNotes: (List<PlayedNote>) -> List<PlayedNote>,
+        newTrim: (Long) -> Long,
+    ) {
+        val s = _state.value
         val trim = store.trimEnd(GUITAR_TRACK)
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.IO) {
@@ -302,30 +389,27 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 backUpHum()
                 for (t in listOf(GUITAR_TRACK, HUM_TRACK, HUM_RAW_TRACK)) {
                     if (engine.fullLengthFrames(t) <= 0) continue
-                    engine.repeatFrames(t, start, end, times)
+                    editAudio(t)
                     engine.saveTrack(t, store.trackFile(t).absolutePath)
                 }
                 if (engine.fullLengthFrames(HUM_RAW_TRACK) > 0) {
                     engine.saveReference(HUM_RAW_TRACK, store.referenceFile(HUM_RAW_TRACK).absolutePath)
                 }
-                val a = s.hum.analysis?.let { a ->
-                    val secS = start.toDouble() / sampleRate
-                    val secE = end.toDouble() / sampleRate
-                    a.copy(
-                        notes = Arrange.repeatNotes(a.notes, secS, secE, times),
-                        pitchTrack = Arrange.repeatFrames(a.pitchTrack, a.frameSeconds, secS, secE, times),
-                    )
-                }
+                val a = s.hum.analysis?.let(editAnalysis)
                 a?.let { humStore.saveAnalysis(it) }
-                a
+                // Hand-edited notes follow the same edit.
+                val edited = if (s.hum.edited) editNotes(s.hum.notes).also { humStore.saveNotes(it) } else null
+                a to edited
             }
-            store.saveTrimEnd(GUITAR_TRACK, if (trim >= end) trim + added else trim)
-            _state.update { it.copy(hum = it.hum.copy(analysis = analysis)) }
+            store.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
+            _state.update {
+                it.copy(hum = it.hum.copy(analysis = analysis.first, notes = analysis.second ?: it.hum.notes))
+            }
             refreshTake()
             reshapeNotes()
             applyDrumsToEngine()
             applyMutes()
-            pushUndo(UndoStep.RestoreAll(if (to == from) "Undo repeat bar $from" else "Undo repeat bars $from–$to"))
+            pushUndo(UndoStep.RestoreAll(undoLabel))
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         }
     }
@@ -354,12 +438,44 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val ok = engine.startRecording(
             HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
         )
-        if (ok) beginRecording(HUM_RAW_TRACK) else applyMutes()
+        if (ok) {
+            beginRecording(HUM_RAW_TRACK)
+            startLiveHum()
+        } else applyMutes()
+    }
+
+    private var liveHumJob: Job? = null
+
+    /** Reads the pitch the mic hears while a hum is recorded, for the live piano roll. */
+    private fun startLiveHum() {
+        liveHumJob?.cancel()
+        _state.update { it.copy(hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
+        liveHumJob = viewModelScope.launch {
+            val points = ArrayList<LivePitch>()
+            val recent = ArrayDeque<Float>()
+            while (isActive && recordingTrack == HUM_RAW_TRACK) {
+                if (_state.value.transport == Transport.Recording) {
+                    val (hz, heard) = withContext(Dispatchers.Default) { engine.tunerPitch() to engine.heardSongSeconds() }
+                    recent.addLast(hz)
+                    if (recent.size > 3) recent.removeFirst()
+                    // The pitch window is the last 100 ms the mic heard: date it to its middle.
+                    val seconds = heard - 0.05
+                    if (seconds >= 0) {
+                        points += LivePitch(seconds, LiveHum.midiOf(Tuning.smooth(recent.toList())))
+                        val snapshot = points.toList()
+                        val notes = withContext(Dispatchers.Default) { LiveHum.notes(snapshot) }
+                        _state.update { it.copy(hum = it.hum.copy(livePitch = snapshot, liveNotes = notes)) }
+                    }
+                }
+                delay((LiveHum.STEP_SECONDS * 1000).toLong())
+            }
+        }
     }
 
     /** Files that make up the melody part, kept in hum_previous/ for Undo. */
     private fun humFiles() = listOf(
         store.trackFile(HUM_TRACK), store.trackFile(HUM_RAW_TRACK), store.referenceFile(HUM_RAW_TRACK), humStore.analysisFile(),
+        humStore.notesFile(),
     )
 
     private fun humBackupDir() = java.io.File(store.trackFile(HUM_TRACK).parentFile, "hum_previous")
@@ -388,13 +504,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             val ref = store.referenceFile(HUM_RAW_TRACK)
             if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-            humStore.loadAnalysis()
+            humStore.loadAnalysis() to humStore.loadNotes()
         }
-        _state.update {
-            it.copy(hum = it.hum.copy(analysis = analysis, hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0))
-        }
-        reshapeNotes()
-        applyMutes()
+        setHumLoaded(analysis.first, analysis.second)
     }
 
     private fun beginRecording(track: Int) {
@@ -449,6 +561,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreHum(label: String) : UndoStep(label)
         /** Both: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String) : UndoStep(label)
+        /** Put the melody's notes back as they were before a drag, delete or quantize. */
+        class Notes(
+            label: String,
+            val notes: List<PlayedNote>,
+            val edited: Boolean,
+            val quantizeBeats: Double,
+        ) : UndoStep(label)
     }
 
     private val undoSteps = ArrayDeque<UndoStep>()
@@ -459,9 +578,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Backups hold one version each, so steps that rely on an overwritten backup go.
         val takeBackup = step is UndoStep.RestoreTake || step is UndoStep.RestoreAll
         val humBackup = step is UndoStep.RestoreHum || step is UndoStep.RestoreAll
+        // Note edits belong to the melody they were made on, so a new melody backup ends them too.
         undoSteps.removeAll {
             (takeBackup && (it is UndoStep.RestoreTake || it is UndoStep.RestoreAll)) ||
-                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll))
+                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll || it is UndoStep.Notes))
         }
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
@@ -488,6 +608,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 restoreHum()
             }
             is UndoStep.RestoreTake -> restoreGuitarTake()
+            is UndoStep.Notes -> {
+                val h = _state.value.hum
+                if (h.settings.quantizeBeats != step.quantizeBeats) {
+                    val next = h.settings.copy(quantizeBeats = step.quantizeBeats)
+                    _state.update { it.copy(hum = it.hum.copy(settings = next)) }
+                    humStore.saveSettings(next)
+                }
+                setEditedNotes(if (step.edited) step.notes else null)
+            }
         }
     }
 
@@ -561,6 +690,18 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (next == before) return
         _state.update { it.copy(hum = it.hum.copy(settings = next)) }
         humStore.saveSettings(next)
+        if (_state.value.hum.edited) {
+            // Hand-edited notes: move them into the new key or octave rather than
+            // remaking them from the hum (which would lose the edits).
+            var notes = _state.value.hum.notes
+            if (next.octaveShift != before.octaveShift) {
+                notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
+            }
+            if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
+                notes = NoteShaper.snapToKey(notes, next.keyRoot, next.scale)
+            }
+            if (notes != _state.value.hum.notes) setEditedNotes(notes)
+        }
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
             next.octaveShift != before.octaveShift || next.sound != before.sound ||
             next.chords != before.chords || next.chordShape != before.chordShape
@@ -594,7 +735,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 engine.setNotes(HUM_TRACK, FloatArray(0), 0)
                 humStore.clear()
             }
-            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList())) }
+            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false)) }
             pushUndo(UndoStep.RestoreHum("Undo delete melody"))
         }
     }
@@ -609,10 +750,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (a != null) {
                     engine.saveTrack(HUM_TRACK, store.trackFile(HUM_TRACK).absolutePath)
                     humStore.saveAnalysis(a)
+                    humStore.saveNotes(null) // a new hum: notes come fresh from it
                 }
                 a
             }
-            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true)) }
+            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true, edited = false)) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
             reshapeNotes()
@@ -624,13 +766,58 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun reshapeNotes() {
         val s = _state.value
         val analysis = s.hum.analysis
-        val notes = if (analysis == null) emptyList() else NoteShaper.shape(
+        val notes = if (s.hum.edited) s.hum.notes else if (analysis == null) emptyList() else NoteShaper.shape(
             analysis.notes, s.hum.settings.keyRoot, s.hum.settings.scale, s.hum.settings.quantizeBeats,
             s.settings.bpm, s.hum.settings.octaveShift,
         )
         _state.update { it.copy(hum = it.hum.copy(notes = notes)) }
         // Changing the notes stops the transport, so wait until it is idle.
         if (s.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
+    }
+
+    /** Hand-edited notes become the melody (null: back to the notes made from the hum). */
+    private fun setEditedNotes(notes: List<PlayedNote>?) {
+        _state.update { it.copy(hum = it.hum.copy(edited = notes != null, notes = notes ?: it.hum.notes)) }
+        viewModelScope.launch(Dispatchers.IO) { humStore.saveNotes(notes) }
+        reshapeNotes()
+    }
+
+    private fun pushNotesUndo(label: String) {
+        val h = _state.value.hum
+        pushUndo(UndoStep.Notes(label, h.notes, h.edited, h.settings.quantizeBeats))
+    }
+
+    override fun editNote(index: Int, note: PlayedNote) {
+        val h = _state.value.hum
+        if (index !in h.notes.indices || h.notes[index] == note) return
+        pushNotesUndo("Undo note change")
+        setEditedNotes(NoteEdit.replace(h.notes, index, note))
+    }
+
+    override fun deleteNote(index: Int) {
+        val h = _state.value.hum
+        if (index !in h.notes.indices) return
+        pushNotesUndo("Undo delete note")
+        setEditedNotes(NoteEdit.remove(h.notes, index))
+    }
+
+    override fun quantizeNotes(beats: Double) {
+        val h = _state.value.hum
+        if (h.analysis == null) return
+        if (!h.edited) {
+            // Untouched notes are remade from the hum's own timing, so any grid (or none) works.
+            if (beats == h.settings.quantizeBeats) return
+            pushNotesUndo("Undo quantize")
+            updateHum { it.copy(quantizeBeats = beats) }
+            return
+        }
+        val q = NoteShaper.quantize(h.notes, beats, _state.value.settings.bpm)
+        if (q == h.notes) return
+        pushNotesUndo("Undo quantize")
+        setEditedNotes(q)
+        val next = h.settings.copy(quantizeBeats = beats)
+        _state.update { it.copy(hum = it.hum.copy(settings = next)) }
+        humStore.saveSettings(next)
     }
 
     private fun applyNotesToEngine() {
@@ -715,7 +902,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !(melody && h.hearRawHum), notesMuted = true)
         // While tapping a new beat, the old drums would only get in the way.
         val d = _state.value.drums
-        val drums = mix.audible(Lane.Drums) && !(d.tapping && d.auditioningId == null)
+        // A preview is always heard, even if the drum lane is muted or another lane is soloed.
+        val drums = (mix.audible(Lane.Drums) || d.auditioningId != null) && !(d.tapping && d.auditioningId == null)
         engine.setTrackMuted(DRUM_TRACK, audioMuted = true, notesMuted = !drums)
     }
 
@@ -798,7 +986,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val track = recordingTrack
         val recorded = reachedRecording
         recordingTrack = -1
-        _state.update { it.copy(recordingTrack = -1) }
+        liveHumJob?.cancel()
+        _state.update { it.copy(recordingTrack = -1, hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
         if (track < 0) return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
@@ -925,10 +1114,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             return
         }
         val chosen = grooves.getOrNull(store.grooveId())
-        updateDrums { it.copy(ready = true, chosen = chosen?.let { g -> grooveUi(g, null) }) }
+        val styles = DrumFinder.styles(grooves)
+        styleKeys = styles.associateBy { GrooveLibrary.styleLabel(it) }
+        updateDrums {
+            it.copy(ready = true, chosen = chosen?.let { g -> grooveUi(g, null) }, styles = styleKeys.keys.toList())
+        }
         applyDrumsToEngine()
         applyGains()
         applyMutes()
+    }
+
+    override fun browseDrumStyle(style: String) {
+        val key = styleKeys[style] ?: return
+        val list = DrumFinder.browse(grooves, key, _state.value.settings.bpm).map { grooveUi(it, null) }
+        updateDrums { it.copy(browseStyle = style, browse = list) }
     }
 
     private fun grooveUi(g: Groove, percent: Int?) =
@@ -967,7 +1166,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             return
         }
         updateDrums { it.copy(finderOpen = true, needsFourFour = false) }
-        startTapping()
+        // Nothing plays until you choose: tap along, or preview a style's grooves.
+        if (_state.value.drums.browseStyle == null) {
+            _state.value.drums.styles.firstOrNull()?.let { browseDrumStyle(it) }
+        }
     }
 
     private fun startTapping() {
@@ -1034,7 +1236,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         updateDrums {
             it.copy(
                 chosen = grooveUi(g, null), auditioningId = null, tapping = false, finderOpen = false,
-                matches = emptyList(), kickTaps = 0, snareTaps = 0,
+                matches = emptyList(), kickTaps = 0, snareTaps = 0, browseStyle = null, browse = emptyList(),
             )
         }
         applyDrumsToEngine()

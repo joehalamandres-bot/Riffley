@@ -32,6 +32,16 @@ object Arrange {
         return out.sortedBy { it.start }
     }
 
+    /** The same repeat for notes that were edited by hand. */
+    fun repeatPlayed(notes: List<PlayedNote>, start: Double, end: Double, times: Int): List<PlayedNote> =
+        repeatNotes(notes.map { HumNote(it.start, it.end, it.midi.toFloat()) }, start, end, times)
+            .map { PlayedNote(it.start, it.end, it.pitch.toInt()) }
+
+    /** The same delete for notes that were edited by hand. */
+    fun deletePlayed(notes: List<PlayedNote>, start: Double, end: Double): List<PlayedNote> =
+        deleteNotes(notes.map { HumNote(it.start, it.end, it.midi.toFloat()) }, start, end)
+            .map { PlayedNote(it.start, it.end, it.pitch.toInt()) }
+
     /** A per-frame track (e.g. the hum's pitch line) after the same repeat. */
     fun repeatFrames(values: FloatArray, frameSeconds: Double, start: Double, end: Double, times: Int): FloatArray {
         if (times < 2 || end <= start || frameSeconds <= 0) return values
@@ -42,5 +52,34 @@ object Arrange {
         repeat(times - 1) { for (i in a until b) out.add(values[i]) }
         for (i in b until values.size) out.add(values[i])
         return out.toFloatArray()
+    }
+
+    /** Where time [t] lands after [start, end) is taken out: later times move earlier. */
+    fun afterDelete(t: Double, start: Double, end: Double): Double = when {
+        t <= start -> t
+        t >= end -> t - (end - start)
+        else -> start
+    }
+
+    /**
+     * Notes after taking [start, end) seconds out: notes in the range go, notes
+     * after it move earlier, and a note crossing the range keeps only the parts
+     * outside it.
+     */
+    fun deleteNotes(notes: List<HumNote>, start: Double, end: Double): List<HumNote> {
+        if (end <= start) return notes
+        return notes.mapNotNull { n ->
+            val s = afterDelete(n.start, start, end)
+            val e = afterDelete(n.end, start, end)
+            if (e - s < 1e-6) null else n.copy(start = s, end = e)
+        }.sortedBy { it.start }
+    }
+
+    /** A per-frame track (e.g. the hum's pitch line) after the same delete. */
+    fun deleteFrames(values: FloatArray, frameSeconds: Double, start: Double, end: Double): FloatArray {
+        if (end <= start || frameSeconds <= 0) return values
+        val a = (start / frameSeconds).toInt().coerceIn(0, values.size)
+        val b = (end / frameSeconds).toInt().coerceIn(a, values.size)
+        return values.copyOfRange(0, a) + values.copyOfRange(b, values.size)
     }
 }
