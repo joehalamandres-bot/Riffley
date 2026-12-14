@@ -117,10 +117,10 @@ object FxLabels {
 
     fun percent(v: Float) = "${(v * 100).roundToInt()}%"
 
-    /** One line under the track's volume, e.g. "Room 22% · Left 15". */
+    /** One line under the track's volume, e.g. "Reverb 22% · Left 15". */
     fun summary(fx: TrackFx): String = buildList {
-        if (fx.room > 0.005f) add("Room ${percent(fx.room)}")
-        if (fx.echo > 0.005f) add("Echo ${percent(fx.echo)}")
+        if (fx.room > 0.005f) add("Reverb ${percent(fx.room)}")
+        if (fx.echo > 0.005f) add("Delay ${percent(fx.echo)}")
         add(pan(fx.pan))
     }.joinToString(" · ")
 

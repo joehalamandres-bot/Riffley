@@ -40,7 +40,7 @@ import com.riffley.app.ui.theme.TextDim
 
 /**
  * A track's "Sound" line, shown under its volume: what the track sounds like
- * in a few words ("Room 22% · Left 15"). Tapping it opens [SoundSheet]. The
+ * in a few words ("Reverb 22% · Left 15"). Tapping it opens [SoundSheet]. The
  * defaults are already tuned, so most people never need to open it.
  */
 @Composable
@@ -97,20 +97,20 @@ private fun SoundSheet(
             )
             Spacer(Modifier.height(Spacing.m))
 
-            FxSlider("Room", "Reverb: the space around the track", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
+            FxSlider("Reverb", "The space around the track, from dry to a big room", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
                 onChange(fx.copy(room = it))
             }
-            FxSlider("Echo", "Repeats in time with the song", fx.echo, 0f..1f, FxLabels.percent(fx.echo)) {
+            FxSlider("Delay", "Echoes in time with the song (dotted eighth)", fx.echo, 0f..1f, FxLabels.percent(fx.echo)) {
                 onChange(fx.copy(echo = it))
             }
-            FxSlider("Left · Right", "Where it sits between the speakers", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
+            FxSlider("Pan", "Where it sits between left and right", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
                 snapTo = 0f) { onChange(fx.copy(pan = it)) }
-            FxSlider("Even out", "Lifts quiet bits and tames loud ones", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut)) {
+            FxSlider("Compression", "Evens out the level: lifts quiet bits, tames loud ones", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut)) {
                 onChange(fx.copy(evenOut = it))
             }
 
             Spacer(Modifier.height(Spacing.m))
-            Text("Tone", fontWeight = FontWeight.Bold)
+            Text("EQ", fontWeight = FontWeight.Bold)
             val db = -TrackFx.MAX_DB..TrackFx.MAX_DB
             FxSlider("Bass", "Low end: warmth and boom", fx.bass, db, FxLabels.db(fx.bass), snapTo = 0f) {
                 onChange(fx.copy(bass = it))

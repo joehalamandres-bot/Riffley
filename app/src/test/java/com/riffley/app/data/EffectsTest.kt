@@ -50,6 +50,6 @@ class EffectsTest {
         assertEquals("Left 15", FxLabels.pan(-0.15f))
         assertEquals("+2 dB", FxLabels.db(2f))
         assertEquals("−1.5 dB", FxLabels.db(-1.5f))
-        assertEquals("Room 22% · Left 15", FxLabels.summary(TrackFx.defaultFor(Lane.Guitar)))
+        assertEquals("Reverb 22% · Left 15", FxLabels.summary(TrackFx.defaultFor(Lane.Guitar)))
     }
 }
