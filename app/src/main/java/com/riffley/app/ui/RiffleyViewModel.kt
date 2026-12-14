@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.riffley.app.audio.DemoExporter
 import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
@@ -34,6 +35,7 @@ import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
 import com.riffley.app.data.Parts
 import com.riffley.app.data.Slots
+import com.riffley.app.data.ShareFiles
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.Effects
@@ -47,6 +49,7 @@ import com.riffley.app.data.SongStore
 import com.riffley.app.data.Sound
 import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -64,6 +67,8 @@ import kotlin.math.roundToInt
 const val GUITAR_TRACK = Slots.GUITAR
 /** Drums from the drum finder. Instrument tracks' slots: see [Slots]. */
 const val DRUM_TRACK = Slots.DRUMS
+/** Folder in the app's cache for the files being shared (see res/xml/share_paths.xml). */
+private const val SHARE_DIR = "shared"
 
 private fun ideasUi(store: IdeaStore, listOpen: Boolean): IdeasUiState {
     val list = store.list()
@@ -326,6 +331,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun onRecordPressed() {
         val s = _state.value
+        if (s.exporting) return
         when (s.transport) {
             Transport.CountIn, Transport.Recording -> engine.stopTransport()
             else -> {
@@ -600,6 +606,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun onPlayPressed() {
+        if (_state.value.exporting) return
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
@@ -748,6 +755,63 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    // ---- share ----
+
+    override fun shareIdea() {
+        val s = _state.value
+        if (s.exporting) return
+        if (s.transport == Transport.ClickOnly) engine.stopTransport()
+        else if (!idle()) return
+        _state.update { it.copy(exporting = true) }
+        val ideaId = s.ideas.currentId
+        viewModelScope.launch {
+            // Every instrument track must play with its chosen sound, not the stand-in synth.
+            for (p in _state.value.parts) {
+                val sound = p.settings.sound
+                if (sound.folder != null) loadSound(sound)
+            }
+            for (part in Slots.parts) applyNotesToEngine(part)
+            val title = s.ideas.currentName.ifBlank { "Riffley idea" }
+            var empty = false
+            val request = withContext(Dispatchers.Default) {
+                val pcm = engine.bounce()
+                if (pcm.isEmpty()) {
+                    empty = true
+                    return@withContext null
+                }
+                // Its own folder: an export another app is still reading is never replaced.
+                val dir = ShareFiles.newExportDir(File(getApplication<Application>().cacheDir, SHARE_DIR), System.currentTimeMillis())
+                val name = ShareFiles.fileName(title)
+                val m4a = File(dir, "$name.m4a")
+                val wav = File(dir, "$name.wav")
+                when {
+                    DemoExporter.writeM4a(pcm, sampleRate, 2, m4a) -> ShareRequest(m4a.absolutePath, DemoExporter.M4A_MIME, title)
+                    DemoExporter.writeWav(pcm, sampleRate, 2, wav) -> ShareRequest(wav.absolutePath, DemoExporter.WAV_MIME, title)
+                    else -> {
+                        dir.deleteRecursively()  // no half-written file left behind
+                        null
+                    }
+                }
+            }
+            // Another idea was opened meanwhile: don't offer this one under its name.
+            val stillOpen = _state.value.ideas.currentId == ideaId
+            _state.update {
+                it.copy(
+                    exporting = false,
+                    share = request?.takeIf { stillOpen },
+                    message = when {
+                        !stillOpen -> null
+                        request != null -> null
+                        empty -> "Record something first."
+                        else -> "Couldn't make the audio file."
+                    },
+                )
+            }
+        }
+    }
+
+    override fun shareOpened() = _state.update { it.copy(share = null) }
 
     // ---- settings ----
 

@@ -15,12 +15,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import com.riffley.app.BuildConfig
@@ -51,16 +53,28 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
     }
 }
 
-/** Save (names it and confirms), New idea and the Ideas list. Only when stopped. */
+/** Save (names it and confirms), New idea, the Ideas list and Share. Only when stopped. */
 @Composable
 fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
-    val idle = state.transport == Transport.Idle
+    val idle = state.transport == Transport.Idle && !state.exporting
     var saving by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    LaunchedEffect(state.share) {
+        state.share?.let {
+            openShareSheet(context, it)
+            actions.shareOpened()
+        }
+    }
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
             TextButton(onClick = { saving = true }, enabled = idle) { Text("Save") }
             TextButton(onClick = actions::newIdea, enabled = idle) { Text("New idea") }
             TextButton(onClick = actions::openIdeas, enabled = idle) { Text("Ideas") }
+            // The click alone may be running: Share stops it.
+            TextButton(
+                onClick = actions::shareIdea,
+                enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting,
+            ) { Text(if (state.exporting) "Mixing…" else "Share") }
         }
         // Which build this is (PR number or main, and commit), for phone testing.
         Text(

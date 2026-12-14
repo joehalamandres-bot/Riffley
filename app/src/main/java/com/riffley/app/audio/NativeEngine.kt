@@ -137,6 +137,15 @@ class NativeEngine {
     /** Where in the song the listener is right now, in seconds. */
     fun heardSongSeconds(): Double = nativeHeardSongSeconds(handle)
 
+    /**
+     * The whole song mixed down for export, as Play sounds without the click
+     * (mute, solo and volumes apply), plus [tailSeconds] for the last notes to
+     * ring. Interleaved stereo 16-bit at the engine's sample rate; empty when
+     * there is nothing to play. Stops the transport and takes a moment: call
+     * off the main thread.
+     */
+    fun bounce(tailSeconds: Double = 8.0): ShortArray = nativeBounce(handle, tailSeconds)
+
     /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
         nativeSetTrackGain(handle, track, audioGain, notesGain)
@@ -232,6 +241,7 @@ class NativeEngine {
     private external fun nativeDetectChords(
         h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,
     ): FloatArray
+    private external fun nativeBounce(h: Long, tailSeconds: Double): ShortArray
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 
     companion object {

@@ -148,6 +148,15 @@ interface RecorderActions {
     /** Forget everything learned from corrected charts on this phone. */
     fun resetChordLearning()
 
+    /**
+     * Mix the open idea down to an audio file (as Play sounds, without the
+     * click) and hand it to the share sheet via [RecorderUiState.share].
+     * Only when stopped.
+     */
+    fun shareIdea()
+    /** The share sheet for [RecorderUiState.share] has been opened. */
+    fun shareOpened()
+
     /** The message in [RecorderUiState.message] has been shown. */
     fun dismissMessage()
 }

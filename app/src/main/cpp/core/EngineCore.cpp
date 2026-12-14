@@ -67,6 +67,17 @@ void EngineCore::post(Command command) {
 
 void EngineCore::stop() { post(Command::Stop); }
 
+void EngineCore::waitForOneBlock() {
+    if (!mAudioRunning.load()) return;
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(500);
+    const int64_t seen = mBlocksRendered.load();
+    while (mBlocksRendered.load() == seen) {
+        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+}
+
 void EngineCore::stopAndWait() {
     stop();
     if (!mAudioRunning.load()) return;
@@ -77,11 +88,7 @@ void EngineCore::stopAndWait() {
         std::this_thread::sleep_for(milliseconds(1));
     }
     // A block that began before the stop may still be running: wait for it.
-    const int64_t seen = mBlocksRendered.load();
-    while (mBlocksRendered.load() == seen) {
-        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
-        std::this_thread::sleep_for(milliseconds(1));
-    }
+    waitForOneBlock();
     if (mState.load() != TransportState::Idle) {
         // The audio thread is stuck or gone; take over.
         mPending.store(Command::None);
@@ -203,6 +210,13 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         uint32_t end = mRecentEnd.load(std::memory_order_relaxed);
         for (int i = 0; i < inputFrames; ++i) mRecent[(end + static_cast<uint32_t>(i)) % kRecentFrames] = input[i];
         mRecentEnd.store(end + static_cast<uint32_t>(inputFrames), std::memory_order_release);
+    }
+
+    if (mOffline.load(std::memory_order_acquire)) {
+        // bounce() owns the tracks and effects: play nothing until it is done.
+        std::fill(output, output + static_cast<size_t>(outputFrames) * static_cast<size_t>(channels), 0.0f);
+        mBlocksRendered.fetch_add(1, std::memory_order_release);
+        return;
     }
 
     TransportState state = mState.load(std::memory_order_relaxed);
@@ -330,6 +344,56 @@ void EngineCore::mixSongFrame(int64_t songFrame, int skipTrack, float& left, flo
 void EngineCore::mixBuses(float reverbIn, float echoIn, float& left, float& right) {
     mReverb.process(reverbIn, left, right);
     mEcho.process(echoIn, left, right);
+}
+
+std::vector<float> EngineCore::bounce(double tailSeconds) {
+    stopAndWait();
+    const int64_t length = songLengthFrames();
+    if (length <= 0) return {};
+    const int64_t total = length + static_cast<int64_t>(std::max(0.0, tailSeconds) * mSampleRate);
+    // The audio thread may still be ringing out reverb and echo after a stop.
+    // Take the effects away from it (it plays silence while mOffline is set)
+    // and wait for the block it may be in the middle of.
+    mOffline.store(true, std::memory_order_release);
+    waitForOneBlock();
+    // Render as Play does from the top: fresh voices, fresh effect tails.
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    std::vector<float> out(static_cast<size_t>(total) * 2);
+    float peak = 0.0f;
+    for (int64_t f = 0; f < total; ++f) {
+        float left = 0.0f, right = 0.0f;
+        mixSongFrame(f, -1, left, right);
+        out[static_cast<size_t>(f) * 2] = left;
+        out[static_cast<size_t>(f) * 2 + 1] = right;
+        peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
+    }
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    mOffline.store(false, std::memory_order_release);
+
+    // Playback clips at full scale; a file can do better and turn it down.
+    constexpr float kCeiling = 0.97f;  // about -0.3 dBFS
+    if (peak > kCeiling) {
+        const float g = kCeiling / peak;
+        for (float& v : out) v *= g;
+    }
+    // Drop the silent end of the tail, keep a short fade so it never clicks.
+    auto silent = [&out](int64_t f) {
+        return std::fabs(out[static_cast<size_t>(f) * 2]) < 1e-4f && std::fabs(out[static_cast<size_t>(f) * 2 + 1]) < 1e-4f;
+    };
+    int64_t end = total;
+    while (end > length && silent(end - 1)) --end;
+    out.resize(static_cast<size_t>(end) * 2);
+    const int64_t fade = std::min<int64_t>(end, mSampleRate / 100);  // 10 ms
+    for (int64_t i = 0; i < fade; ++i) {
+        const float g = static_cast<float>(i) / static_cast<float>(fade);
+        out[static_cast<size_t>(end - 1 - i) * 2] *= g;
+        out[static_cast<size_t>(end - 1 - i) * 2 + 1] *= g;
+    }
+    return out;
 }
 
 std::vector<float> EngineCore::recentInput(int frames) const {

@@ -49,7 +49,7 @@ own state and actions in the same way.
 | Section | Shows | Actions |
 | --- | --- | --- |
 | Header | App name; song title `ideas.currentName` (`IdeaTitle`: tap to rename) | `renameIdea(ideas.currentId, name)` |
-| Idea buttons (`IdeasCard.kt`) | Save, New idea, Ideas; only enabled when `transport` is `Idle` | `saveIdea(name)` (asks for a name, then confirms with `message`), `newIdea`, `openIdeas` |
+| Idea buttons (`IdeasCard.kt`) | Save, New idea, Ideas, Share; only enabled when `transport` is `Idle` (Share also with the click alone running). Share reads "Mixing…" while `exporting` | `saveIdea(name)` (asks for a name, then confirms with `message`), `newIdea`, `openIdeas`, `shareIdea` (mixes the idea to an .m4a and sets `share`; the screen opens the share sheet with `openShareSheet` in `Share.kt`, then calls `shareOpened`) |
 | Ideas list (`IdeasCard.kt`) | When `ideas.listOpen`: `ideas.list` (name, `updatedMillis`), the open one (`currentId`) marked | `openIdea(id)`, `renameIdea(id, name)`, `deleteIdea(id)` (always confirm first), `newIdea`, `closeIdeas` |
 | Mic card | Only when the mic isn't allowed (`engineReady && !micReady`) | `onAskMic` (screen parameter), open app settings |
 | Metronome card | Beat lights (`settings.beatsPerBar`, `beatInBar`, flash on `beatCounter`), count-in number (`countInLeft`), recording/playing time (`positionSeconds`) and `bar`, BPM when idle | `onMetronomePressed` (click on/off, only when idle) |

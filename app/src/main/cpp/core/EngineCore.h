@@ -112,10 +112,22 @@ public:
     // Length of the longest track, audio, notes or drums.
     int64_t songLengthFrames() const;
 
+    // --- control thread ---
+    // Renders the whole song offline, as Play would sound without the click
+    // (mute, solo, levels and every track's effects apply), plus up to
+    // `tailSeconds` for the last notes, reverb and echo to ring out (the
+    // silent end is dropped). Stops the transport first; the audio thread
+    // plays silence meanwhile. Loud mixes are turned down to just under full
+    // scale instead of clipping. Interleaved stereo (left, right); empty if
+    // there is no song.
+    std::vector<float> bounce(double tailSeconds = 8.0);
+
 private:
     enum class Command : int32_t { None, Stop, CountIn, Play, Click };
 
     void post(Command command);
+    // Waits (up to 0.5 s) until the audio thread finishes the block it is in.
+    void waitForOneBlock();
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
@@ -146,6 +158,9 @@ private:
     std::atomic<Command> mPending{Command::None};
     std::atomic<TransportState> mState{TransportState::Idle};
     std::atomic<bool> mAudioRunning{false};
+    // bounce() is rendering on the control thread: the audio thread leaves the
+    // tracks and effects alone and outputs silence.
+    std::atomic<bool> mOffline{false};
     std::atomic<int64_t> mBlocksRendered{0};
 
     std::atomic<double> mBpm{90.0};

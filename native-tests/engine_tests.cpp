@@ -751,6 +751,109 @@ static void testReverbRingsOutAfterStop() {
     CHECK(muchLater == 0.0);
 }
 
+static void testBounceMatchesPlayback() {
+    // The exported mix: same as Play without the click, muted tracks left out,
+    // loud mixes turned down instead of clipped, and the transport untouched.
+    Harness h;
+    h.core.setClickWhilePlaying(true);  // the click must not end up in the file
+    h.core.track(0).setTake(std::vector<float>(kRate, 0.25f));
+    h.core.track(1).setTake(std::vector<float>(kRate / 2, 0.5f));
+    h.core.track(2).setTake(std::vector<float>(kRate, 0.9f));
+    h.core.track(2).muted.store(true);
+    h.core.notes(3).setNotes({{40000, 44800, 69}}, Instrument::Lead, kRate);
+    std::vector<float> mix = h.core.bounce(0.5);  // stereo, interleaved
+    const auto L = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2]; };
+    const auto R = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2 + 1]; };
+    const int64_t frames = static_cast<int64_t>(mix.size()) / 2;
+    CHECK(mix.size() % 2 == 0);
+    CHECK(frames >= kRate);
+    CHECK(frames <= kRate + kRate / 2);
+    CHECK(std::fabs(L(kRate / 4) - 0.75f) < 1e-4f);        // tracks 0 + 1, not muted 2
+    CHECK(std::fabs(R(kRate / 4) - 0.75f) < 1e-4f);
+    CHECK(std::fabs(L(kRate / 2 + 100) - 0.25f) < 1e-4f);  // only track 0 by now
+    float notePeak = 0.0f;
+    for (int64_t f = 40100; f < 44800; ++f) notePeak = std::max(notePeak, std::fabs(L(f) - 0.25f));
+    CHECK(notePeak > 0.01f);                               // the synth note is in
+    CHECK(std::fabs(L(frames - 1)) < 1e-3f);               // faded, no click at the end
+
+    // Too loud: held under full scale by the same limiter Play uses, never clipped.
+    h.core.track(2).muted.store(false);
+    h.core.notes(3).clear();
+    mix = h.core.bounce(0.0);
+    float peak = 0.0f;
+    for (float v : mix) peak = std::max(peak, std::fabs(v));
+    CHECK(peak <= 0.971f && peak > 0.9f);
+    CHECK(h.core.status().state == TransportState::Idle);
+
+    Harness empty;
+    CHECK(empty.core.bounce().empty());
+}
+
+// Export and Play must sound the same: every track's effects (pan, room,
+// echo), mute and the limiter, sample for sample over the song, and the
+// export keeps the echo and reverb ringing after the last note instead of
+// cutting them.
+static void testBounceSoundsLikePlayWithEffects() {
+    auto build = [](EngineCore& core) {
+        core.setSampleRate(kRate);
+        core.setTempo(120.0);
+        core.setClickWhilePlaying(false);
+        core.setClickVolume(0.0f);
+        core.track(0).setTake(sine(220, 0.4f, kRate));
+        core.notes(2).setNotes({{12000, 30000, 69}}, Instrument::Lead, kRate);
+        core.track(3).setTake(sine(330, 0.4f, kRate));
+        core.track(3).muted.store(true);  // a raw hum that must stay out
+        FxSettings g; g.pan = -1.0f; g.reverb = 0.4f;
+        FxSettings n; n.pan = 0.8f; n.echo = 0.6f;
+        core.fx(0).set(g);
+        core.fx(2).set(n);
+    };
+    EngineCore live;
+    build(live);
+    const int64_t song = live.songLengthFrames();
+    std::vector<float> played = playStereo(live, song);
+
+    EngineCore offline;
+    build(offline);
+    std::vector<float> file = offline.bounce(8.0);
+    const int64_t frames = static_cast<int64_t>(file.size()) / 2;
+    CHECK(frames > song + kRate / 2);  // the tail is kept
+    CHECK(frames < song + 8 * kRate);  // and its silent end dropped
+    float worst = 0.0f;
+    for (int64_t f = 0; f < song - 480; ++f) {  // leave out the 10 ms end fade
+        for (int c = 0; c < 2; ++c) {
+            const size_t i = static_cast<size_t>(f * 2 + c);
+            worst = std::max(worst, std::fabs(played[i] - file[i]));
+        }
+    }
+    std::printf("play vs export worst difference %.6f, export %.2f s for a %.2f s song\n", worst,
+                static_cast<double>(frames) / kRate, static_cast<double>(song) / kRate);
+    CHECK(worst < 1e-5f);
+    // The echo is still there after the song (it ends with the guitar at 1 s).
+    CHECK(rms(file, 1, song + 100, song + kRate / 2) > 1e-4);
+}
+
+// Export while Play's reverb is still ringing out after a stop: the audio
+// thread must not touch the effects while the export renders, and the export
+// must start from fresh effects (no leftover tail from the last Play).
+static void testBounceStartsFromCleanEffects() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    std::vector<float> take(kRate / 4, 0.0f);
+    for (int i = 0; i < 2400; ++i) take[static_cast<size_t>(i)] = 0.6f * static_cast<float>(std::sin(i * 0.05));
+    core.track(0).setTake(std::move(take));
+    FxSettings s; s.reverb = 1.0f;
+    core.fx(0).set(s);
+    std::vector<float> first = core.bounce(0.0);
+    // Play once and stop half way, leaving a reverb tail in the effects.
+    playStereo(core, kRate / 8);
+    std::vector<float> second = core.bounce(0.0);
+    CHECK(first.size() == second.size());
+    float worst = 0.0f;
+    for (size_t i = 0; i < std::min(first.size(), second.size()); ++i) worst = std::max(worst, std::fabs(first[i] - second[i]));
+    CHECK(worst < 1e-6f);
+}
+
 int runChordTests();  // chord_tests.cpp
 
 int main() {
@@ -763,6 +866,9 @@ int main() {
     testReverbAndEchoAddTails();
     testLimiterKeepsLoudMixFromClipping();
     testReverbRingsOutAfterStop();
+    testBounceMatchesPlayback();
+    testBounceSoundsLikePlayWithEffects();
+    testBounceStartsFromCleanEffects();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();

@@ -338,6 +338,26 @@ JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jst
     return riffley::writeWavMono(toString(env, path), take, core.sampleRate());
 }
 
+// The whole song mixed down (as Play sounds, without the click) for export:
+// interleaved stereo 16-bit samples; empty when there is nothing to play.
+JNI_FN(jshortArray, nativeBounce)(JNIEnv* env, jobject, jlong h, jdouble tailSeconds) {
+    EngineCore& core = engine(h)->core();
+    std::vector<float> mix;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        mix = core.bounce(tailSeconds);
+    }
+    std::vector<jshort> pcm(mix.size());
+    for (size_t i = 0; i < mix.size(); ++i) {
+        pcm[i] = static_cast<jshort>(std::lrint(std::clamp(mix[i], -1.0f, 1.0f) * 32767.0f));
+    }
+    std::vector<float>().swap(mix);  // free before Java gets its copy
+    jshortArray out = env->NewShortArray(static_cast<jsize>(pcm.size()));
+    if (out == nullptr) return nullptr;  // out of memory; Java sees the exception
+    env->SetShortArrayRegion(out, 0, static_cast<jsize>(pcm.size()), pcm.data());
+    return out;
+}
+
 // notes: [startSeconds, endSeconds, midiPitch] per note. Overlapping notes
 // (chords) need a sampled instrument (index 3 and up).
 JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {

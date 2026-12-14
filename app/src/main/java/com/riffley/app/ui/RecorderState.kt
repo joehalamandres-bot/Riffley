@@ -63,6 +63,10 @@ data class RecorderUiState(
     val songBars: Int = 0,
     /** The guitar take's chord chart and the bass written from it. */
     val chords: ChordsUiState = ChordsUiState(),
+    /** Share is mixing the idea down to a file (a second or two). */
+    val exporting: Boolean = false,
+    /** A file ready to share: the screen opens the phone's share sheet, then calls shareOpened(). */
+    val share: ShareRequest? = null,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -82,6 +86,9 @@ data class RecorderUiState(
     /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
     val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
+
+/** The mixed-down idea as an audio file, to hand to the phone's share sheet. */
+data class ShareRequest(val path: String, val mimeType: String, val title: String)
 
 /** The open idea and the list of saved ideas. Everything saves as it happens. */
 data class IdeasUiState(
