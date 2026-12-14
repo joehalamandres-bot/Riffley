@@ -5,13 +5,13 @@ import kotlin.math.roundToInt
 
 /**
  * One track's sound: tone (bass, middle, treble), how much it is evened out
- * (compression), where it sits left to right, and how much of the shared room
- * (reverb) and echo it gets. The engine runs the same chain for Play and for
+ * (compression), where it sits left to right, and how much reverb and delay
+ * it gets, each with a type. The engine runs the same chain for Play and for
  * the exported demo.
  *
  * Every track starts from [TrackFx.defaultFor], tuned so a demo sounds finished
- * without touching anything: a little room on everything, the guitar and the
- * melody spread slightly apart, phone-mic boom taken off the guitar.
+ * without touching anything: a little room on everything, every track in the
+ * centre, phone-mic boom taken off the guitar.
  */
 data class TrackFx(
     /** Low shelf at 120 Hz, in dB (-12..12). */
@@ -30,9 +30,13 @@ data class TrackFx(
     val echo: Float = 0f,
     /** Rumble filter in Hz, 0 = off. Not shown: set per kind of track. */
     val lowCut: Float = 0f,
+    val reverbType: ReverbType = ReverbType.Room,
+    val delayType: DelayType = DelayType.DottedEighth,
+    val compType: CompType = CompType.Gentle,
 ) {
-    /** The engine's order (see FxSettings in core/Effects.h). */
-    fun toEngine(): FloatArray = floatArrayOf(lowCut, bass, middle, treble, evenOut, pan, room, echo)
+    /** The engine's order (see FxSettings in core/Effects.h); types as their engine index. */
+    fun toEngine(): FloatArray = floatArrayOf(lowCut, bass, middle, treble, evenOut, pan, room, echo,
+        reverbType.ordinal.toFloat(), delayType.ordinal.toFloat(), compType.ordinal.toFloat())
 
     fun clamped() = copy(
         bass = bass.coerceIn(-MAX_DB, MAX_DB),
@@ -54,22 +58,38 @@ data class TrackFx(
         fun defaultFor(lane: Lane): TrackFx = when (lane) {
             // Phone-mic guitar: take off the boom, a touch of sparkle, even out
             // the strumming, a small room, a little left of centre.
-            Lane.Guitar -> TrackFx(bass = -2f, treble = 2f, evenOut = 0.35f, pan = -0.15f, room = 0.22f, lowCut = 80f)
+            Lane.Guitar -> TrackFx(bass = -2f, treble = 2f, evenOut = 0.35f, room = 0.22f, lowCut = 80f)
             // Kit samples are already produced: a bit of weight, glue and room.
             Lane.Drums -> TrackFx(bass = 1.5f, treble = 1f, evenOut = 0.3f, room = 0.08f, lowCut = 30f)
             // A hummed instrument part: more room and a soft echo so it floats
-            // over the guitar, a little right of centre.
-            else -> TrackFx(treble = 1f, evenOut = 0.15f, pan = 0.2f, room = 0.3f, echo = 0.1f, lowCut = 50f)
+            // over the guitar.
+            else -> TrackFx(treble = 1f, evenOut = 0.15f, room = 0.3f, echo = 0.1f, lowCut = 50f)
         }
 
         fun decode(s: String): TrackFx? {
             val v = s.split(",").map { it.toFloatOrNull() ?: return null }
             if (v.size < 8) return null
+            // Ideas saved before the types existed have 8 values: they get the defaults.
+            fun <T> type(i: Int, all: List<T>, fallback: T) = v.getOrNull(i)?.toInt()?.let { all.getOrNull(it) } ?: fallback
             return TrackFx(lowCut = v[0], bass = v[1], middle = v[2], treble = v[3], evenOut = v[4], pan = v[5],
-                room = v[6], echo = v[7]).clamped()
+                room = v[6], echo = v[7],
+                reverbType = type(8, ReverbType.entries, ReverbType.Room),
+                delayType = type(9, DelayType.entries, DelayType.DottedEighth),
+                compType = type(10, CompType.entries, CompType.Gentle)).clamped()
         }
     }
 }
+
+/** Reverb types, in the engine's order (ReverbType in core/Effects.h). */
+enum class ReverbType(val label: String) { Room("Room"), Hall("Hall"), Plate("Plate"), Spring("Spring") }
+
+/** Delay types, in the engine's order (EchoType in core/Effects.h). */
+enum class DelayType(val label: String) {
+    Quarter("1/4"), DottedEighth("Dotted 1/8"), Eighth("1/8"), Slapback("Slapback"), PingPong("Ping-pong")
+}
+
+/** Compression types, in the engine's order (CompType in core/Effects.h). */
+enum class CompType(val label: String) { Gentle("Gentle"), Punchy("Punchy"), Squash("Squash") }
 
 /** Every track's [TrackFx], by lane. Lanes never changed use their defaults. */
 data class Effects(val byLane: Map<String, TrackFx> = emptyMap()) {
@@ -117,10 +137,10 @@ object FxLabels {
 
     fun percent(v: Float) = "${(v * 100).roundToInt()}%"
 
-    /** One line under the track's volume, e.g. "Room 22% · Left 15". */
+    /** One line under the track's volume, e.g. "Room reverb 22% · Centre". */
     fun summary(fx: TrackFx): String = buildList {
-        if (fx.room > 0.005f) add("Room ${percent(fx.room)}")
-        if (fx.echo > 0.005f) add("Echo ${percent(fx.echo)}")
+        if (fx.room > 0.005f) add("${fx.reverbType.label} reverb ${percent(fx.room)}")
+        if (fx.echo > 0.005f) add("${fx.delayType.label} delay ${percent(fx.echo)}")
         add(pan(fx.pan))
     }.joinToString(" · ")
 

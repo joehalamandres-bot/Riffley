@@ -10,9 +10,10 @@ namespace riffley {
 // Per-track effects and the shared reverb and echo buses.
 //
 // Every track slot has its own chain: low cut -> 3-band EQ -> compressor ->
-// pan, plus sends to one shared reverb and one shared tempo-synced echo (so
-// the tracks sound like they are in the same room, and it stays cheap on a
-// phone). Settings are atomics set on any thread; the audio thread notices a
+// pan, plus a reverb send and an echo send. Each reverb type (Room, Hall,
+// Plate, Spring) and each delay type is one shared bus: tracks that pick the
+// same type share it (they sound like they are in the same room), and a bus
+// nobody has sent to for a while is skipped, so it stays cheap on a phone. Settings are atomics set on any thread; the audio thread notices a
 // change and recomputes its filters at the start of the next frame.
 //
 // A fresh TrackFx is neutral (flat, no compression, centre, dry), so a track
@@ -38,6 +39,13 @@ struct Biquad {
     void setPeak(double rate, double hz, double q, double gainDb);
 };
 
+enum class ReverbType : int { Room = 0, Hall, Plate, Spring };
+constexpr int kReverbTypes = 4;
+enum class EchoType : int { Quarter = 0, DottedEighth, Eighth, Slapback, PingPong };
+constexpr int kEchoTypes = 5;
+enum class CompType : int { Gentle = 0, Punchy, Squash };
+constexpr int kCompTypes = 3;
+
 // What the app can set on a track. Plain values, no units guessing.
 struct FxSettings {
     float lowCutHz = 0;    // high-pass below this; 0 = off
@@ -48,8 +56,11 @@ struct FxSettings {
     float pan = 0;         // -1 left .. 1 right, equal power
     float reverb = 0;      // send to the shared reverb, 0..1
     float echo = 0;        // send to the shared echo, 0..1
+    int reverbType = 0;    // ReverbType
+    int echoType = static_cast<int>(EchoType::DottedEighth);
+    int compType = 0;      // CompType
 
-    static constexpr int kCount = 8;
+    static constexpr int kCount = 11;
     // Order used over JNI: the fields above, top to bottom.
     static FxSettings fromArray(const float* v, int n);
 };
@@ -64,8 +75,9 @@ public:
     void setSampleRate(int rate) { mRate = rate; mDirty.store(true); }
     void reset();
     // Mono in; adds the processed, panned signal to left/right and its
-    // reverb and echo sends to the two bus inputs.
-    void process(float in, float& left, float& right, float& reverbSend, float& echoSend);
+    // reverb and echo sends to the inputs of the buses of its chosen types
+    // (reverbIn has kReverbTypes entries, echoIn kEchoTypes).
+    void process(float in, float& left, float& right, float* reverbIn, float* echoIn);
     // True when the chain changes nothing (lets the mixer skip the maths).
     bool neutral() const { return mNeutral; }
 
@@ -73,6 +85,7 @@ private:
     void update();
 
     std::atomic<float> mLowCut{0}, mBass{0}, mMiddle{0}, mTreble{0}, mSquash{0}, mPan{0}, mReverb{0}, mEcho{0};
+    std::atomic<int> mReverbType{0}, mEchoType{static_cast<int>(EchoType::DottedEighth)}, mCompType{0};
     std::atomic<bool> mDirty{true};
 
     int mRate = 48000;
@@ -85,11 +98,16 @@ private:
     float mAttack = 0, mRelease = 0, mEnv = 0;
     float mGainL = 0.70710678f, mGainR = 0.70710678f;
     float mReverbSend = 0, mEchoSend = 0;
+    int mReverbBus = 0, mEchoBus = 1;
 };
 
-// Freeverb-style stereo reverb, tuned as a medium, slightly dark room.
+// Freeverb-style stereo reverb. The type sets its size, decay, brightness
+// and pre-delay: Room (medium, slightly dark), Hall (big, long), Plate
+// (dense and bright), Spring (short, boxy and twangy, like a guitar amp).
 class Reverb {
 public:
+    // Set the type before setSampleRate (it sizes the buffers).
+    void setType(ReverbType type) { mType = type; }
     void setSampleRate(int rate);
     void reset();
     void process(float in, float& left, float& right);
@@ -113,20 +131,29 @@ private:
     Biquad mInputHp, mInputLp;
     std::vector<float> mPreDelay;
     size_t mPrePos = 0;
+    ReverbType mType = ReverbType::Room;
+    float mFeedback = 0.87f, mDamp = 0.25f, mWet = 2.5f;
 };
 
-// Stereo ping-pong echo, a dotted eighth note long, with darker repeats.
+// Tempo echo with darker repeats. The type sets the time (a quarter, dotted
+// eighth or eighth note, or a fixed short slapback), how many repeats, and
+// whether they sit in the middle or bounce between the speakers (ping-pong,
+// on a dotted eighth).
 class Echo {
 public:
+    void setType(EchoType type) { mType = type; }
     void setSampleRate(int rate);
     void reset();
-    void setDelayFrames(double frames) { mDelay = frames; }
+    // Picks the delay time for this tempo (slapback ignores it).
+    void setTempo(double framesPerBeat);
     void process(float in, float& left, float& right);
 
 private:
     std::vector<float> mL, mR;
     size_t mPos = 0;
     double mDelay = 18000;
+    int mRate = 48000;
+    EchoType mType = EchoType::DottedEighth;
     Biquad mToneL, mToneR, mInputHp;
 };
 
