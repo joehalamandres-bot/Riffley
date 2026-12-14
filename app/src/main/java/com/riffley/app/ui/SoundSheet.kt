@@ -3,6 +3,7 @@
 package com.riffley.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -23,14 +26,18 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import com.riffley.app.data.CompType
+import com.riffley.app.data.DelayType
 import com.riffley.app.data.FxLabels
 import com.riffley.app.data.Lane
+import com.riffley.app.data.ReverbType
 import com.riffley.app.data.TrackFx
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.Sizes
@@ -40,7 +47,7 @@ import com.riffley.app.ui.theme.TextDim
 
 /**
  * A track's "Sound" line, shown under its volume: what the track sounds like
- * in a few words ("Reverb 22% · Left 15"). Tapping it opens [SoundSheet]. The
+ * in a few words ("Room reverb 22% · Centre"). Tapping it opens [SoundSheet]. The
  * defaults are already tuned, so most people never need to open it.
  */
 @Composable
@@ -97,17 +104,17 @@ private fun SoundSheet(
             )
             Spacer(Modifier.height(Spacing.m))
 
-            FxSlider("Reverb", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
-                onChange(fx.copy(room = it))
-            }
-            FxSlider("Delay", fx.echo, 0f..1f, FxLabels.percent(fx.echo)) {
-                onChange(fx.copy(echo = it))
-            }
+            FxSlider("Reverb", fx.room, 0f..1f, FxLabels.percent(fx.room),
+                type = { TypePicker(fx.reverbType, ReverbType.entries, { it.label }) { onChange(fx.copy(reverbType = it)) } },
+            ) { onChange(fx.copy(room = it)) }
+            FxSlider("Delay", fx.echo, 0f..1f, FxLabels.percent(fx.echo),
+                type = { TypePicker(fx.delayType, DelayType.entries, { it.label }) { onChange(fx.copy(delayType = it)) } },
+            ) { onChange(fx.copy(echo = it)) }
             FxSlider("Pan", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
                 snapTo = 0f) { onChange(fx.copy(pan = it)) }
-            FxSlider("Compression", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut)) {
-                onChange(fx.copy(evenOut = it))
-            }
+            FxSlider("Compression", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut),
+                type = { TypePicker(fx.compType, CompType.entries, { it.label }) { onChange(fx.copy(compType = it)) } },
+            ) { onChange(fx.copy(evenOut = it)) }
 
             Spacer(Modifier.height(Spacing.m))
             Text("EQ", fontWeight = FontWeight.Bold)
@@ -126,7 +133,11 @@ private fun SoundSheet(
     }
 }
 
-/** A labelled slider. snapTo: a value the thumb sticks to when close (centre, 0 dB). */
+/**
+ * A labelled slider. snapTo: a value the thumb sticks to when close (centre,
+ * 0 dB). type: an optional picker shown after the label (reverb, delay and
+ * compression types).
+ */
 @Composable
 private fun FxSlider(
     label: String,
@@ -134,12 +145,18 @@ private fun FxSlider(
     range: ClosedFloatingPointRange<Float>,
     valueText: String,
     snapTo: Float? = null,
+    type: (@Composable () -> Unit)? = null,
     onValue: (Float) -> Unit,
 ) {
     val span = range.endInclusive - range.start
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, modifier = Modifier.weight(1f))
+            Text(label)
+            if (type != null) {
+                Spacer(Modifier.width(Spacing.s))
+                type()
+            }
+            Spacer(Modifier.weight(1f))
             Text(valueText, fontSize = FontSizes.caption)
         }
         Slider(
@@ -147,6 +164,20 @@ private fun FxSlider(
             onValueChange = { v -> onValue(if (snapTo != null && kotlin.math.abs(v - snapTo) < span * 0.03f) snapTo else v) },
             valueRange = range,
         )
+    }
+}
+
+/** The current type as a tappable "Hall ▾" that opens a drop-down of all of them. */
+@Composable
+private fun <T> TypePicker(current: T, all: List<T>, label: (T) -> String, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("${label(current)} ▾") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (t in all) {
+                DropdownMenuItem(text = { Text(label(t)) }, onClick = { open = false; onPick(t) })
+            }
+        }
     }
 }
 

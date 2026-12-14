@@ -26,20 +26,33 @@ void EngineCore::setSampleRate(int sampleRate) {
     mSampleRate = sampleRate > 0 ? sampleRate : 48000;
     mMetronome.setSampleRate(mSampleRate);
     for (TrackFx& f : mFx) f.setSampleRate(mSampleRate);
-    mReverb.setSampleRate(mSampleRate);
-    mEcho.setSampleRate(mSampleRate);
+    for (int i = 0; i < kReverbTypes; ++i) {
+        mReverbs[static_cast<size_t>(i)].setType(static_cast<ReverbType>(i));
+        mReverbs[static_cast<size_t>(i)].setSampleRate(mSampleRate);
+    }
+    for (int i = 0; i < kEchoTypes; ++i) {
+        mEchoes[static_cast<size_t>(i)].setType(static_cast<EchoType>(i));
+        mEchoes[static_cast<size_t>(i)].setSampleRate(mSampleRate);
+    }
+    // Long enough for the longest tail (hall reverb, quarter-note echo at 40 bpm).
+    mBusTailFrames = 10 * static_cast<int64_t>(mSampleRate);
     mLimiter.setSampleRate(mSampleRate);
     resetEffects();
 }
 
 void EngineCore::resetEffects() {
     for (TrackFx& f : mFx) f.reset();
-    mReverb.reset();
-    mEcho.reset();
+    for (Reverb& r : mReverbs) r.reset();
+    for (Echo& e : mEchoes) e.reset();
+    mReverbIdle.fill(mBusTailFrames);
+    mEchoIdle.fill(mBusTailFrames);
     mLimiter.reset();
     mFxTailFrames = 0;
-    // A dotted eighth: the classic echo that sits between the beats.
-    mEcho.setDelayFrames(0.75 * Metronome::framesPerBeat(mSampleRate, mBpm.load()));
+    setEchoTempo(Metronome::framesPerBeat(mSampleRate, mBpm.load()));
+}
+
+void EngineCore::setEchoTempo(double framesPerBeat) {
+    for (Echo& e : mEchoes) e.setTempo(framesPerBeat);
 }
 
 void EngineCore::setAudioRunning(bool running) { mAudioRunning.store(running); }
@@ -170,7 +183,7 @@ void EngineCore::applyCommand(Command command) {
     for (NoteTrack& n : mNoteTracks) n.reset();
     for (DrumTrack& d : mDrumTracks) d.reset();
     resetEffects();
-    mEcho.setDelayFrames(0.75 * mRunFramesPerBeat);
+    setEchoTempo(mRunFramesPerBeat);
     switch (command) {
         case Command::CountIn: {
             const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
@@ -258,11 +271,11 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
             const int64_t songFrame = frame - countIn + songStart;
             // Never play back what we are recording (the old take does play before it).
             mixSongFrame(songFrame, songFrame >= songStart ? armed : -1, left, right);
-            mFxTailFrames = 3 * static_cast<int64_t>(mSampleRate);
+            mFxTailFrames = 5 * static_cast<int64_t>(mSampleRate);
         } else if (mFxTailFrames > 0) {
             // Stopped: let the reverb and echo ring out instead of cutting them.
             --mFxTailFrames;
-            mixBuses(0.0f, 0.0f, left, right);
+            mixBuses(nullptr, nullptr, left, right);
             mLimiter.process(left, right);
         }
         float mono = mPads.render(-1, false);
@@ -318,7 +331,7 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
 
 void EngineCore::mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right) {
     left = right = 0.0f;
-    float reverbIn = 0.0f, echoIn = 0.0f;
+    float reverbIn[kReverbTypes] = {}, echoIn[kEchoTypes] = {};
     for (int t = 0; t < kMaxTracks; ++t) {
         if (t == skipTrack) continue;
         const size_t i = static_cast<size_t>(t);
@@ -341,9 +354,16 @@ void EngineCore::mixSongFrame(int64_t songFrame, int skipTrack, float& left, flo
     mLimiter.process(left, right);
 }
 
-void EngineCore::mixBuses(float reverbIn, float echoIn, float& left, float& right) {
-    mReverb.process(reverbIn, left, right);
-    mEcho.process(echoIn, left, right);
+void EngineCore::mixBuses(const float* reverbIn, const float* echoIn, float& left, float& right) {
+    // A bus with no input for longer than its tail is silent: skip its maths.
+    auto run = [this](auto& bus, int64_t& idle, float in, float& l, float& r) {
+        if (in != 0.0f) idle = 0;
+        else if (idle >= mBusTailFrames) return;
+        else ++idle;
+        bus.process(in, l, r);
+    };
+    for (size_t i = 0; i < mReverbs.size(); ++i) run(mReverbs[i], mReverbIdle[i], reverbIn ? reverbIn[i] : 0.0f, left, right);
+    for (size_t i = 0; i < mEchoes.size(); ++i) run(mEchoes[i], mEchoIdle[i], echoIn ? echoIn[i] : 0.0f, left, right);
 }
 
 std::vector<float> EngineCore::bounce(double tailSeconds) {

@@ -136,8 +136,10 @@ private:
     // left/right). skipTrack is left out (the track being recorded); -1 for none.
     // Used by render() and by offline rendering, so both sound the same.
     void mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right);
-    // Reverb and echo returns for one frame, added to left/right.
-    void mixBuses(float reverbIn, float echoIn, float& left, float& right);
+    // Reverb and echo returns for one frame, added to left/right. Inputs are
+    // per bus (kReverbTypes and kEchoTypes entries); null = nothing sent.
+    void mixBuses(const float* reverbIn, const float* echoIn, float& left, float& right);
+    void setEchoTempo(double framesPerBeat);
 
     int mSampleRate = 48000;
     Metronome mMetronome;
@@ -148,8 +150,14 @@ private:
     std::array<SampledInstrument, kInstrumentCount> mInstruments;
     DrumTrack mPads;
     std::array<TrackFx, kMaxTracks> mFx;
-    Reverb mReverb;
-    Echo mEcho;
+    // One bus per reverb and delay type, shared by the tracks that pick it.
+    std::array<Reverb, kReverbTypes> mReverbs;
+    std::array<Echo, kEchoTypes> mEchoes;
+    // Audio thread: frames each bus has gone without input. Past its tail it
+    // is silent and skipped.
+    std::array<int64_t, kReverbTypes> mReverbIdle{};
+    std::array<int64_t, kEchoTypes> mEchoIdle{};
+    int64_t mBusTailFrames = 0;
     Limiter mLimiter;
     int64_t mFxTailFrames = 0;  // audio thread: frames of reverb/echo tail left to play after a stop
     std::atomic<int64_t> mBlockEndNanos{0};  // steady clock when the last block was rendered

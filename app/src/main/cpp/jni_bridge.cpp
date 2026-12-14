@@ -254,7 +254,8 @@ JNI_FN(void, nativeSetTrackGain)(JNIEnv*, jobject, jlong h, jint track, jfloat a
 }
 
 // A track's effects, in FxSettings order: low cut Hz, bass dB, middle dB,
-// treble dB, squash 0..1, pan -1..1, reverb send 0..1, echo send 0..1.
+// treble dB, squash 0..1, pan -1..1, reverb send 0..1, echo send 0..1,
+// reverb type, delay type, compression type (see the enums in Effects.h).
 // Safe while playing: the audio thread picks the change up on its next frame.
 JNI_FN(void, nativeSetTrackFx)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray values) {
     if (!validTrack(track)) return;

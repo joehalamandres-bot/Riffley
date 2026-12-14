@@ -697,6 +697,7 @@ static void testReverbAndEchoAddTails() {
 
     s.reverb = 0;
     s.echo = 0.5f;
+    s.echoType = static_cast<int>(riffley::EchoType::PingPong);
     core.fx(0).set(s);
     std::vector<float> echo = playStereo(core, kRate);
     // First repeat on the left a dotted eighth later, the next on the right.
@@ -707,6 +708,100 @@ static void testReverbAndEchoAddTails() {
     std::printf("first echo at frame %lld\n", static_cast<long long>(first));
     CHECK(first >= 18000 && first < 18100);
     CHECK(rms(echo, 1, 36000, 36400) > rms(echo, 0, 36000, 36400));
+}
+
+// Each delay type repeats at its own time: in the middle for the plain
+// ones, one repeat for slapback.
+static void testDelayTypesRepeatOnTime() {
+    struct Case { riffley::EchoType type; int64_t at; } cases[] = {
+        {riffley::EchoType::Quarter, 24000},
+        {riffley::EchoType::DottedEighth, 18000},
+        {riffley::EchoType::Eighth, 12000},
+        {riffley::EchoType::Slapback, 5280},
+    };
+    for (const Case& c : cases) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.setTempo(120.0);
+        std::vector<float> click(kRate, 0.0f);
+        click[0] = 0.8f;
+        core.track(0).setTake(std::move(click));
+        FxSettings s;
+        s.echo = 0.5f;
+        s.echoType = static_cast<int>(c.type);
+        core.fx(0).set(s);
+        std::vector<float> out = playStereo(core, kRate);
+        int64_t first = -1;
+        for (int64_t i = 2000; i < kRate; ++i) {
+            if (std::fabs(out[static_cast<size_t>(i * 2)]) > 0.01f) { first = i; break; }
+        }
+        std::printf("delay type %d: first repeat at %lld\n", static_cast<int>(c.type), static_cast<long long>(first));
+        CHECK(first >= c.at && first < c.at + 100);
+        // Centred: the same on both speakers.
+        CHECK(std::fabs(rms(out, 0, first, first + 400) - rms(out, 1, first, first + 400)) < 1e-6);
+        if (c.type == riffley::EchoType::Slapback) {
+            CHECK(rms(out, 0, 3 * c.at, 3 * c.at + 400) < 0.05 * rms(out, 0, c.at, c.at + 400));
+        }
+    }
+}
+
+// Every reverb type adds a tail of about the same loudness for the same send,
+// and the hall rings longest, the spring shortest.
+static void testReverbTypesDifferInLength() {
+    double energy[riffley::kReverbTypes], late[riffley::kReverbTypes];
+    for (int t = 0; t < riffley::kReverbTypes; ++t) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(300, 0.5f, kRate / 4));
+        FxSettings s;
+        s.reverb = 0.5f;
+        s.reverbType = t;
+        core.fx(0).set(s);
+        std::vector<float> out = core.bounce(8.0);
+        std::vector<float> dry;
+        {
+            EngineCore d;
+            d.setSampleRate(kRate);
+            d.track(0).setTake(sine(300, 0.5f, kRate / 4));
+            dry = d.bounce(0.0);
+        }
+        double sum = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+            const float x = out[i] - (i < dry.size() ? dry[i] : 0.0f);
+            sum += x * x;
+        }
+        energy[t] = 10 * std::log10(sum);
+        const int64_t from = kRate / 4 + kRate / 2;
+        late[t] = from + kRate / 2 < static_cast<int64_t>(out.size() / 2) ? rms(out, 0, from, from + kRate / 2) : 0.0;
+        std::printf("reverb type %d: wet energy %.1f dB, 0.5 s after rms %.6f, length %.2f s\n", t, energy[t], late[t],
+                    static_cast<double>(out.size() / 2) / kRate);
+    }
+    for (int t = 1; t < riffley::kReverbTypes; ++t) CHECK(std::fabs(energy[t] - energy[0]) < 3.0);
+    CHECK(late[1] > late[0]);  // hall longer than room
+    CHECK(late[3] < late[0]);  // spring shorter than room
+}
+
+// Punchy lets the attack of a note through that Gentle and Squash hold down.
+static void testCompressionTypes() {
+    auto attack = [](riffley::CompType type) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        std::vector<float> take(kRate / 2, 0.0f);
+        for (int i = 0; i < kRate / 2; ++i) take[static_cast<size_t>(i)] = 0.6f * static_cast<float>(std::sin(i * 0.03));
+        core.track(0).setTake(std::move(take));
+        FxSettings s;
+        s.squash = 0.6f;
+        s.compType = static_cast<int>(type);
+        core.fx(0).set(s);
+        std::vector<float> out = playStereo(core, kRate / 2);
+        // First 5 ms against the settled level.
+        return rms(out, 0, 0, 240) / rms(out, 0, 9600, 19200);
+    };
+    const double gentle = attack(riffley::CompType::Gentle), punchy = attack(riffley::CompType::Punchy),
+                 squash = attack(riffley::CompType::Squash);
+    std::printf("attack vs settled: gentle %.2f punchy %.2f squash %.2f\n", gentle, punchy, squash);
+    CHECK(punchy > gentle);
+    CHECK(squash < gentle);
 }
 
 static void testLimiterKeepsLoudMixFromClipping() {
@@ -737,7 +832,7 @@ static void testReverbRingsOutAfterStop() {
     std::vector<float> in(kBlock, 0.0f), out(kBlock * 2), all;
     core.setAudioRunning(true);
     core.startPlayback();
-    for (int b = 0; b < kRate * 6 / kBlock; ++b) {
+    for (int b = 0; b < kRate * 8 / kBlock; ++b) {
         core.render(in.data(), kBlock, out.data(), kBlock, 2);
         all.insert(all.end(), out.begin(), out.end());
     }
@@ -745,8 +840,8 @@ static void testReverbRingsOutAfterStop() {
     CHECK(core.status().state == TransportState::Idle);
     const int64_t stopped = kRate / 4 + kRate / 2;
     const double justAfter = rms(all, 0, stopped + 100, stopped + 4800);
-    const double muchLater = rms(all, 0, stopped + kRate * 4, stopped + kRate * 5);
-    std::printf("after stop: %.5f, 4 s later %.6f\n", justAfter, muchLater);
+    const double muchLater = rms(all, 0, stopped + kRate * 6, stopped + kRate * 7);
+    std::printf("after stop: %.5f, 6 s later %.6f\n", justAfter, muchLater);
     CHECK(justAfter > 1e-5);
     CHECK(muchLater == 0.0);
 }
@@ -867,6 +962,9 @@ int main() {
     testLimiterKeepsLoudMixFromClipping();
     testReverbRingsOutAfterStop();
     testBounceMatchesPlayback();
+    testDelayTypesRepeatOnTime();
+    testReverbTypesDifferInLength();
+    testCompressionTypes();
     testBounceSoundsLikePlayWithEffects();
     testBounceStartsFromCleanEffects();
     testSamplerPlaysChords();
