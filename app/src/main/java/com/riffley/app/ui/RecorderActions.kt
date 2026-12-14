@@ -103,6 +103,8 @@ interface RecorderActions {
     /** Replace note [index] of the track after a drag in the graph. */
     fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote)
     fun deleteNote(part: Int, index: Int)
+    /** Every note of the track back at the same velocity (undoable). */
+    fun evenNoteVelocities(part: Int)
     /** Line the track's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
     fun quantizeNotes(part: Int, beats: Double)
 

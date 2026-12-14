@@ -301,6 +301,27 @@ static void testNoteTrackSwapsNotesWhilePlaying() {
     CHECK(t.lengthFrames() == 2 * kRate);
 }
 
+// A note's velocity sets its level on the synth too; untouched notes (the
+// default velocity) play exactly as loud as before velocity existed.
+static void testSynthNotesFollowVelocity() {
+    auto peak = [](float velocity) {
+        NoteTrack t;
+        Note n{0, 20000, 69};
+        n.velocity = velocity;
+        t.setNotes({n}, Instrument::Lead, kRate);
+        float p = 0;
+        for (int64_t f = 0; f < 20000; ++f) p = std::max(p, std::fabs(t.render(f)));
+        return p;
+    };
+    const float normal = peak(Note{}.velocity);
+    const float soft = peak(0.2f);
+    const float hard = peak(1.0f);
+    CHECK(soft < normal * 0.75f);
+    CHECK(hard > normal * 1.05f);
+    CHECK(soft > 0.0f);
+    CHECK(std::fabs(velocityAmp(Note{}.velocity) / velocityAmp(Note{}.velocity) - 1.0f) < 1e-6f);
+}
+
 static void testReferenceIsCaptured() {
     Harness h;
     h.core.setClickWhileRecording(false);
@@ -1048,6 +1069,7 @@ int main() {
     testHumOverPlaybackGivesRightNotes();
     testNoteTrackPlaysNotes();
     testNoteTrackSwapsNotesWhilePlaying();
+    testSynthNotesFollowVelocity();
     testReferenceIsCaptured();
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();

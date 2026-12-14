@@ -10,6 +10,8 @@ constexpr double kTwoPi = 6.283185307179586;
 double midiToHz(int pitch) { return 440.0 * std::pow(2.0, (pitch - 69) / 12.0); }
 }  // namespace
 
+float velocityAmp(float velocity) { return 0.45f + 0.55f * std::clamp(velocity, 0.0f, 1.0f); }
+
 void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
                          const SampledInstrument* sampler) {
     std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
@@ -88,6 +90,7 @@ void NoteTrack::reset() {
     mPhase = 0.0;
     mEnv = 0.0f;
     mAttacking = false;
+    mNoteAmp = 1.0f;
     mLowpass = mLowpass2 = 0.0f;
     for (SamplerVoice& v : mVoices) v = SamplerVoice{};
 }
@@ -106,6 +109,8 @@ float NoteTrack::render(int64_t songFrame) {
         mPhaseInc = midiToHz(mNotes[mIndex].pitch) / mSampleRate;
         if (mInstrument == Instrument::Keys) mEnv = 0.0f;  // strike each note afresh
         mAttacking = true;
+        // Relative to the default velocity, so untouched notes sound as before.
+        mNoteAmp = velocityAmp(mNotes[mIndex].velocity) / velocityAmp(Note{}.velocity);
     }
     const bool gate = inNote;
     if (!gate) mPlaying = -1;
@@ -149,7 +154,7 @@ float NoteTrack::render(int64_t songFrame) {
             break;
         }
     }
-    return s * mEnv * gain.load(std::memory_order_relaxed);
+    return s * mEnv * mNoteAmp * gain.load(std::memory_order_relaxed);
 }
 
 float NoteTrack::renderSampled(int64_t songFrame) {
@@ -171,7 +176,7 @@ float NoteTrack::renderSampled(int64_t songFrame) {
         voice->direction = 1;
         voice->step = std::pow(2.0, (n.pitch - zone->root) / 12.0) * zone->sourceRate / mSampleRate;
         voice->end = n.end;
-        voice->amp = 0.45f + 0.55f * std::clamp(n.velocity, 0.0f, 1.0f);
+        voice->amp = velocityAmp(n.velocity);
         voice->env = 0.0f;
         voice->active = true;
     }

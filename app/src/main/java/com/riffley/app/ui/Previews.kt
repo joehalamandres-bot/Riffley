@@ -54,6 +54,7 @@ object NoOpActions : RecorderActions {
     override fun deleteHum(part: Int) {}
     override fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote) {}
     override fun deleteNote(part: Int, index: Int) {}
+    override fun evenNoteVelocities(part: Int) {}
     override fun quantizeNotes(part: Int, beats: Double) {}
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}

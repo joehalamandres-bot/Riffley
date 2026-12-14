@@ -359,20 +359,22 @@ JNI_FN(jshortArray, nativeBounce)(JNIEnv* env, jobject, jlong h, jdouble tailSec
     return out;
 }
 
-// notes: [startSeconds, endSeconds, midiPitch] per note. Overlapping notes
-// (chords) need a sampled instrument (index 3 and up).
+// notes: [startSeconds, endSeconds, midiPitch, velocity 0..1] per note.
+// Overlapping notes (chords) need a sampled instrument (index 3 and up).
 JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
     if (!validTrack(track)) return;
     EngineCore& core = engine(h)->core();
-    const jsize n = env->GetArrayLength(notes) / 3;
-    std::vector<float> raw(static_cast<size_t>(n) * 3);
-    env->GetFloatArrayRegion(notes, 0, n * 3, raw.data());
+    constexpr jsize kStride = 4;
+    const jsize n = env->GetArrayLength(notes) / kStride;
+    std::vector<float> raw(static_cast<size_t>(n) * kStride);
+    env->GetFloatArrayRegion(notes, 0, n * kStride, raw.data());
     std::vector<riffley::Note> out;
     const double rate = core.sampleRate();
     for (jsize i = 0; i < n; ++i) {
-        const int64_t start = std::llround(raw[i * 3] * rate);
-        const int64_t end = std::llround(raw[i * 3 + 1] * rate);
-        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(raw[i * 3 + 2]))});
+        const float* f = &raw[static_cast<size_t>(i) * kStride];
+        const int64_t start = std::llround(f[0] * rate);
+        const int64_t end = std::llround(f[1] * rate);
+        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(f[2])), std::clamp(f[3], 0.0f, 1.0f)});
     }
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();

@@ -247,7 +247,8 @@ fun NoteGraph(
                 val top = Offset(x0, yy - pxPerSemitone / 2)
                 val box = Size(max(2f, x1 - x0 - 1f), max(3f, pxPerSemitone))
                 val picked = index == selected
-                drawRect(Accent.copy(alpha = if (picked) 1f else 0.85f), topLeft = top, size = box)
+                // Softer notes are fainter, so velocity can be seen at a glance.
+                drawRect(Accent.copy(alpha = if (picked) 1f else velocityAlpha(n.velocity)), topLeft = top, size = box)
                 if (picked) {
                     drawRect(Color.White, topLeft = top, size = box, style = Stroke(width = 2f))
                     // Grab marks on both ends.
@@ -271,7 +272,7 @@ fun NoteGraph(
         }
         // The dragged or picked note's name, else the melody's range.
         val label = dragging?.second?.let { noteName(it.midi) }
-            ?: notes.getOrNull(selected)?.let { noteName(it.midi) }
+            ?: notes.getOrNull(selected)?.let { "${noteName(it.midi)} · ${(it.velocity * 100).roundToInt()}%" }
             ?: if (notes.isNotEmpty()) "${noteName(notes.minOf { it.midi })}–${noteName(notes.maxOf { it.midi })}" else null
         if (label != null) {
             Text(
@@ -294,6 +295,10 @@ fun NoteGraph(
         }
     }
 }
+
+/** Note fill: the default velocity draws as before (0.85), softer notes fade towards 0.3. */
+private fun velocityAlpha(velocity: Float): Float =
+    (0.3f + 0.55f * (velocity / PlayedNote.DEFAULT_VELOCITY)).coerceIn(0.3f, 1f)
 
 /** A snapshot of the graph's layout, for hit-testing touches. */
 private class GraphView(

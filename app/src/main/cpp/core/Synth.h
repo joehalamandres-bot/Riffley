@@ -16,6 +16,9 @@ struct Note {
     float velocity = 0.8f;  // 0..1
 };
 
+// Level of a note played at [velocity] (0..1): soft notes are quieter, never silent.
+float velocityAmp(float velocity);
+
 // 0-2 are the built-in synth sounds; the rest are sampled instruments.
 enum class Instrument : int32_t { Lead = 0, Bass = 1, Keys = 2, Piano = 3, Strings = 4, SampledBass = 5, Guitar = 6 };
 constexpr int kFirstSampled = 3;
@@ -84,6 +87,7 @@ private:
     double mPhaseInc = 0.0;
     float mEnv = 0.0f;
     bool mAttacking = false;
+    float mNoteAmp = 1.0f;  // the held note's velocity level (synth sounds)
     float mDecay = 1.0f;    // per-sample multiplier while held (keys decay)
     float mAttackStep = 0.005f;
     float mRelease = 0.999f;
