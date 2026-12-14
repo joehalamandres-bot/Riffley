@@ -164,12 +164,6 @@ fun HumTestCard(
                     picked = -1
                 },
             )
-            Text(
-                (if (analysis != null) "Bars are the notes that play, dots are your hum. " else "") + "Drag a note to move it, " +
-                    "drag its end to make it longer or shorter. Pinch to zoom.",
-                color = TextDim,
-                fontSize = FontSizes.caption,
-            )
             if (selected >= 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -186,7 +180,7 @@ fun HumTestCard(
             }
             Spacer(Modifier.height(Spacing.s))
             // Timing: pick a note length, then Quantize lines every note up to it.
-            Label("Quantize: line notes up to the nearest")
+            Label("Quantize")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -208,7 +202,7 @@ fun HumTestCard(
                 Text(if (editNotes) "Hide note fixes" else "Fix the notes")
             }
             if (editNotes) {
-                Label("Key: wrong notes move to the nearest note in this key")
+                Label("Key")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
                     NOTE_NAMES.forEachIndexed { i, name ->
@@ -231,7 +225,7 @@ fun HumTestCard(
                 Spacer(Modifier.height(Spacing.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Label("Octave: move every note up or down")
+                        Label("Octave")
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
                             Text(

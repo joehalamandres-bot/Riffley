@@ -580,28 +580,16 @@ private fun TrackLane(
                 VolumeRow(state.mix, Lane.Guitar, onVolume)
                 SoundRow(state, Lane.Guitar, soundTitle(Lane.Guitar), onFx, onResetFx)
             }
-            if (picked != null && !recording) {
-                Text(
-                    (if (picked.first == picked.last) "Bar ${picked.first}" else "Bars ${picked.first}–${picked.last}") +
-                        " picked. Every track loses them; Undo puts them back. Tap the waveform to clear.",
-                    color = TextDim,
-                    fontSize = FontSizes.caption,
-                )
-            }
-            if (take.hasAudio && !recording) {
-                val trim = take.trimSeconds
+            val trim = take.trimSeconds
+            if (take.hasAudio && !recording && trim != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        when {
-                            trim == null -> "Drag the orange handle to cut the end at a bar line. Tap to play from there."
-                            take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
-                            else -> "Cut after bar ${barOf(state, trim)}. Drag the handle to move it."
-                        },
+                        "Cut after bar ${barOf(state, trim)}",
                         color = TextDim,
                         fontSize = FontSizes.caption,
                         modifier = Modifier.weight(1f),
                     )
-                    if (trim != null) TextButton(onClick = onUndoTrim) { Text("Remove cut") }
+                    TextButton(onClick = onUndoTrim) { Text("Remove cut") }
                 }
             } else {
                 Spacer(Modifier.height(Spacing.ml))
@@ -617,11 +605,6 @@ private fun TrackLane(
                 )
                 Text("+${state.settings.micGainDb} dB", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
             }
-            Text(
-                "Play loud and set it so the meter gets near the end but doesn't say \"Too loud\".",
-                color = TextDim,
-                fontSize = FontSizes.caption,
-            )
         }
     }
 }
@@ -755,8 +738,7 @@ private fun ClickSettingsCard(
             Slider(value = settings.clickVolume, onValueChange = onVolume, valueRange = 0f..1f)
             SwitchRow(
                 title = "Click while recording",
-                caption = "Leave this off unless you wear headphones, or the mic will record the click. " +
-                    "The lights still show every beat.",
+                caption = "Headphones only",
                 checked = settings.clickWhileRecording,
                 onChange = onClickWhileRecording,
             )
@@ -772,12 +754,6 @@ private fun ClickSettingsCard(
                 value = settings.latencyOffsetMs.toFloat(),
                 onValueChange = { onLatency((it / 5f).roundToInt() * 5) },
                 valueRange = -100f..200f,
-            )
-            Text(
-                "Riffley measures your phone's delay and lines takes up with the beat. " +
-                    "If takes still sound late against the click, move this to the right.",
-                color = TextDim,
-                fontSize = FontSizes.caption,
             )
         }
     }
@@ -850,11 +826,9 @@ private fun AddTrackButton(
                         text = {
                             Column {
                                 Text(sound.label)
-                                Text(
-                                    if (state.take.hasAudio) "Hum it, hear it as ${sound.label.lowercase()}"
-                                    else "Record guitar first, then hum it",
-                                    color = TextDim, fontSize = FontSizes.caption,
-                                )
+                                if (!state.take.hasAudio) {
+                                    Text("Record guitar first", color = TextDim, fontSize = FontSizes.caption)
+                                }
                             }
                         },
                         enabled = state.take.hasAudio,

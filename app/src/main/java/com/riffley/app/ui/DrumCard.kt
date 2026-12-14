@@ -107,15 +107,6 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
             return@Column
         }
         val tappingNow = drums.tapping && state.transport != Transport.Idle
-        Text(
-            when {
-                tappingNow -> "Tap kick and snare along with the song. Matches update as you tap."
-                drums.kickTaps + drums.snareTaps > 0 -> "Press Preview to hear a beat with your song. Add puts it on the drum track."
-                else -> "Press Tap along and tap kick and snare with the song, or preview beats by style below."
-            },
-            color = TextDim,
-            fontSize = FontSizes.small,
-        )
         Spacer(Modifier.height(Spacing.ml))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.l)) {
             TapPad("Kick", DrumPad.Kick, Beat, actions, Modifier.weight(1f))

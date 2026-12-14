@@ -66,9 +66,8 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                 val sub = when {
                     chords.detecting -> "Listening to your guitar for chords…"
                     chart == null -> "No chords yet"
-                    chart.isEmpty -> "No clear chords heard. Tap a bar to add one."
-                    else -> "Key: ${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}" +
-                        " · tap a chord to fix it"
+                    chart.isEmpty -> "No clear chords heard"
+                    else -> "Key: ${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
                 }
                 Text(sub, color = TextDim, fontSize = FontSizes.caption)
                 val st = state.settings
@@ -161,7 +160,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                 )
             }
         }
-        Text(chords.bassStyle.hint, color = TextDim, fontSize = FontSizes.caption)
         val hasBass = state.bassTrack >= 0
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
@@ -173,23 +171,17 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             }
             Spacer(Modifier.weight(1f))
         }
-        if (hasBass) {
-            Text(
-                if (state.bassFollowsChords) "The Bass track follows chord changes as you fix them."
-                else "You've changed the bass by hand, so it stays as it is. Rewrite it to follow the chords again.",
-                color = TextDim, fontSize = FontSizes.caption,
-            )
-        }
 
         // What Riffley has learned on this phone.
         Spacer(Modifier.height(Spacing.s))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (chords.learnedBeats > 0) "Learned from ${chords.learnedBeats} beats you fixed or confirmed (learned on this phone)"
-                else "Every chord you fix teaches Riffley your guitar (learned on this phone)",
-                color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.weight(1f),
-            )
-            if (chords.learnedBeats > 0) TextButton(onClick = { confirmForget = true }) { Text("Forget") }
+        if (chords.learnedBeats > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Learned from ${chords.learnedBeats} beats",
+                    color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { confirmForget = true }) { Text("Forget") }
+            }
         }
         // Untouched chords only teach once the player says the whole chart is right.
         if (!chart.isEmpty && !chart.confirmed) {
@@ -204,12 +196,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             )
             Spacer(Modifier.weight(1f))
             if (chords.testTakes > 0) TextButton(onClick = { confirmDeleteCopies = true }) { Text("Delete ${chords.testTakes} copies") }
-        }
-        if (chords.collectTestTakes) {
-            Text(
-                "Each fixed take's audio (up to its cut) and charts are copied where a computer can read them over USB.",
-                color = TextDim, fontSize = FontSizes.caption,
-            )
         }
     }
 

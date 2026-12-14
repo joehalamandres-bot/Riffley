@@ -91,10 +91,6 @@ private fun SoundSheet(
                 Text("$title sound", fontWeight = FontWeight.Bold, fontSize = FontSizes.title, modifier = Modifier.weight(1f))
                 if (!isDefault) TextButton(onClick = onReset) { Text("Back to default") }
             }
-            Text(
-                "Already set up to sound good. Changes play straight away and go into the exported demo.",
-                color = TextDim, fontSize = FontSizes.caption,
-            )
             Spacer(Modifier.height(Spacing.m))
 
             FxSlider("Room", "Reverb: the space around the track", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
@@ -126,7 +122,7 @@ private fun SoundSheet(
     }
 }
 
-/** A labelled slider with a one-line explanation. snapTo: a value the thumb sticks to when close (centre, 0 dB). */
+/** A labelled slider. [hint] isn't shown (Joey: no explainer lines); kept for a possible help mode. snapTo: a value the thumb sticks to when close (centre, 0 dB). */
 @Composable
 private fun FxSlider(
     label: String,
@@ -148,7 +144,6 @@ private fun FxSlider(
             onValueChange = { v -> onValue(if (snapTo != null && kotlin.math.abs(v - snapTo) < span * 0.03f) snapTo else v) },
             valueRange = range,
         )
-        Text(hint, color = TextDim, fontSize = FontSizes.tiny)
     }
 }
 

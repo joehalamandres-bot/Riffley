@@ -50,7 +50,6 @@ fun TunerCard(state: RecorderUiState, actions: RecorderActions) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Tuner", fontWeight = FontWeight.Bold)
-                if (!tuner.open) Text("Tune your guitar with the phone mic", color = TextDim, fontSize = FontSizes.caption)
             }
             if (tuner.open) {
                 TextButton(onClick = actions::closeTuner) { Text("Done") }

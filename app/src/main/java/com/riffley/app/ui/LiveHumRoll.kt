@@ -143,11 +143,5 @@ fun LiveHumRoll(state: RecorderUiState, hum: HumUiState) {
                 modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.s),
             )
         }
-        Spacer(Modifier.height(Spacing.xs))
-        Text(
-            "Live preview. The guitar can show up here too; the finished notes appear when you stop.",
-            color = TextDim,
-            fontSize = FontSizes.tiny,
-        )
     }
 }
