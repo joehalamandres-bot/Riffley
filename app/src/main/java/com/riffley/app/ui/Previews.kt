@@ -51,6 +51,7 @@ object NoOpActions : RecorderActions {
     override fun removeEmptyPart(part: Int) {}
     override fun updateHum(part: Int, change: (HumSettings) -> HumSettings) {}
     override fun guessKey(part: Int) {}
+    override fun setSongKey(root: Int, scale: com.riffley.app.data.Scale) {}
     override fun deleteHum(part: Int) {}
     override fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote) {}
     override fun deleteNote(part: Int, index: Int) {}
