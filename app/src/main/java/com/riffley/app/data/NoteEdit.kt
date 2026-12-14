@@ -27,7 +27,7 @@ object NoteEdit {
             NoteGrab.Move -> {
                 val len = note.end - note.start
                 val start = snap(note.start + dSeconds, snapSeconds).coerceAtLeast(0.0)
-                PlayedNote(start, start + len, (note.midi + dSemitones).coerceIn(0, 127))
+                note.copy(start = start, end = start + len, midi = (note.midi + dSemitones).coerceIn(0, 127))
             }
             NoteGrab.End -> note.copy(end = max(snap(note.end + dSeconds, snapSeconds), note.start + minLen))
             NoteGrab.Start -> {
@@ -41,6 +41,14 @@ object NoteEdit {
     fun replace(notes: List<PlayedNote>, index: Int, note: PlayedNote): List<PlayedNote> =
         if (index !in notes.indices) notes
         else notes.toMutableList().also { it[index] = note }.sortedBy { it.start }
+
+    /** [note] played at [velocity], kept between [PlayedNote.MIN_VELOCITY] and 1. */
+    fun withVelocity(note: PlayedNote, velocity: Float): PlayedNote =
+        note.copy(velocity = velocity.coerceIn(PlayedNote.MIN_VELOCITY, 1f))
+
+    /** Every note back at the same level ([PlayedNote.DEFAULT_VELOCITY]). */
+    fun evenVelocities(notes: List<PlayedNote>): List<PlayedNote> =
+        notes.map { if (it.velocity == PlayedNote.DEFAULT_VELOCITY) it else it.copy(velocity = PlayedNote.DEFAULT_VELOCITY) }
 
     fun remove(notes: List<PlayedNote>, index: Int): List<PlayedNote> =
         if (index !in notes.indices) notes else notes.filterIndexed { i, _ -> i != index }

@@ -33,14 +33,35 @@ object Arrange {
     }
 
     /** The same repeat for notes that were edited by hand. */
-    fun repeatPlayed(notes: List<PlayedNote>, start: Double, end: Double, times: Int): List<PlayedNote> =
-        repeatNotes(notes.map { HumNote(it.start, it.end, it.midi.toFloat()) }, start, end, times)
-            .map { PlayedNote(it.start, it.end, it.pitch.toInt()) }
+    fun repeatPlayed(notes: List<PlayedNote>, start: Double, end: Double, times: Int): List<PlayedNote> {
+        if (times < 2 || end <= start) return notes
+        val len = end - start
+        val shift = len * (times - 1)
+        val out = ArrayList<PlayedNote>()
+        for (n in notes) {
+            when {
+                n.end <= start -> out.add(n)
+                n.start >= end -> out.add(n.copy(start = n.start + shift, end = n.end + shift))
+                else -> {
+                    out.add(if (n.end > end) n.copy(end = end) else n)
+                    val s = maxOf(n.start, start)
+                    val e = minOf(n.end, end)
+                    for (k in 1 until times) out.add(n.copy(start = s + len * k, end = e + len * k))
+                }
+            }
+        }
+        return out.sortedBy { it.start }
+    }
 
     /** The same delete for notes that were edited by hand. */
-    fun deletePlayed(notes: List<PlayedNote>, start: Double, end: Double): List<PlayedNote> =
-        deleteNotes(notes.map { HumNote(it.start, it.end, it.midi.toFloat()) }, start, end)
-            .map { PlayedNote(it.start, it.end, it.pitch.toInt()) }
+    fun deletePlayed(notes: List<PlayedNote>, start: Double, end: Double): List<PlayedNote> {
+        if (end <= start) return notes
+        return notes.mapNotNull { n ->
+            val s = afterDelete(n.start, start, end)
+            val e = afterDelete(n.end, start, end)
+            if (e - s < 1e-6) null else n.copy(start = s, end = e)
+        }.sortedBy { it.start }
+    }
 
     /** A per-frame track (e.g. the hum's pitch line) after the same repeat. */
     fun repeatFrames(values: FloatArray, frameSeconds: Double, start: Double, end: Double, times: Int): FloatArray {

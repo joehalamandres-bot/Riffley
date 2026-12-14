@@ -62,4 +62,37 @@ class NoteEditTest {
         assertEquals(listOf(0.0, 2.0, 4.0), out.map { it.start })
         assertEquals(listOf(60, 60, 62), out.map { it.midi })
     }
+
+    @Test
+    fun velocityStartsTheSameForEveryNote() {
+        val notes = NoteShaper.shape(listOf(HumNote(0.0, 0.5, 60f), HumNote(0.5, 1.0, 64f)), 0, Scale.Major, 0.0, 120, 0)
+        assertEquals(listOf(PlayedNote.DEFAULT_VELOCITY, PlayedNote.DEFAULT_VELOCITY), notes.map { it.velocity })
+    }
+
+    @Test
+    fun velocityIsKeptThroughEdits() {
+        val soft = note.copy(velocity = 0.3f)
+        assertEquals(0.3f, NoteEdit.drag(soft, NoteGrab.Move, 0.5, 1, 0.0).velocity)
+        assertEquals(0.3f, NoteEdit.drag(soft, NoteGrab.End, 0.5, 0, 0.0).velocity)
+        assertEquals(0.3f, NoteShaper.quantize(listOf(soft), 0.5, 120)[0].velocity)
+        assertEquals(0.3f, NoteShaper.snapToKey(listOf(soft), 0, Scale.Major)[0].velocity)
+        assertEquals(listOf(0.3f, 0.3f), Arrange.repeatPlayed(listOf(soft), 1.0, 2.0, 2).map { it.velocity })
+        assertEquals(0.3f, Arrange.deletePlayed(listOf(soft), 0.0, 0.5)[0].velocity)
+        assertEquals(listOf(0.3f, 0.3f, 0.3f), Chords.build(listOf(soft), 0, Scale.Major, ChordShape.entries[0]).map { it.velocity })
+    }
+
+    @Test
+    fun velocityIsClampedAndCanBeEvenedOut() {
+        assertEquals(PlayedNote.MIN_VELOCITY, NoteEdit.withVelocity(note, 0f).velocity)
+        assertEquals(1f, NoteEdit.withVelocity(note, 3f).velocity)
+        val mixed = listOf(note.copy(velocity = 0.2f), note.copy(start = 2.0, end = 2.5, velocity = 1f))
+        assertEquals(listOf(PlayedNote.DEFAULT_VELOCITY, PlayedNote.DEFAULT_VELOCITY), NoteEdit.evenVelocities(mixed).map { it.velocity })
+    }
+
+    @Test
+    fun engineGetsVelocity() {
+        val out = NoteShaper.toEngine(listOf(note.copy(velocity = 0.5f)))
+        assertEquals(NoteShaper.ENGINE_STRIDE, out.size)
+        assertEquals(0.5f, out[3])
+    }
 }

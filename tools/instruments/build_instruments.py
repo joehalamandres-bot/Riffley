@@ -24,6 +24,8 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
 
+from even_levels import even_folder
+
 RATE = 32000
 OUT = os.path.join(os.path.dirname(__file__), "../../app/src/main/assets/instruments")
 
@@ -147,6 +149,10 @@ def main(root):
             lines.append(f"{name} {midi:.2f} {layer}")
         with open(os.path.join(out_dir, "manifest.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
+        if inst == "strings":
+            # The sections were recorded at very different levels, some notes swell
+            # in slowly: even them out so every note plays at one level.
+            even_folder(out_dir)
         print(f"{inst}: {len(lines)} samples, {size / 1e6:.1f} MB, roots {[round(float(l.split()[1])) for l in lines]}")
 
 

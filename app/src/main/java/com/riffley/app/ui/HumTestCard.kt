@@ -18,6 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,6 +33,7 @@ import com.riffley.app.data.Lane
 import com.riffley.app.data.TrackFx
 import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_LENGTHS
+import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.Scale
 import com.riffley.app.data.noteName
@@ -40,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyFonts
@@ -51,6 +55,7 @@ import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * One instrument track's card: its sound, hum over the song playing out loud
@@ -72,6 +77,8 @@ fun HumTestCard(
     onResetFx: (Lane) -> Unit,
     onEditNote: (Int, PlayedNote) -> Unit,
     onDeleteNote: (Int) -> Unit,
+    /** All notes back at one velocity. */
+    onEvenVelocities: () -> Unit,
     onQuantize: (Double) -> Unit,
 ) {
     val s = hum.settings
@@ -178,6 +185,18 @@ fun HumTestCard(
                         picked = -1
                     }) { Text("Delete note") }
                 }
+                VelocityRow(hum.notes[selected]) { v -> onEditNote(selected, NoteEdit.withVelocity(hum.notes[selected], v)) }
+            }
+            if (hum.notes.any { it.velocity != PlayedNote.DEFAULT_VELOCITY }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Some notes are set louder or softer.",
+                        color = TextDim,
+                        fontSize = FontSizes.small,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onEvenVelocities) { Text("Even out") }
+                }
             }
             Spacer(Modifier.height(Spacing.s))
             // Timing: pick a note length, then Quantize lines every note up to it.
@@ -259,5 +278,25 @@ fun HumTestCard(
                 TextButton(onClick = { onChange { it.copy(phoneEchoCancel = false) } }) { Text("Turn off") }
             }
         }
+    }
+}
+
+/**
+ * How hard the picked note is played. The slider moves freely; the note
+ * changes (one undo step) when the finger lifts.
+ */
+@Composable
+private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
+    var value by remember(note) { mutableFloatStateOf(note.velocity) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Velocity", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
+        Slider(
+            value = value,
+            onValueChange = { value = it },
+            onValueChangeFinished = { if (value != note.velocity) onSet(value) },
+            valueRange = PlayedNote.MIN_VELOCITY..1f,
+            modifier = Modifier.weight(1f),
+        )
+        Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
     }
 }

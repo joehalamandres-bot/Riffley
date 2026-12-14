@@ -1148,6 +1148,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         setEditedNotes(part, NoteEdit.remove(h.notes, index))
     }
 
+    override fun evenNoteVelocities(part: Int) {
+        val h = partState(part) ?: return
+        val even = NoteEdit.evenVelocities(h.notes)
+        if (even == h.notes) return
+        pushNotesUndo(part, "Undo even out")
+        setEditedNotes(part, even)
+    }
+
     override fun quantizeNotes(part: Int, beats: Double) {
         val h = partState(part) ?: return
         if (h.analysis == null && !h.edited) return
