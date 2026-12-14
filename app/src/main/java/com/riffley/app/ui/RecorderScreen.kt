@@ -560,7 +560,7 @@ private fun TrackLane(
         TrackHeading(
             state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
             onMute = onMute, onSolo = onSolo, mixButtons = take.hasAudio,
-            armed = if (take.hasAudio) state.armed == Lane.Guitar else null, onArm = { onArm(Lane.Guitar) },
+            armed = state.armed == Lane.Guitar, onArm = { onArm(Lane.Guitar) },
         ) {
             if (take.hasAudio && !details && !recording) {
                 GuitarWaveform(state, onTrimAt, compact = true)
@@ -574,11 +574,12 @@ private fun TrackLane(
                 view = view, onView = setView, onPlayFrom = onPlayFrom,
             )
         }
-        // The "Too loud" meter pops up by itself only when nothing is playing. During
-        // playback the phone's mic hears its own speaker, and every loud drum hit
-        // would make the meter flick in and out and shove the page up and down.
-        val clippingAlert = state.transport == Transport.Idle && state.inputLevel >= 0.98f
-        if (details || recording || clippingAlert) {
+        // The mic meter (with its "Too loud" warning) shows whenever the guitar is
+        // armed, as its mic is live then, and never pops in and out on its own: a
+        // clip used to add the row for a moment and shove the page up and down on
+        // every click or drum hit the mic heard from the speaker.
+        val micLive = state.armed == Lane.Guitar && state.micReady
+        if (details || recording || micLive) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
         }
@@ -692,12 +693,13 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         RoundButton(
             label = when {
                 recordingOrCounting -> "Stop"
+                state.armed == null -> "Nothing armed"
                 state.armed is Lane.Part -> "Record " + (state.partNames[(state.armed as Lane.Part).index] ?: "melody").lowercase()
                 state.take.hasAudio -> "Record guitar"
                 else -> "Record"
             },
             color = RecordRed,
-            enabled = !playing,
+            enabled = !playing && (recordingOrCounting || state.armed != null),
             onClick = onRecord,
         ) {
             if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Cream))
