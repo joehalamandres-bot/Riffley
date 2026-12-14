@@ -698,6 +698,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false, val bass: ChordMeta? = null) : UndoStep(label)
         /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
+        /** Put the groove back on the drum track after "Remove drums" ([grooveId] in the library). */
+        class RestoreDrums(val grooveId: Int) : UndoStep("Undo remove drums")
         /** Put the chord chart back as it was before a change by hand. */
         class ChartEdit(label: String, val chart: ChordChart) : UndoStep(label)
         /** Put instrument track [part]'s notes back as they were before a drag, delete, quantize or rewrite. */
@@ -766,6 +768,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 restoreGuitarTake()
                 step.chords?.let(::restoreChords)
             }
+            is UndoStep.RestoreDrums -> restoreDrums(step.grooveId)
             is UndoStep.ChartEdit -> {
                 changeChart(step.chart, undoLabel = null)
             }
@@ -1971,6 +1974,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         bassFollowsKick()
     }
 
+    /** Undo of "Remove drums": the same groove again, and a bass that follows the kick follows it back. */
+    private fun restoreDrums(id: Int) {
+        val g = grooves.getOrNull(id) ?: return
+        engine.stopTransport()
+        store.saveGrooveId(id)
+        updateDrums { it.copy(chosen = grooveUi(g, null), auditioningId = null) }
+        applyDrumsToEngine()
+        applyMutes()
+        bassFollowsKick()
+    }
+
     /** A bass written to follow the kick (and left as written) moves with a new groove. */
     private fun bassFollowsKick() {
         if (chordMeta.style != BassStyle.FollowKick) return
@@ -1988,6 +2002,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun removeDrums() {
         engine.stopTransport()
+        // The drum track is just its groove (volume, mute, effects live in the mix), so Undo puts the groove back.
+        _state.value.drums.chosen?.let { pushUndo(UndoStep.RestoreDrums(it.id)) }
         store.saveGrooveId(-1)
         updateDrums { it.copy(chosen = null, auditioningId = null) }
         applyDrumsToEngine()
