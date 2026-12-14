@@ -88,6 +88,7 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
                 if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
             }
             VolumeRow(state.mix, Lane.Drums, actions::setVolume)
+            SoundRow(state, Lane.Drums, soundTitle(Lane.Drums), actions::setEffects, actions::resetEffects)
             Text("${chosen.style} · recorded at ${chosen.originalBpm} BPM", color = TextDim, fontSize = FontSizes.small)
         }
 

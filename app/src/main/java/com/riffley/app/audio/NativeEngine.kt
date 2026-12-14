@@ -141,6 +141,9 @@ class NativeEngine {
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
         nativeSetTrackGain(handle, track, audioGain, notesGain)
 
+    /** A track's effects (TrackFx.toEngine order). Live; also used by the export render. */
+    fun setTrackFx(track: Int, values: FloatArray) = nativeSetTrackFx(handle, track, values)
+
     /**
      * Notes as (start s, end s, MIDI pitch) triples. Overlapping notes (chords)
      * need a sampled instrument. Stops the transport.
@@ -218,6 +221,7 @@ class NativeEngine {
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
+    private external fun nativeSetTrackFx(h: Long, track: Int, values: FloatArray)
     private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray)
     private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray)
     private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)

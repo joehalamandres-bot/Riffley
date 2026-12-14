@@ -7,6 +7,7 @@ import com.riffley.app.data.Lane
 import com.riffley.app.data.LiveNote
 import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
+import com.riffley.app.data.Effects
 import com.riffley.app.data.Mix
 import com.riffley.app.data.Parts
 import com.riffley.app.data.Slots
@@ -47,6 +48,8 @@ data class RecorderUiState(
     val undoLabel: String? = null,
     /** Mute and solo of each lane. Play always plays the whole song through this. */
     val mix: Mix = Mix(),
+    /** Each lane's sound (EQ, even out, pan, room, echo), behind the track's Sound row. */
+    val fx: Effects = Effects(),
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),

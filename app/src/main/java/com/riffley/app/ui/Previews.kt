@@ -27,6 +27,8 @@ object NoOpActions : RecorderActions {
     override fun removeDrums() {}
     override fun toggleSolo(lane: com.riffley.app.data.Lane) {}
     override fun setVolume(lane: com.riffley.app.data.Lane, volume: Float) {}
+    override fun setEffects(lane: com.riffley.app.data.Lane, fx: com.riffley.app.data.TrackFx) {}
+    override fun resetEffects(lane: com.riffley.app.data.Lane) {}
     override fun setBpm(bpm: Int) {}
     override fun nudgeBpm(delta: Int) {}
     override fun tapTempo(nowMillis: Long) {}

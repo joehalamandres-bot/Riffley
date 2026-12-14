@@ -17,6 +17,7 @@ add_executable(engine_tests
         ${SRC}/core/Synth.cpp
         ${SRC}/core/Sampler.cpp
         ${SRC}/core/Drums.cpp
+        ${SRC}/core/Effects.cpp
         ${SRC}/core/Tuner.cpp
         ${SRC}/core/HumAnalyzer.cpp
         ${SRC}/core/ChordDetector.cpp

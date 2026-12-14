@@ -8,6 +8,7 @@
 
 #include "core/Constants.h"
 #include "core/Drums.h"
+#include "core/Effects.h"
 #include "core/Metronome.h"
 #include "core/Synth.h"
 #include "core/Track.h"
@@ -83,6 +84,13 @@ public:
     DrumKit& kit() { return mKit; }
     // Sampled instruments by Instrument index (synth indices stay empty).
     SampledInstrument& instrument(int index) { return mInstruments[static_cast<size_t>(index)]; }
+    // A track slot's effects (EQ, compression, pan, reverb and echo sends).
+    // Set from any thread; neutral until the app sends its settings.
+    TrackFx& fx(int index) { return mFx[static_cast<size_t>(index)]; }
+    // Silences reverb and echo tails and filter memory. Control thread while
+    // stopped (or audio thread when a run starts); also picks up the tempo
+    // for the echo.
+    void resetEffects();
     // Play a drum now, for the tap pads. Any thread; heard even when stopped.
     void tapDrum(int piece, float velocity) { mPads.trigger(piece, velocity); }
     // The newest `frames` frames of mic input (after the mic boost), for the
@@ -111,6 +119,13 @@ private:
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
+    // The whole song at one frame, through every track's effects, the shared
+    // reverb and echo and the limiter: stereo, added to nothing (overwrites
+    // left/right). skipTrack is left out (the track being recorded); -1 for none.
+    // Used by render() and by offline rendering, so both sound the same.
+    void mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right);
+    // Reverb and echo returns for one frame, added to left/right.
+    void mixBuses(float reverbIn, float echoIn, float& left, float& right);
 
     int mSampleRate = 48000;
     Metronome mMetronome;
@@ -120,6 +135,11 @@ private:
     DrumKit mKit;
     std::array<SampledInstrument, kInstrumentCount> mInstruments;
     DrumTrack mPads;
+    std::array<TrackFx, kMaxTracks> mFx;
+    Reverb mReverb;
+    Echo mEcho;
+    Limiter mLimiter;
+    int64_t mFxTailFrames = 0;  // audio thread: frames of reverb/echo tail left to play after a stop
     std::atomic<int64_t> mBlockEndNanos{0};  // steady clock when the last block was rendered
     std::mutex mControlMutex;
 
