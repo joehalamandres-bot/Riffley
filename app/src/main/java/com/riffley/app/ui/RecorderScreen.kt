@@ -276,6 +276,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                     // follows, with the chords (and Rewrite) below it.
                     val bass = state.part(state.bassTrack)
                     if (bass != null) partTrack(bass)
+                    BassCard(state, actions)
                     ChordCard(state, actions)
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
