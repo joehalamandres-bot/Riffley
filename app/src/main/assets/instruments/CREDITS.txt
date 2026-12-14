@@ -9,5 +9,9 @@ strings  VSCO 2 Community Edition by Versilian Studios (cello, viola and violin
          https://github.com/sgossner/VSCO-2-CE
 bass     Growlybass by Karoryfer Samples. Licence: CC0 1.0.
          https://github.com/sfzinstruments/karoryfer.growlybass
+softbass The same Growlybass soft notes, low-passed by the build script.
+upright  Meatbass by Karoryfer Samples (pizzicato double bass). Licence: CC0 1.0.
+         https://github.com/sfzinstruments/karoryfer.meatbass
+synthbass Rendered by the build script from sine waves; no sample library.
 guitar   Black and Green Guitars by Karoryfer Samples. Licence: CC0 1.0.
          https://github.com/sfzinstruments/karoryfer.black-and-green-guitars

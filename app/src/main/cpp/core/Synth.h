@@ -17,9 +17,12 @@ struct Note {
 };
 
 // 0-2 are the built-in synth sounds; the rest are sampled instruments.
-enum class Instrument : int32_t { Lead = 0, Bass = 1, Keys = 2, Piano = 3, Strings = 4, SampledBass = 5, Guitar = 6 };
+enum class Instrument : int32_t {
+    Lead = 0, Bass = 1, Keys = 2, Piano = 3, Strings = 4, SampledBass = 5, Guitar = 6,
+    SoftBass = 7, UprightBass = 8, SynthBass = 9
+};
 constexpr int kFirstSampled = 3;
-constexpr int kInstrumentCount = 7;
+constexpr int kInstrumentCount = 10;
 
 // The notes of an instrument track, played either by a simple monophonic
 // synth or, polyphonically (notes may overlap, e.g. chords), by a sampled
