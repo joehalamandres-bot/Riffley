@@ -122,6 +122,27 @@ interface RecorderActions {
     /** Deletes for good: confirm first. Deleting the open idea opens the next one. */
     fun deleteIdea(id: String)
 
+    // Guitar setup (with the tuner; saved per idea)
+    fun setTuning(tuning: com.riffley.app.data.GuitarTuning)
+    /** Whole guitar tuned down (negative) or up, in semitones. */
+    fun setDetune(semitones: Int)
+    fun setCapo(fret: Int)
+
+    // Chord chart (found in the guitar take). Every change can be undone and teaches the detector.
+    /** Listen to the take again for chords. Replaces hand changes: confirm first when [ChordChart.edited]. */
+    fun findChords()
+    /** Change chord [span] (index into chart.spans); null = no chord there. */
+    fun setChord(span: Int, chord: com.riffley.app.data.Chord?)
+    /** Split chord [span] in two halves (to change the second half). */
+    fun splitChord(span: Int)
+    /** Join chord [span] with the next one in its bar. */
+    fun joinChord(span: Int)
+    fun setBassStyle(style: com.riffley.app.data.BassStyle)
+    /** Write a bass line that follows the chart onto a new Bass track, or rewrite the one it wrote. Undo takes it back. */
+    fun writeBass()
+    /** Forget everything learned from corrected charts on this phone. */
+    fun resetChordLearning()
+
     /** The message in [RecorderUiState.message] has been shown. */
     fun dismissMessage()
 }

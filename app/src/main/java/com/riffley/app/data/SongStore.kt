@@ -18,6 +18,12 @@ data class SongSettings(
     val micGainDb: Int = 12,
     /** Stop recording by itself after this many bars; 0 = record until Stop. */
     val recordBars: Int = 0,
+    /** How the guitar is tuned (the tuner and chord detection follow it). */
+    val tuning: GuitarTuning = GuitarTuning.Standard,
+    /** Whole guitar tuned down (negative) or up, in semitones. */
+    val detune: Int = 0,
+    /** Capo fret; 0 = none. The chord chart can show the shapes played. */
+    val capo: Int = 0,
 )
 
 /**
@@ -72,6 +78,9 @@ class SongStore(context: Context, songId: String = "current") {
         latencyOffsetMs = prefs.getInt("latencyOffsetMs", 0),
         micGainDb = prefs.getInt("micGainDb", 12),
         recordBars = prefs.getInt("recordBars", 0),
+        tuning = GuitarTuning.fromName(prefs.getString("tuning", null)),
+        detune = prefs.getInt("detune", 0),
+        capo = prefs.getInt("capo", 0),
     )
 
     fun save(s: SongSettings) {
@@ -85,6 +94,9 @@ class SongStore(context: Context, songId: String = "current") {
             .putInt("latencyOffsetMs", s.latencyOffsetMs)
             .putInt("micGainDb", s.micGainDb)
             .putInt("recordBars", s.recordBars)
+            .putString("tuning", s.tuning.name)
+            .putInt("detune", s.detune)
+            .putInt("capo", s.capo)
             .apply()
     }
 }

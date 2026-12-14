@@ -82,4 +82,20 @@ object Arrange {
         val b = (end / frameSeconds).toInt().coerceIn(a, values.size)
         return values.copyOfRange(0, a) + values.copyOfRange(b, values.size)
     }
+
+    /** A per-beat list after repeating beats [a, b) [times] times in a row. */
+    fun <T> repeatBeats(list: List<T>, a: Int, b: Int, times: Int): List<T> {
+        val from = a.coerceIn(0, list.size)
+        val to = b.coerceIn(from, list.size)
+        if (times < 2 || to <= from) return list
+        val section = list.subList(from, to)
+        return list.subList(0, to) + List(times - 1) { section }.flatten() + list.subList(to, list.size)
+    }
+
+    /** A per-beat list after taking beats [a, b) out. */
+    fun <T> deleteBeats(list: List<T>, a: Int, b: Int): List<T> {
+        val from = a.coerceIn(0, list.size)
+        val to = b.coerceIn(from, list.size)
+        return list.subList(0, from) + list.subList(to, list.size)
+    }
 }

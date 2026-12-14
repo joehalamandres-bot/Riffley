@@ -58,6 +58,8 @@ data class RecorderUiState(
     val continueFromBar: Int = 1,
     /** Whole bars in the idea (the guitar take, rounded up); 0 before there is one. */
     val songBars: Int = 0,
+    /** The guitar take's chord chart and the bass written from it. */
+    val chords: ChordsUiState = ChordsUiState(),
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -71,6 +73,9 @@ data class RecorderUiState(
     fun part(index: Int): HumUiState? = parts.firstOrNull { it.index == index }
     /** Another instrument track can be added (fewer than MAX_PARTS). */
     val canAddPart: Boolean get() = parts.size < MAX_PARTS
+    /** The written bass track is still as written, so chord changes rewrite it by themselves. */
+    val bassFollowsChords: Boolean
+        get() = chords.bassPart >= 0 && chords.written.isNotEmpty() && part(chords.bassPart)?.notes == chords.written
     /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
     val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
@@ -170,3 +175,18 @@ data class TakeUi(
 ) {
     val hasAudio: Boolean get() = seconds > 0.0
 }
+
+/** The chord chart found in the guitar take, and the bass line written from it. */
+data class ChordsUiState(
+    /** Null before there is a take (or while the first look is running). */
+    val chart: com.riffley.app.data.ChordChart? = null,
+    /** Listening to the take for chords (a second or two). */
+    val detecting: Boolean = false,
+    /** The instrument track holding the written bass, -1 if none. */
+    val bassPart: Int = -1,
+    val bassStyle: com.riffley.app.data.BassStyle = com.riffley.app.data.BassStyle.RootFifth,
+    /** The bass notes last written; while the bass track still plays exactly these, it follows chord changes. */
+    val written: List<PlayedNote> = emptyList(),
+    /** Beats of corrected chords Riffley has learned from on this phone (all ideas). */
+    val learnedBeats: Int = 0,
+)

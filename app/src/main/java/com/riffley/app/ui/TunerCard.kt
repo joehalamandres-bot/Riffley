@@ -17,7 +17,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.NOTE_NAMES
+import com.riffley.app.data.CAPO_OPTIONS
+import com.riffley.app.data.DETUNE_OPTIONS
+import com.riffley.app.data.GuitarSetup
+import com.riffley.app.data.GuitarTuning
 import com.riffley.app.data.Tuning
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.Beat
 import com.riffley.app.ui.theme.FontSizes
@@ -71,11 +86,11 @@ fun TunerCard(state: RecorderUiState, actions: RecorderActions) {
             Spacer(Modifier.height(Spacing.ml))
             CentsMeter(r?.cents, r?.inTune == true)
             Spacer(Modifier.height(Spacing.ml))
-            // The six strings, the nearest one lit.
+            // The six strings of the chosen tuning, the nearest one lit.
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.l)) {
-                Tuning.GUITAR_STRINGS.forEachIndexed { i, midi ->
+                GuitarSetup.tunedStrings(state.settings.tuning, state.settings.detune).forEachIndexed { i, midi ->
                     Text(
-                        NOTE_NAMES[midi % 12],
+                        NOTE_NAMES[Math.floorMod(midi, 12)],
                         fontWeight = if (i == tuner.nearestString) FontWeight.Black else FontWeight.Normal,
                         color = if (i == tuner.nearestString) Accent else TextDim,
                         fontSize = FontSizes.title,
@@ -83,6 +98,8 @@ fun TunerCard(state: RecorderUiState, actions: RecorderActions) {
                     )
                 }
             }
+            Spacer(Modifier.height(Spacing.l))
+            GuitarSetupSection(state, actions)
         }
     }
 }
@@ -98,6 +115,43 @@ private fun CentsMeter(cents: Int?, inTune: Boolean) {
         if (cents != null) {
             val x = mid + cents / 50f * mid
             drawLine(if (inTune) Beat else Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 8f)
+        }
+    }
+}
+
+/**
+ * How the guitar is set up for this idea: tuning, detune and capo. The tuner
+ * tunes to it and chord detection listens for it. Saved with the idea.
+ */
+@Composable
+private fun GuitarSetupSection(state: RecorderUiState, actions: RecorderActions) {
+    val st = state.settings
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Text("Tuning", fontWeight = FontWeight.Bold)
+        Box {
+            OutlinedButton(onClick = { menu = true }) { Text(st.tuning.label) }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                for (t in GuitarTuning.entries) {
+                    DropdownMenuItem(text = { Text(t.label) }, onClick = { menu = false; actions.setTuning(t) })
+                }
+            }
+        }
+        Text("Detune the whole guitar", color = TextDim, fontSize = FontSizes.caption)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            for ((d, label) in DETUNE_OPTIONS) {
+                FilterChip(selected = st.detune == d, onClick = { actions.setDetune(d) }, label = { Text(label) })
+            }
+        }
+        Text("Capo", color = TextDim, fontSize = FontSizes.caption)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            for (fret in CAPO_OPTIONS) {
+                FilterChip(
+                    selected = st.capo == fret,
+                    onClick = { actions.setCapo(fret) },
+                    label = { Text(if (fret == 0) "None" else "Fret $fret") },
+                )
+            }
         }
     }
 }

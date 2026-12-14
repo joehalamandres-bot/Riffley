@@ -570,7 +570,10 @@ static void testSeveralInstrumentTracksPlayTogether() {
     CHECK(refPeak > 0.05f);
 }
 
+int runChordTests();  // chord_tests.cpp
+
 int main() {
+    gFailures += runChordTests();
     testSeveralInstrumentTracksPlayTogether();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();

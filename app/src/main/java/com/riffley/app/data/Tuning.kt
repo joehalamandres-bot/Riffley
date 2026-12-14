@@ -37,8 +37,9 @@ object Tuning {
         return TunerReading(midi, NOTE_NAMES[((midi % 12) + 12) % 12], midi / 12 - 1, cents, hz)
     }
 
-    /** Index (0 = low E) of the guitar string this note is nearest to. */
-    fun nearestString(midi: Int): Int = GUITAR_STRINGS.indices.minBy { kotlin.math.abs(GUITAR_STRINGS[it] - midi) }
+    /** Index (0 = lowest) of the guitar string this note is nearest to, in [strings] (standard by default). */
+    fun nearestString(midi: Int, strings: List<Int> = GUITAR_STRINGS): Int =
+        strings.indices.minBy { kotlin.math.abs(strings[it] - midi) }
 
     /** Median of the last few pitches, so one wobbly reading doesn't jump the needle. */
     fun smooth(recent: List<Float>): Float {

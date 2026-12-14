@@ -8,6 +8,15 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Arrange
+import com.riffley.app.data.BassStyle
+import com.riffley.app.data.BassWriter
+import com.riffley.app.data.Chord
+import com.riffley.app.data.ChordChart
+import com.riffley.app.data.ChordLearning
+import com.riffley.app.data.ChordLearningStore
+import com.riffley.app.data.ChordStore
+import com.riffley.app.data.GuitarSetup
+import com.riffley.app.data.GuitarTuning
 import com.riffley.app.data.Chords
 import com.riffley.app.data.DrumFinder
 import com.riffley.app.data.DrumPad
@@ -76,6 +85,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var humStores = humStoresFor(ideaStore.currentId())
     private fun humStoresFor(id: String) = List(MAX_PARTS) { HumStore(getApplication(), id, it) }
     private val engine = NativeEngine()
+    /** The open idea's chord chart and written bass; the learning is shared by every idea. */
+    private var chordStore = ChordStore(app, ideaStore.currentId())
+    private val learning = ChordLearningStore(app)
     private val _state = MutableStateFlow(
         RecorderUiState(
             settings = store.load(),
@@ -121,6 +133,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             val loaded = withContext(Dispatchers.IO) { loadPartFiles(part) }
             if (loaded != null) setHumLoaded(part, loaded.first, loaded.second, add = true)
         }
+        loadChords()
     }
 
     /** The files that make up an instrument track. */
@@ -231,6 +244,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         ideaStore.setCurrent(id)
         store = SongStore(getApplication(), id)
         humStores = humStoresFor(id)
+        chordStore = ChordStore(getApplication(), id)
+        chordJob?.cancel()
+        chordChroma = emptyList()
+        detectedChart = null
+        chordMeta = ChordStore.Meta()
         for (t in 0 until Slots.COUNT) engine.clearTrack(t)
         for (part in Slots.parts) engine.setNotes(Slots.notes(part), FloatArray(0), 0)
         engine.setDrumHits(DRUM_TRACK, FloatArray(0))
@@ -356,6 +374,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             editNotes = { Arrange.repeatPlayed(it, secS, secE, times) },
             newTrim = { trim -> if (trim >= end) trim + added else trim },
+            editChart = { it.repeatBars(from, to, times) },
+            editBeats = { Arrange.repeatBeats(it, (from - 1) * s.settings.beatsPerBar, to * s.settings.beatsPerBar, times) },
         )
     }
 
@@ -397,6 +417,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 // A cut at (or past) the new end is no cut.
                 if (moved >= newFull || moved <= 0) -1L else moved
             },
+            editChart = { it.deleteBars(from, to) },
+            editBeats = { Arrange.deleteBeats(it, (from - 1) * s.settings.beatsPerBar, to * s.settings.beatsPerBar) },
         )
     }
 
@@ -412,9 +434,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         editAnalysis: (HumAnalysis) -> HumAnalysis,
         editNotes: (List<PlayedNote>) -> List<PlayedNote>,
         newTrim: (Long) -> Long,
+        editChart: (ChordChart) -> ChordChart = { it },
+        editBeats: (List<FloatArray>) -> List<FloatArray> = { it },
     ) {
         val s = _state.value
         val trim = store.trimEnd(GUITAR_TRACK)
+        val chordsBefore = chordSnapshot()
+        val follows = s.bassFollowsChords
         viewModelScope.launch {
             val edited = withContext(Dispatchers.IO) {
                 backUpGuitarTake()
@@ -445,7 +471,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             for (part in edited.keys) reshapeNotes(part)
             applyDrumsToEngine()
             applyMutes()
-            pushUndo(UndoStep.RestoreAll(undoLabel))
+            pushUndo(UndoStep.RestoreAll(undoLabel, chordsBefore))
+            // The chord chart follows the same edit (keeping hand changes); so
+            // does the chroma it learns from. The bass already moved with the notes.
+            s.chords.chart?.let { chart ->
+                val next = editChart(chart)
+                chordChroma = editBeats(chordChroma)
+                detectedChart = detectedChart?.let(editChart)
+                setChart(next, followBass = false)
+                if (follows) chordMeta = chordMeta.copy(written = partState(chordMeta.bassPart)?.notes ?: chordMeta.written)
+                saveChords()
+            }
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         }
     }
@@ -587,8 +623,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 store.trackFile(GUITAR_TRACK).delete()
                 store.saveTrimEnd(GUITAR_TRACK, -1L)
             }
-            pushUndo(UndoStep.RestoreTake("Undo delete"))
+            pushUndo(UndoStep.RestoreTake("Undo delete", chordSnapshot()))
             refreshTake()
+            clearChords()
         }
     }
 
@@ -598,14 +635,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         /** Put the cut back where it was ([frames], -1 = no cut). */
         class Cut(val frames: Long) : UndoStep("Undo cut")
         /** Bring back the take kept in the backup file. */
-        class RestoreTake(label: String) : UndoStep(label)
+        class RestoreTake(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
         /**
          * Bring back instrument track [part] as kept in its hum backup folder.
          * [dropIfEmpty]: the track was made by the step being undone, so take it away.
          */
         class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false) : UndoStep(label)
         /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
-        class RestoreAll(label: String) : UndoStep(label)
+        class RestoreAll(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
+        /** Put the chord chart back as it was before a change by hand. */
+        class ChartEdit(label: String, val chart: ChordChart) : UndoStep(label)
         /** Put instrument track [part]'s notes back as they were before a drag, delete, quantize or rewrite. */
         class Notes(
             val part: Int,
@@ -661,8 +700,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             is UndoStep.RestoreAll -> {
                 restoreGuitarTake()
                 for (part in Slots.parts) restoreHum(part)
+                step.chords?.let(::restoreChords)
             }
-            is UndoStep.RestoreTake -> restoreGuitarTake()
+            is UndoStep.RestoreTake -> {
+                restoreGuitarTake()
+                step.chords?.let(::restoreChords)
+            }
+            is UndoStep.ChartEdit -> {
+                changeChart(step.chart, undoLabel = null)
+            }
             is UndoStep.Notes -> {
                 val h = partState(step.part) ?: return
                 if (h.settings.quantizeBeats != step.quantizeBeats) {
@@ -735,7 +781,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         store.save(next)
         if (next.bpm != tempoBefore.bpm) reshapeAllNotes() // quantize grid moved
         if (next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar) applyDrumsToEngine()
+        // A new grid or tuning: listen again, unless the chart was fixed by hand.
+        val chordsChanged = next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar ||
+            next.tuning != tempoBefore.tuning || next.detune != tempoBefore.detune || next.capo != tempoBefore.capo
+        val chart = _state.value.chords.chart
+        if (chordsChanged && _state.value.take.hasAudio && (chart == null || !chart.edited)) findChordsNow(keepEdits = false)
     }
+
+    override fun setTuning(tuning: GuitarTuning) = updateSettings { it.copy(tuning = tuning) }
+    override fun setDetune(semitones: Int) = updateSettings { it.copy(detune = semitones.coerceIn(-3, 2)) }
+    override fun setCapo(fret: Int) = updateSettings { it.copy(capo = fret.coerceIn(0, 12)) }
 
     // ---- instrument tracks ----
 
@@ -1190,10 +1245,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (track == GUITAR_TRACK) {
                 if (recorded) {
                     store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
-                    pushUndo(UndoStep.RestoreTake(if (continueFrom > 0) "Undo new bars" else "Undo new take"))
+                    pushUndo(UndoStep.RestoreTake(if (continueFrom > 0) "Undo new bars" else "Undo new take", chordSnapshot()))
                 }
                 refreshTake()
                 if (recorded) autoTrimGuitar()
+                // Listen for the chords. Bars added to a take keep the chart's hand changes.
+                if (recorded) findChordsNow(keepEdits = continueFrom > 0)
             }
             if (part >= 0) {
                 if (recorded) {
@@ -1274,6 +1331,242 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         val bars = if (_state.value.take.hasAudio) songBars(frames) else 0
         _state.update { it.copy(songBars = bars, continueFromBar = bars + 1) }
+        // Undoing a cut can make the take longer than its chart.
+        val chart = _state.value.chords.chart
+        if (chart != null && chart.totalBeats < bars * _state.value.settings.beatsPerBar && !_state.value.chords.detecting) {
+            if (chart.edited) setChart(chart.fitTo(bars * _state.value.settings.beatsPerBar), followBass = false)
+            else findChordsNow(keepEdits = false)
+        }
+    }
+
+    // ---- chords and bass ----
+
+    /** The chart, what it was learned from, and the bass meta, as they were before an edit (for Undo). */
+    data class ChordSnapshot(
+        val chart: ChordChart?,
+        val detected: ChordChart?,
+        val chroma: List<FloatArray>,
+        val meta: ChordStore.Meta,
+    )
+
+    private var chordChroma: List<FloatArray> = emptyList()
+    private var detectedChart: ChordChart? = null
+    private var chordMeta = ChordStore.Meta()
+    private var chordJob: Job? = null
+
+    private fun chordSnapshot() = ChordSnapshot(_state.value.chords.chart, detectedChart, chordChroma, chordMeta)
+
+    private fun restoreChords(snap: ChordSnapshot) {
+        chordJob?.cancel()
+        detectedChart = snap.detected
+        chordChroma = snap.chroma
+        chordMeta = snap.meta
+        _state.update { it.copy(chords = it.chords.copy(detecting = false)) }
+        setChart(snap.chart, followBass = false)
+        saveChords()
+    }
+
+    private suspend fun loadChords() {
+        val loaded = withContext(Dispatchers.IO) {
+            Triple(chordStore.loadChart(), chordStore.loadDetected(), chordStore.loadChroma()) to
+                (chordStore.loadMeta() to learning.beatCount())
+        }
+        detectedChart = loaded.first.second
+        chordChroma = loaded.first.third
+        chordMeta = loaded.second.first
+        _state.update {
+            it.copy(
+                chords = it.chords.copy(
+                    chart = loaded.first.first,
+                    bassPart = chordMeta.bassPart,
+                    bassStyle = chordMeta.style,
+                    written = chordMeta.written,
+                    learnedBeats = loaded.second.second,
+                ),
+            )
+        }
+        // A take from before chord detection existed: listen now.
+        if (loaded.first.first == null && _state.value.take.hasAudio) findChordsNow(keepEdits = false)
+    }
+
+    private fun clearChords() {
+        chordJob?.cancel()
+        detectedChart = null
+        chordChroma = emptyList()
+        _state.update { it.copy(chords = it.chords.copy(chart = null, detecting = false)) }
+        saveChords()
+    }
+
+    private fun saveChords() {
+        val chart = _state.value.chords.chart
+        val detected = detectedChart
+        val chroma = chordChroma
+        val meta = chordMeta
+        val cs = chordStore
+        viewModelScope.launch(Dispatchers.IO) {
+            cs.saveChart(chart)
+            cs.saveDetected(detected)
+            cs.saveChroma(chroma)
+            cs.saveMeta(meta)
+        }
+    }
+
+    /** Beats in the song as it plays (to the cut). */
+    private fun songBeats(): Int = _state.value.songBars * _state.value.settings.beatsPerBar
+
+    override fun findChords() {
+        if (!_state.value.take.hasAudio) return
+        val before = chordSnapshot()
+        if (before.chart?.edited == true) pushUndo(UndoStep.ChartEdit("Undo find chords", before.chart))
+        findChordsNow(keepEdits = false)
+    }
+
+    /**
+     * Listens to the guitar take for chords. [keepEdits]: bars the player
+     * already fixed keep their chords; only the rest come from the take.
+     */
+    private fun findChordsNow(keepEdits: Boolean) {
+        val s = _state.value
+        if (!s.take.hasAudio) {
+            clearChords()
+            return
+        }
+        chordJob?.cancel()
+        _state.update { it.copy(chords = it.chords.copy(detecting = true)) }
+        val st = s.settings
+        chordJob = viewModelScope.launch {
+            val d = withContext(Dispatchers.Default) {
+                val examples = ChordLearning.forDetector(learning.all(), GuitarSetup.key(st.tuning, st.detune))
+                engine.detectChords(GUITAR_TRACK, st.bpm, st.beatsPerBar, GuitarSetup.drones(st.tuning, st.detune, st.capo), examples)
+            }
+            _state.update { it.copy(chords = it.chords.copy(detecting = false)) }
+            if (d == null) return@launch
+            val found = ChordChart.fromDetected(d, st.beatsPerBar)
+            val old = _state.value.chords.chart
+            val chart = if (keepEdits && old != null && old.edited) {
+                // Keep the fixed bars, take the new ones from the detector.
+                val oldBeats = old.chordPerBeat()
+                val merged = found.chordPerBeat().mapIndexed { i, c -> if (i < oldBeats.size) oldBeats[i] else c }
+                old.copy(spans = ChordChart.spansFrom(merged, st.beatsPerBar, old.spans.map { it.startBeat }.toSet()))
+            } else {
+                found
+            }
+            detectedChart = found
+            chordChroma = d.chroma
+            chordMeta = chordMeta.copy(detectedAt = System.currentTimeMillis())
+            setChart(chart, followBass = true)
+            saveChords()
+        }
+    }
+
+    /**
+     * Shows [chart]. [followBass]: if the bass track still plays exactly what
+     * was written, rewrite it to the new chords (no separate Undo step).
+     */
+    private fun setChart(chart: ChordChart?, followBass: Boolean) {
+        val follows = followBass && _state.value.bassFollowsChords
+        _state.update { it.copy(chords = it.chords.copy(chart = chart)) }
+        if (follows && chart != null) {
+            val notes = bassFor(chart)
+            setEditedNotes(chordMeta.bassPart, notes)
+            chordMeta = chordMeta.copy(written = notes)
+            _state.update { it.copy(chords = it.chords.copy(written = notes)) }
+        }
+    }
+
+    /** A change by hand: Undo-able, saved, follows the bass, and teaches the detector. */
+    private fun changeChart(next: ChordChart, undoLabel: String?) {
+        val before = _state.value.chords.chart ?: return
+        if (next == before) return
+        if (undoLabel != null) pushUndo(UndoStep.ChartEdit(undoLabel, before))
+        setChart(next, followBass = true)
+        saveChords()
+        learnFrom(next)
+    }
+
+    override fun setChord(span: Int, chord: Chord?) {
+        val c = _state.value.chords.chart ?: return
+        changeChart(c.setChord(span, chord), "Undo chord change")
+    }
+
+    override fun splitChord(span: Int) {
+        val c = _state.value.chords.chart ?: return
+        changeChart(c.split(span), "Undo split")
+    }
+
+    override fun joinChord(span: Int) {
+        val c = _state.value.chords.chart ?: return
+        changeChart(c.mergeWithNext(span), "Undo join")
+    }
+
+    /** Saves the corrected chart as a labelled take (and a copy for the test set). Only on this phone. */
+    private fun learnFrom(chart: ChordChart) {
+        if (!chart.edited || chordChroma.isEmpty()) return
+        val st = _state.value.settings
+        val id = ideaStore.currentId()
+        val meta = chordMeta
+        val take = ChordLearning.labelled(chart, chordChroma, GuitarSetup.key(st.tuning, st.detune))
+        val detected = detectedChart
+        val trim = store.trimEnd(GUITAR_TRACK)
+        val takeFile = store.trackFile(GUITAR_TRACK)
+        viewModelScope.launch {
+            val beats = withContext(Dispatchers.IO) {
+                learning.save("$id-${meta.detectedAt}", take)
+                runCatching {
+                    learning.exportTestTake(id, meta.detectedAt, takeFile, trim, detected, chart, st.bpm, st)
+                }
+                learning.beatCount()
+            }
+            _state.update { it.copy(chords = it.chords.copy(learnedBeats = beats)) }
+        }
+    }
+
+    override fun resetChordLearning() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { learning.reset() }
+            _state.update { it.copy(chords = it.chords.copy(learnedBeats = 0), message = "Riffley forgot what it learned about your chords.") }
+        }
+    }
+
+    override fun setBassStyle(style: BassStyle) {
+        if (style == chordMeta.style) return
+        val follows = _state.value.bassFollowsChords
+        chordMeta = chordMeta.copy(style = style)
+        _state.update { it.copy(chords = it.chords.copy(bassStyle = style)) }
+        saveChords()
+        // A bass that still plays what was written changes style straight away (Undo puts the old line back).
+        if (follows) writeBass()
+    }
+
+    private fun bassFor(chart: ChordChart): List<PlayedNote> {
+        val beats = songBeats()
+        val fitted = if (beats > 0) chart.fitTo(beats) else chart
+        return BassWriter.write(fitted, _state.value.settings.bpm, chordMeta.style)
+    }
+
+    override fun writeBass() {
+        val s = _state.value
+        val chart = s.chords.chart ?: return
+        if (!idle()) return
+        val notes = bassFor(chart)
+        if (notes.isEmpty()) {
+            _state.update { it.copy(message = "No chords to follow yet.") }
+            return
+        }
+        val existing = chordMeta.bassPart.takeIf { s.part(it) != null }
+        val part = if (existing != null) {
+            setPartNotes(existing, notes, "Undo bass")
+            existing
+        } else {
+            addNotePart(Sound.Bass, notes, "Undo bass track")
+        }
+        if (part < 0) {
+            _state.update { it.copy(message = "There's no room for another track. Remove one to add the bass.") }
+            return
+        }
+        chordMeta = chordMeta.copy(bassPart = part, written = notes)
+        _state.update { it.copy(chords = it.chords.copy(bassPart = part, written = notes)) }
+        saveChords()
     }
 
     // ---- drums ----
@@ -1468,7 +1761,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (recent.size > 5) recent.removeFirst()
                 val reading = Tuning.reading(Tuning.smooth(recent.toList()))
                 _state.update {
-                    it.copy(tuner = it.tuner.copy(reading = reading, nearestString = reading?.let { r -> Tuning.nearestString(r.midi) } ?: -1))
+                    it.copy(tuner = it.tuner.copy(reading = reading, nearestString = reading?.let { r ->
+                        val st = _state.value.settings
+                        Tuning.nearestString(r.midi, GuitarSetup.tunedStrings(st.tuning, st.detune))
+                    } ?: -1))
                 }
                 delay(60)
             }
