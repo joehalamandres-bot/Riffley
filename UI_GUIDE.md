@@ -94,8 +94,9 @@ Behaviour that must survive any redesign:
   idea always asks first (it removes its recordings for good). Idea actions
   only work when stopped.
 - The sound picker offers every `Sound` (`hum.settings.sound`, set with
-  `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name) and keeps
-  `SOUND_CREDITS` visible near it (the piano is CC BY).
+  `updateHum { it.copy(sound = ...) }`, `Sound.label` is the name).
+  `SOUND_CREDITS` (the piano is CC BY) lives in the About dialog, opened by
+  tapping the build label under Save/New idea; it must stay there.
 - Only when `hum.settings.sound.canChord` (piano, strings): a **Chords**
   toggle (`hum.settings.chords`) and, while it is on, the choice of
   `ChordShape` (`chordShape`, `ChordShape.label`). All through `updateHum`.

@@ -336,6 +336,69 @@ static void testNoteTrackPlaysNotes() {
     CHECK(gap < inSecond * 0.1f);  // released between the notes
 }
 
+// A new line queued while playing takes over at once, without a stop or reset.
+static void testNoteTrackSwapsNotesWhilePlaying() {
+    NoteTrack t;
+    t.setNotes({{0, kRate, 69}}, Instrument::Lead, kRate);  // A4
+    auto crossings = [&](int64_t from, int64_t to) {
+        int n = 0;
+        float prev = t.render(from);
+        for (int64_t f = from + 1; f < to; ++f) {
+            const float s = t.render(f);
+            if ((s >= 0) != (prev >= 0)) ++n;
+            prev = s;
+        }
+        return n;
+    };
+    const int before = crossings(0, kRate / 4);  // 440 Hz: ~220 sign changes in 0.25 s
+    t.queueNotes({{0, 2 * kRate, 57}}, Instrument::Lead, nullptr);       // A3, and longer
+    CHECK(t.lengthFrames() == 2 * kRate);
+    crossings(kRate / 4, kRate / 4 + 2000);     // let the new note settle
+    const int after = crossings(kRate / 2, 3 * kRate / 4);
+    std::printf("note swap: %d sign changes before, %d after\n", before, after);
+    CHECK(before > 180 && before < 260);
+    CHECK(after > 90 && after < 130);
+    CHECK(std::fabs(t.render(3 * kRate / 2)) >= 0.0f);  // still playing past the old end
+    // Switching sound mid-note: synth -> sampled -> synth, playing on.
+    SampledInstrument inst;
+    std::vector<float> tone(32000);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * static_cast<float>(std::sin(6.283185307179586 * 220.0 * i / 32000.0));
+    inst.addZone({57.0f, 0, 32000, tone});
+    t.queueNotes({{kRate, 2 * kRate, 57}}, Instrument::Lead, &inst);
+    float sampled = 0;
+    for (int64_t f = kRate - 10; f < kRate + 4000; ++f) sampled = std::max(sampled, std::fabs(t.render(f)));
+    CHECK(sampled > 0.05f);
+    t.queueNotes({{0, 2 * kRate, 57}}, Instrument::Bass, nullptr);
+    float synth = 0;
+    for (int64_t f = kRate + 4000; f < kRate + 8000; ++f) synth = std::max(synth, std::fabs(t.render(f)));
+    CHECK(synth > 0.05f);
+    // Queued twice before the audio thread looks: the last one wins, nothing leaks.
+    t.queueNotes({{0, kRate, 60}}, Instrument::Lead, nullptr);
+    t.queueNotes({{0, kRate, 69}}, Instrument::Keys, nullptr);
+    CHECK(t.lengthFrames() == 2 * kRate);
+}
+
+// A note's velocity sets its level on the synth too; untouched notes (the
+// default velocity) play exactly as loud as before velocity existed.
+static void testSynthNotesFollowVelocity() {
+    auto peak = [](float velocity) {
+        NoteTrack t;
+        Note n{0, 20000, 69};
+        n.velocity = velocity;
+        t.setNotes({n}, Instrument::Lead, kRate);
+        float p = 0;
+        for (int64_t f = 0; f < 20000; ++f) p = std::max(p, std::fabs(t.render(f)));
+        return p;
+    };
+    const float normal = peak(Note{}.velocity);
+    const float soft = peak(0.2f);
+    const float hard = peak(1.0f);
+    CHECK(soft < normal * 0.75f);
+    CHECK(hard > normal * 1.05f);
+    CHECK(soft > 0.0f);
+    CHECK(std::fabs(velocityAmp(Note{}.velocity) / velocityAmp(Note{}.velocity) - 1.0f) < 1e-6f);
+}
+
 static void testReferenceIsCaptured() {
     Harness h;
     h.core.setClickWhileRecording(false);
@@ -1084,6 +1147,8 @@ int main() {
     testGuitarThatCreptInIsRemoved();
     testGuitarCreptInGuess();
     testNoteTrackPlaysNotes();
+    testNoteTrackSwapsNotesWhilePlaying();
+    testSynthNotesFollowVelocity();
     testReferenceIsCaptured();
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();

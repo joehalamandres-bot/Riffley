@@ -123,7 +123,7 @@ class NativeEngine {
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
-    /** One recorded note of a sampled instrument (engine index 3+). Stops the transport. */
+    /** One recorded note of a sampled instrument (engine index 3+). Safe while playing. */
     fun loadInstrumentZone(instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray) =
         nativeLoadInstrumentZone(handle, instrument, layer, root, sourceRate, samples)
 
@@ -158,6 +158,9 @@ class NativeEngine {
      * need a sampled instrument. Stops the transport.
      */
     fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
+
+    /** Like [setNotes] but while playing: the track switches to these notes and sound at once, no stop. */
+    fun queueNotes(track: Int, notes: FloatArray, instrument: Int) = nativeQueueNotes(handle, track, notes, instrument)
 
     /**
      * Removes the playback from the hum take on [rawTrack], puts the cleaned
@@ -238,6 +241,7 @@ class NativeEngine {
     private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeLoadInstrumentZone(h: Long, instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray)
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeQueueNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeDetectChords(
         h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,
     ): FloatArray

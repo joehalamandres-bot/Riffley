@@ -168,7 +168,8 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                 FilterChip(
                     selected = chords.bassStyle == style,
                     onClick = { actions.setBassStyle(style) },
-                    enabled = idle,
+                    // Switchable while playing: the bass changes on the spot.
+                    enabled = idle || state.transport == Transport.Playing,
                     label = { Text(style.label) },
                 )
             }
@@ -178,7 +179,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             Button(
                 // A bass changed by hand is only replaced after asking.
                 onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
-                enabled = idle && !chart.isEmpty,
+                enabled = (idle || (hasBass && state.transport == Transport.Playing)) && !chart.isEmpty,
             ) {
                 Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
             }

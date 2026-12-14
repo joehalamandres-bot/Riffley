@@ -16,6 +16,9 @@ struct Note {
     float velocity = 0.8f;  // 0..1
 };
 
+// Level of a note played at [velocity] (0..1): soft notes are quieter, never silent.
+float velocityAmp(float velocity);
+
 // 0-2 are the built-in synth sounds; the rest are sampled instruments.
 enum class Instrument : int32_t { Lead = 0, Bass = 1, Keys = 2, Piano = 3, Strings = 4, SampledBass = 5, Guitar = 6 };
 constexpr int kFirstSampled = 3;
@@ -33,8 +36,16 @@ public:
     void setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
                   const SampledInstrument* sampler = nullptr);
     void clear();
-    bool empty() const { return mNotes.empty(); }
-    int64_t lengthFrames() const { return mNotes.empty() ? 0 : mNotes.back().end; }
+    // Swaps in new notes (and sound) while playing, without stopping: the
+    // audio thread picks them up at its next frame (sampled notes already
+    // sounding ring out). Control thread.
+    void queueNotes(std::vector<Note> notes, Instrument instrument, const SampledInstrument* sampler);
+    int64_t lengthFrames() const { return mLength.load(std::memory_order_relaxed); }
+
+    NoteTrack() = default;
+    NoteTrack(const NoteTrack&) = delete;
+    NoteTrack& operator=(const NoteTrack&) = delete;
+    ~NoteTrack();
 
     // --- audio thread ---
     void reset();  // call when the transport starts from the top
@@ -45,6 +56,21 @@ public:
 
 private:
     float renderSampled(int64_t songFrame);
+    void takeQueued(int64_t songFrame);  // audio thread
+    void setSound(Instrument instrument, const SampledInstrument* sampler);
+    struct Queued {
+        std::vector<Note> notes;
+        Instrument instrument;
+        const SampledInstrument* sampler;
+    };
+    static int64_t endOf(const std::vector<Note>& notes) { return notes.empty() ? 0 : notes.back().end; }
+
+    // Handed over without locks: the control thread owns what it takes out of
+    // either slot, the audio thread swaps a queued list in and leaves its old
+    // storage in mRetired for the control thread to free.
+    std::atomic<Queued*> mQueued{nullptr};
+    std::atomic<Queued*> mRetired{nullptr};
+    std::atomic<int64_t> mLength{0};
 
     std::vector<Note> mNotes;  // sorted by start; overlap only when sampled
     const SampledInstrument* mSampler = nullptr;
@@ -61,6 +87,7 @@ private:
     double mPhaseInc = 0.0;
     float mEnv = 0.0f;
     bool mAttacking = false;
+    float mNoteAmp = 1.0f;  // the held note's velocity level (synth sounds)
     float mDecay = 1.0f;    // per-sample multiplier while held (keys decay)
     float mAttackStep = 0.005f;
     float mRelease = 0.999f;

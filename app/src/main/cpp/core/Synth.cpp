@@ -10,25 +10,78 @@ constexpr double kTwoPi = 6.283185307179586;
 double midiToHz(int pitch) { return 440.0 * std::pow(2.0, (pitch - 69) / 12.0); }
 }  // namespace
 
+float velocityAmp(float velocity) { return 0.45f + 0.55f * std::clamp(velocity, 0.0f, 1.0f); }
+
 void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
                          const SampledInstrument* sampler) {
-    mSampler = sampler;
     std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
     mNotes = std::move(notes);
-    mInstrument = instrument;
+    delete mQueued.exchange(nullptr);
+    delete mRetired.exchange(nullptr);
+    mLength.store(endOf(mNotes), std::memory_order_relaxed);
     mSampleRate = sampleRate > 0 ? sampleRate : 48000;
+    setSound(instrument, sampler);
+    reset();
+}
+
+void NoteTrack::setSound(Instrument instrument, const SampledInstrument* sampler) {
+    mSampler = sampler;
+    mInstrument = instrument;
     // Envelope: ~4 ms attack, ~70 ms release; keys fade over ~0.6 s while held.
     mAttackStep = 1.0f / (0.004f * mSampleRate);
     mRelease = std::exp(-1.0f / (0.07f * mSampleRate));
     mDecay = instrument == Instrument::Keys ? std::exp(-1.0f / (0.6f * mSampleRate)) : 1.0f;
     mAttackSampled = 1.0f / (0.004f * mSampleRate);
-    reset();
 }
 
 void NoteTrack::clear() {
     mNotes.clear();
     mNotes.shrink_to_fit();
+    delete mQueued.exchange(nullptr);
+    delete mRetired.exchange(nullptr);
+    mLength.store(0, std::memory_order_relaxed);
     reset();
+}
+
+NoteTrack::~NoteTrack() {
+    delete mQueued.exchange(nullptr);
+    delete mRetired.exchange(nullptr);
+}
+
+void NoteTrack::queueNotes(std::vector<Note> notes, Instrument instrument, const SampledInstrument* sampler) {
+    std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
+    // Lengths only grow while playing, so the song doesn't stop short of either line.
+    mLength.store(std::max(mLength.load(std::memory_order_relaxed), endOf(notes)), std::memory_order_relaxed);
+    delete mRetired.exchange(nullptr, std::memory_order_acq_rel);
+    // A list queued before and not yet picked up is simply replaced.
+    delete mQueued.exchange(new Queued{std::move(notes), instrument, sampler}, std::memory_order_acq_rel);
+}
+
+void NoteTrack::takeQueued(int64_t songFrame) {
+    Queued* next = mQueued.exchange(nullptr, std::memory_order_acq_rel);
+    if (next == nullptr) return;
+    mNotes.swap(next->notes);
+    if (next->instrument != mInstrument || next->sampler != mSampler) {
+        // A new sound: sampled voices of the old one would be left hanging, so let
+        // them go; the synth fades in on the new note.
+        if (mSampler != nullptr && next->sampler == nullptr) {
+            for (SamplerVoice& v : mVoices) v = SamplerVoice{};
+        }
+        mEnv = 0.0f;
+        mAttacking = false;
+        setSound(next->instrument, next->sampler);
+    }
+    // Rarely the control thread has not freed the last one yet: free it here.
+    delete mRetired.exchange(next, std::memory_order_acq_rel);
+    if (mSampler != nullptr) {
+        // Start with the first note that has not begun; voices already sounding ring out.
+        mIndex = static_cast<size_t>(std::lower_bound(mNotes.begin(), mNotes.end(), songFrame,
+            [](const Note& n, int64_t f) { return n.start < f; }) - mNotes.begin());
+    } else {
+        // The synth plays the note under the playhead (retriggered, so the pitch is the new one's).
+        mIndex = 0;
+        mPlaying = -1;
+    }
 }
 
 void NoteTrack::reset() {
@@ -37,11 +90,13 @@ void NoteTrack::reset() {
     mPhase = 0.0;
     mEnv = 0.0f;
     mAttacking = false;
+    mNoteAmp = 1.0f;
     mLowpass = mLowpass2 = 0.0f;
     for (SamplerVoice& v : mVoices) v = SamplerVoice{};
 }
 
 float NoteTrack::render(int64_t songFrame) {
+    if (mQueued.load(std::memory_order_relaxed) != nullptr) takeQueued(songFrame);
     if (mNotes.empty() || songFrame < 0) return 0.0f;
     if (mSampler != nullptr) return renderSampled(songFrame);
 
@@ -54,6 +109,8 @@ float NoteTrack::render(int64_t songFrame) {
         mPhaseInc = midiToHz(mNotes[mIndex].pitch) / mSampleRate;
         if (mInstrument == Instrument::Keys) mEnv = 0.0f;  // strike each note afresh
         mAttacking = true;
+        // Relative to the default velocity, so untouched notes sound as before.
+        mNoteAmp = velocityAmp(mNotes[mIndex].velocity) / velocityAmp(Note{}.velocity);
     }
     const bool gate = inNote;
     if (!gate) mPlaying = -1;
@@ -97,7 +154,7 @@ float NoteTrack::render(int64_t songFrame) {
             break;
         }
     }
-    return s * mEnv * gain.load(std::memory_order_relaxed);
+    return s * mEnv * mNoteAmp * gain.load(std::memory_order_relaxed);
 }
 
 float NoteTrack::renderSampled(int64_t songFrame) {
@@ -119,7 +176,7 @@ float NoteTrack::renderSampled(int64_t songFrame) {
         voice->direction = 1;
         voice->step = std::pow(2.0, (n.pitch - zone->root) / 12.0) * zone->sourceRate / mSampleRate;
         voice->end = n.end;
-        voice->amp = 0.45f + 0.55f * std::clamp(n.velocity, 0.0f, 1.0f);
+        voice->amp = velocityAmp(n.velocity);
         voice->env = 0.0f;
         voice->active = true;
     }

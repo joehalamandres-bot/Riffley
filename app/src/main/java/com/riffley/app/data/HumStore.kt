@@ -24,6 +24,8 @@ data class HumSettings(
      * Slots are reused, so links to a track (the written bass) check this too.
      */
     val partId: Long = 0L,
+    /** Key and scale follow the key heard in the guitar's chords, until one is picked by hand. */
+    val keyFromChords: Boolean = true,
 )
 
 /**
@@ -56,6 +58,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
         hearRawHum = false,
         removeEcho = true,
         partId = prefs.getLong("partId", 0L),
+        keyFromChords = prefs.getBoolean("keyFromChords", true),
     )
 
     fun saveSettings(s: HumSettings) {
@@ -72,6 +75,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
             .putBoolean("removeEcho", s.removeEcho)
             .remove("phoneEchoCancel")  // voice-call mic mode is gone: guitar removal is automatic
             .putLong("partId", s.partId)
+            .putBoolean("keyFromChords", s.keyFromChords)
             .apply()
     }
 
@@ -104,14 +108,22 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
     /** Where hand-edited notes are saved (for backups). Absent when the notes are as made from the hum. */
     fun notesFile(): File = notesFile
 
-    /** Saves hand-edited notes, one "start end midi" line each; null forgets them. */
+    /**
+     * Saves hand-edited notes, one "start end midi" line each, plus the velocity
+     * when it was set by hand; null forgets them.
+     */
     fun saveNotes(notes: List<PlayedNote>?) {
         if (notes == null) {
             notesFile.delete()
             return
         }
         notesFile.parentFile?.mkdirs()
-        notesFile.writeText(notes.joinToString("") { "${it.start} ${it.end} ${it.midi}\n" })
+        notesFile.writeText(
+            notes.joinToString("") {
+                if (it.velocity == PlayedNote.DEFAULT_VELOCITY) "${it.start} ${it.end} ${it.midi}\n"
+                else "${it.start} ${it.end} ${it.midi} ${it.velocity}\n"
+            },
+        )
     }
 
     /** Hand-edited notes, or null when there are none (use the notes made from the hum). */
@@ -119,7 +131,10 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
         if (!notesFile.exists()) return null
         notesFile.readLines().filter { it.isNotBlank() }.map { line ->
             val p = line.split(' ')
-            PlayedNote(p[0].toDouble(), p[1].toDouble(), p[2].toInt())
+            PlayedNote(
+                p[0].toDouble(), p[1].toDouble(), p[2].toInt(),
+                p.getOrNull(3)?.toFloatOrNull() ?: PlayedNote.DEFAULT_VELOCITY,
+            )
         }
     }.getOrNull()
 

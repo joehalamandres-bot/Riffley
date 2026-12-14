@@ -272,6 +272,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 onResetFx = actions::resetEffects,
                                 onEditNote = { n, note -> actions.editNote(i, n, note) },
                                 onDeleteNote = { n -> actions.deleteNote(i, n) },
+                                onEvenVelocities = { actions.evenNoteVelocities(i) },
                                 onQuantize = { beats -> actions.quantizeNotes(i, beats) },
                             )
                         }

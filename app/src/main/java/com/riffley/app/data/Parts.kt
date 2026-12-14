@@ -53,7 +53,7 @@ object Parts {
     fun newSettings(sound: Sound, like: HumSettings?, partId: Long = BassLink.newPartId()): HumSettings {
         val base = HumSettings(sound = sound, partId = partId)
         return if (like == null) base else base.copy(
-            keyRoot = like.keyRoot, scale = like.scale, quantizeBeats = like.quantizeBeats,
+            keyRoot = like.keyRoot, scale = like.scale, keyFromChords = like.keyFromChords, quantizeBeats = like.quantizeBeats,
         )
     }
 }

@@ -7,8 +7,19 @@ import kotlin.math.roundToInt
 /** A note as it was hummed: exact times and pitch with cents. */
 data class HumNote(val start: Double, val end: Double, val pitch: Float)
 
-/** A note ready to play: snapped to the key and the grid. */
-data class PlayedNote(val start: Double, val end: Double, val midi: Int)
+/**
+ * A note ready to play: snapped to the key and the grid. [velocity] (0..1) is
+ * how hard it is played; every note starts at [DEFAULT_VELOCITY] and only
+ * changes when picked and set by hand.
+ */
+data class PlayedNote(val start: Double, val end: Double, val midi: Int, val velocity: Float = DEFAULT_VELOCITY) {
+    companion object {
+        /** The level every note is played at unless set by hand (the engine's own default). */
+        const val DEFAULT_VELOCITY = 0.8f
+        /** The softest a note can be set to: quieter still is better done by deleting it. */
+        const val MIN_VELOCITY = 0.1f
+    }
+}
 
 enum class Scale(val label: String, val degrees: Set<Int>) {
     Major("Major", setOf(0, 2, 4, 5, 7, 9, 11)),
@@ -120,14 +131,18 @@ object NoteShaper {
         return best
     }
 
-    /** Flattens notes for the native engine: (start, end, midi) triples. */
+    /** Flattens notes for the native engine: (start, end, midi, velocity) per note. */
     fun toEngine(notes: List<PlayedNote>): FloatArray {
-        val out = FloatArray(notes.size * 3)
+        val out = FloatArray(notes.size * ENGINE_STRIDE)
         notes.forEachIndexed { i, n ->
-            out[i * 3] = n.start.toFloat()
-            out[i * 3 + 1] = n.end.toFloat()
-            out[i * 3 + 2] = n.midi.toFloat()
+            out[i * ENGINE_STRIDE] = n.start.toFloat()
+            out[i * ENGINE_STRIDE + 1] = n.end.toFloat()
+            out[i * ENGINE_STRIDE + 2] = n.midi.toFloat()
+            out[i * ENGINE_STRIDE + 3] = n.velocity
         }
         return out
     }
+
+    /** Floats per note in [toEngine]'s array. */
+    const val ENGINE_STRIDE = 4
 }
