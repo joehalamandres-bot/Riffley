@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -30,11 +33,9 @@ import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
 import com.riffley.app.data.TrackFx
-import com.riffley.app.data.NOTE_NAMES
 import com.riffley.app.data.QUANTIZE_LENGTHS
 import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.PlayedNote
-import com.riffley.app.data.Scale
 import com.riffley.app.data.noteName
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -66,7 +67,6 @@ fun HumTestCard(
     /** The instrument track shown. The callbacks act on it. */
     hum: HumUiState,
     onChange: ((HumSettings) -> HumSettings) -> Unit,
-    onGuessKey: () -> Unit,
     onDelete: () -> Unit,
     /** Close an empty melody track without humming. */
     onCancel: () -> Unit,
@@ -94,14 +94,20 @@ fun HumTestCard(
     var quantizeBeats by rememberSaveable { mutableDoubleStateOf(if (s.quantizeBeats > 0) s.quantizeBeats else 0.5) }
     Column(Modifier.fillMaxWidth()) {
         // The instrument voice is the first choice, before or after humming.
-        Label("Instrument")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            Sound.entries.forEach { sound ->
-                FilterChip(
-                    selected = s.sound == sound,
-                    onClick = { onChange { it.copy(sound = sound) } },
-                    label = { Text(sound.label) },
-                )
+        // The written bass is always a bass: it only picks which bass sound (Soft, Upright, Synth).
+        if (hum.index == state.bassTrack) {
+            BassSoundDropdown(s.sound, onPick = { sound -> onChange { it.copy(sound = sound) } })
+        } else {
+            Label("Instrument")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                // Bass sounds belong to the bass track (an older track that already uses one keeps showing it).
+                Sound.entries.filter { !it.isBass || it == s.sound }.forEach { sound ->
+                    FilterChip(
+                        selected = s.sound == sound,
+                        onClick = { onChange { it.copy(sound = sound) } },
+                        label = { Text(sound.label) },
+                    )
+                }
             }
         }
         if (s.sound.canChord) {
@@ -123,37 +129,6 @@ fun HumTestCard(
                     selected = s.chords && s.chordShape == ChordShape.Root,
                     onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.Root) } },
                     label = { Text("Above tune") },
-                )
-            }
-        }
-        // The key comes before humming too: the notes are snapped to it as they come in.
-        Label("Key")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            // The key heard in the guitar's chords; the default, until a key is picked by hand.
-            val chart = state.chords.chart
-            if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
-                val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
-                FilterChip(
-                    selected = s.keyFromChords,
-                    onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
-                    label = { Text("Song key: $songKey") },
-                )
-            }
-            if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
-            NOTE_NAMES.forEachIndexed { i, name ->
-                FilterChip(
-                    selected = s.keyRoot == i,
-                    onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
-                    label = { Text(name) },
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            Scale.entries.forEach { scale ->
-                FilterChip(
-                    selected = s.scale == scale,
-                    onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
-                    label = { Text(scale.label) },
                 )
             }
         }
@@ -295,4 +270,30 @@ private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
         )
         Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
     }
+}
+
+/**
+ * The bass track's sound: a simple dropdown of Soft, Upright and Synth. A track saved
+ * with the older "Bass" sound shows it as the current choice until another is picked.
+ * Switching works while playing.
+ */
+@Composable
+internal fun BassSoundDropdown(current: Sound, onPick: (Sound) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Label("Bass sound")
+    Box {
+        OutlinedButton(onClick = { open = true }) {
+            Text(if (current in Sound.BASS_CHOICES) current.bassChoiceLabel else current.label)
+            Text("  \u25BE")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (sound in Sound.BASS_CHOICES) {
+                DropdownMenuItem(
+                    text = { Text(sound.bassChoiceLabel) },
+                    onClick = { open = false; onPick(sound) },
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(Spacing.s))
 }

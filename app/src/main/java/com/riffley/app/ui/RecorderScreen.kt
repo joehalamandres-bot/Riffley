@@ -261,7 +261,6 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 state = state,
                                 hum = hum,
                                 onChange = { change -> actions.updateHum(i, change) },
-                                onGuessKey = { actions.guessKey(i) },
                                 onDelete = { actions.deleteHum(i) },
                                 onCancel = {
                                     openPart = -1
@@ -847,7 +846,8 @@ private fun AddTrackButton(
                 )
             }
             if (canMelody) {
-                for (sound in Sound.entries) {
+                // Bass sounds are not melody instruments: the bass is written from the chords.
+                for (sound in Sound.entries.filter { !it.isBass }) {
                     DropdownMenuItem(
                         text = {
                             Column {

@@ -40,4 +40,17 @@ class SoundsTest {
         assertEquals(Sound.entries.size, Sound.entries.map { it.engineIndex }.toSet().size)
         assertTrue(Sound.entries.all { it.engineIndex in 0..9 })
     }
+
+    @Test
+    fun bassDropdownOffersSoftUprightSynthAndKeepsOldBassPlayable() {
+        assertEquals(listOf("Soft", "Upright", "Synth"), Sound.BASS_CHOICES.map { it.bassChoiceLabel })
+        assertEquals(Sound.SoftBass, Sound.BASS_CHOICES.first())
+        // The older Bass is no longer offered, but still counts as a bass and still loads by ordinal and engine index.
+        assertTrue(Sound.Bass !in Sound.BASS_CHOICES)
+        assertTrue(Sound.Bass.isBass)
+        assertEquals(Sound.Bass, Sound.entries[2])
+        assertEquals(Sound.Bass, Sound.fromEngineIndex(5))
+        assertTrue(Sound.BASS_CHOICES.all { it.isBass })
+        assertTrue(listOf(Sound.Piano, Sound.Strings, Sound.Guitar, Sound.Synth).none { it.isBass })
+    }
 }
