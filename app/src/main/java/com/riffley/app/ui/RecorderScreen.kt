@@ -19,15 +19,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.Cream
-import com.riffley.app.ui.theme.CutHandle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,9 +67,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,7 +81,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -104,8 +100,6 @@ import com.riffley.app.ui.theme.Surface
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -231,6 +225,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         onTrimAt = actions::trimAt,
                         onUndoTrim = actions::undoTrim,
                         onArm = actions::arm,
+                        onPlayFrom = actions::setPlayFrom,
                     )
                     BarsCard(state, actions)
                     ChordCard(state, actions)
@@ -523,8 +518,14 @@ private fun TrackLane(
     onTrimAt: (Double) -> Unit,
     onUndoTrim: () -> Unit,
     onArm: (Lane) -> Unit,
+    onPlayFrom: (Double) -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    // How far the waveform is zoomed in, and where to.
+    var viewZoom by rememberSaveable { mutableFloatStateOf(1f) }
+    var viewStart by rememberSaveable { mutableDoubleStateOf(0.0) }
+    val view = WaveView(viewZoom, viewStart)
+    val setView: (WaveView) -> Unit = { v -> viewZoom = v.zoom; viewStart = v.start }
     val take = state.take
     val recording = state.recordingGuitar && state.transport == Transport.Recording
     var details by rememberSaveable { mutableStateOf(false) }
@@ -540,12 +541,17 @@ private fun TrackLane(
             armed = if (take.hasAudio) state.armed == Lane.Guitar else null, onArm = { onArm(Lane.Guitar) },
         ) {
             if (take.hasAudio && !details && !recording) {
-                Waveform(state, onTrimAt, compact = true)
+                GuitarWaveform(state, onTrimAt, compact = true)
             } else {
                 Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
             }
         }
-        if (details || recording || !take.hasAudio) Waveform(state, onTrimAt, picked = picked, onPick = onPick)
+        if (details || recording || !take.hasAudio) {
+            GuitarWaveform(
+                state, onTrimAt, picked = picked, onPick = onPick,
+                view = view, onView = setView, onPlayFrom = onPlayFrom,
+            )
+        }
         if (details || recording || state.inputLevel >= 0.98f) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
@@ -553,6 +559,7 @@ private fun TrackLane(
         if (details) {
             if (take.hasAudio) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZoomButtons(view.zoom, onZoom = { z -> setView(view.zoomedTo(z, take.seconds)) })
                     Spacer(Modifier.weight(1f))
                     if (state.transport == Transport.Idle) {
                         if (picked != null) {
@@ -580,7 +587,7 @@ private fun TrackLane(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         when {
-                            trim == null -> "Drag the orange handle to cut the end at a bar line"
+                            trim == null -> "Drag the orange handle to cut the end at a bar line. Tap to play from there."
                             take.autoTrimmed -> "Cut the silence at the end, after bar ${barOf(state, trim)}"
                             else -> "Cut after bar ${barOf(state, trim)}. Drag the handle to move it."
                         },
@@ -639,151 +646,21 @@ private fun TrackLane(
     }
 }
 
-private fun barSecondsOf(state: RecorderUiState) = state.settings.beatsPerBar * 60.0 / state.settings.bpm
-
 private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
 
-/** Bars the whole take spans, cut-off part included. */
-private fun takeBars(state: RecorderUiState) = ceil(state.take.seconds / barSecondsOf(state) - 0.01).toInt().coerceAtLeast(1)
-
+/** Zoom the waveform out and in (pinching it works too). */
 @Composable
-private fun Waveform(
-    state: RecorderUiState,
-    onTrimAt: (Double) -> Unit,
-    compact: Boolean = false,
-    picked: IntRange? = null,
-    onPick: (IntRange?) -> Unit = {},
-) {
-    val take = state.take
-    val barSeconds = barSecondsOf(state)
-    val canTrim = !compact && take.hasAudio && !take.live && state.transport != Transport.Recording
-    val currentTake by rememberUpdatedState(take)
-    val currentOnTrim by rememberUpdatedState(onTrimAt)
-    val currentOnPick by rememberUpdatedState(onPick)
-    val currentState by rememberUpdatedState(state)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(if (compact) Sizes.noteStrip else Sizes.waveformHeight)
-            .clip(RiffleyShapes.panel)
-            .pointerInput(canTrim) {
-                if (!canTrim) return@pointerInput
-                // Drag the end handle to move the cut; it snaps to the nearest bar line.
-                // Only a drag that starts on the handle moves it, so a stray swipe
-                // across the waveform can't cut most of the take away. A drag
-                // anywhere else picks whole bars (nothing changes until Delete).
-                var draggingHandle = false
-                var anchorBar = 0
-                val grab = Sizes.trimHandleGrab.toPx()
-                fun barAt(x: Float): Int {
-                    val seconds = x / size.width * currentTake.seconds
-                    return (floor(seconds / barSecondsOf(currentState)).toInt() + 1).coerceIn(1, takeBars(currentState))
-                }
-                detectHorizontalDragGestures(
-                    onDragStart = { start ->
-                        val t = currentTake
-                        val handleX = ((t.trimSeconds ?: t.seconds) / t.seconds * size.width).toFloat()
-                        draggingHandle = abs(start.x - handleX) <= grab
-                        if (!draggingHandle) {
-                            anchorBar = barAt(start.x)
-                            currentOnPick(anchorBar..anchorBar)
-                        }
-                    },
-                    onDragEnd = { draggingHandle = false },
-                    onDragCancel = { draggingHandle = false },
-                ) { change, _ ->
-                    change.consume()
-                    if (draggingHandle) {
-                        currentOnTrim(change.position.x / size.width * currentTake.seconds)
-                    } else {
-                        val bar = barAt(change.position.x)
-                        currentOnPick(minOf(anchorBar, bar)..maxOf(anchorBar, bar))
-                    }
-                }
-            }
-            .pointerInput(canTrim) {
-                if (!canTrim) return@pointerInput
-                // A tap clears the picked bars.
-                detectTapGestures(onTap = { currentOnPick(null) })
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            // A blank ruled lane gives the first take a home without implying tab detection.
-            if (take.peaks.isEmpty()) {
-                repeat(6) { line ->
-                    val y = size.height * (line + 0.5f) / 6f
-                    drawLine(Beat.copy(alpha = 0.42f), Offset(0f, y), Offset(size.width, y))
-                }
-            }
-            // While recording, the view grows from a 16-second window.
-            val totalSeconds = if (compact) max(0.001, take.trimSeconds ?: take.seconds) else if (take.live) max(take.seconds, 16.0) else max(take.seconds, 0.001)
-            val pxPerSecond = size.width / totalSeconds.toFloat()
-
-            // Bar lines, so the take reads against the grid (bars 1, 5, 9... stronger).
-            if (take.hasAudio) {
-                var bar = 0
-                var t = 0.0
-                while (t <= totalSeconds) {
-                    val x = (t * pxPerSecond).toFloat()
-                    val strong = bar % 4 == 0
-                    drawLine(
-                        color = Color.White.copy(alpha = if (strong) 0.18f else 0.07f),
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = if (strong) 2f else 1f,
-                    )
-                    bar++
-                    t = bar * barSeconds
-                }
-            }
-
-            val n = take.peaks.size
-            if (n > 0) {
-                val bucketSeconds = take.seconds / n
-                val mid = size.height / 2f
-                val color = if (take.live) RecordRed else Beat
-                val step = max(1, (n / size.width).toInt()) // at most one bar per pixel
-                var i = 0
-                while (i < n) {
-                    var peak = 0f
-                    for (j in i until minOf(n, i + step)) peak = max(peak, take.peaks[j])
-                    val x = (i * bucketSeconds * pxPerSecond).toFloat()
-                    val h = (peak.coerceIn(0f, 1f) * (size.height * 0.48f)).coerceAtLeast(1f)
-                    drawRect(
-                        color = color,
-                        topLeft = Offset(x, mid - h),
-                        size = Size(max(1f, (step * bucketSeconds * pxPerSecond).toFloat() - 0.5f), h * 2),
-                    )
-                    i += step
-                }
-            }
-
-            // Picked bars are highlighted.
-            if (picked != null && !compact && take.hasAudio && !take.live) {
-                val x0 = ((picked.first - 1) * barSeconds * pxPerSecond).toFloat()
-                val x1 = (minOf(picked.last * barSeconds, totalSeconds) * pxPerSecond).toFloat()
-                drawRect(Accent.copy(alpha = 0.28f), topLeft = Offset(x0, 0f), size = Size(x1 - x0, size.height))
-            }
-
-            // The part cut off is dimmed, with a handle at the cut.
-            val trim = take.trimSeconds
-            if (!compact && take.hasAudio && !take.live) {
-                val x = ((trim ?: take.seconds) * pxPerSecond).toFloat().coerceAtMost(size.width - 6f)
-                if (trim != null) {
-                    drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(x, 0f), size = Size(size.width - x, size.height))
-                }
-                drawLine(CutHandle, Offset(x, 0f), Offset(x, size.height), strokeWidth = 5f)
-                drawCircle(CutHandle, radius = 11f, center = Offset(x, size.height / 2f))
-            }
-
-            if (state.transport == Transport.Playing && take.hasAudio) {
-                val x = (state.positionSeconds * pxPerSecond).toFloat().coerceAtMost(size.width)
-                drawLine(Accent, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
-            }
-        }
-    }
+private fun ZoomButtons(zoom: Float, onZoom: (Float) -> Unit) {
+    TextButton(onClick = { onZoom(zoom / 2f) }, enabled = zoom > 1f) { Text("−", fontSize = FontSizes.title) }
+    Text(
+        if (zoom <= 1.01f) "Zoom" else "${formatZoom(zoom)}×",
+        color = TextDim, fontSize = FontSizes.caption, fontFamily = RiffleyFonts.numbers,
+    )
+    TextButton(onClick = { onZoom(zoom * 2f) }, enabled = zoom < MAX_WAVE_ZOOM) { Text("+", fontSize = FontSizes.title) }
 }
+
+private fun formatZoom(zoom: Float): String =
+    if (abs(zoom - zoom.roundToInt()) < 0.05f) zoom.roundToInt().toString() else String.format(java.util.Locale.US, "%.1f", zoom)
 
 @Composable
 private fun InputMeter(level: Float, micReady: Boolean) {

@@ -115,10 +115,12 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
     return true;
 }
 
-bool EngineCore::startPlayback() {
+bool EngineCore::startPlayback(int64_t fromFrame) {
     stopAndWait();
-    mSongStart.store(0);
-    if (songLengthFrames() <= 0) return false;
+    const int64_t length = songLengthFrames();
+    if (length <= 0) return false;
+    // Play from a tapped spot; a spot at or past the end plays from the top.
+    mSongStart.store(fromFrame > 0 && fromFrame < length ? fromFrame : 0);
     post(Command::Play);
     return true;
 }
@@ -186,7 +188,7 @@ void EngineCore::applyCommand(Command command) {
         case Command::Play:
             mCountInFrames.store(0);
             // Let the last note ring a moment before stopping.
-            mStopAtFrame = songLengthFrames() + mSampleRate / 2;
+            mStopAtFrame = songLengthFrames() - mSongStart.load() + mSampleRate / 2;
             setStateFromAudio(TransportState::Playing);
             break;
         case Command::Click:
@@ -266,7 +268,11 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
             mLimiter.process(left, right);
         }
         float mono = mPads.render(-1, false);
-        if (click) mono += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
+        // Playing from a spot mid-song keeps the click on the song's beats.
+        if (click) {
+            const int64_t clickFrame = state == TransportState::Playing ? frame + songStart : frame;
+            mono += clickVolume * mMetronome.sampleAt(clickFrame, mRunFramesPerBeat, mRunBeatsPerBar);
+        }
 
         left = std::clamp(left + mono, -1.0f, 1.0f);
         right = std::clamp(right + mono, -1.0f, 1.0f);
@@ -422,7 +428,9 @@ EngineStatus EngineCore::status() {
     const double fpb = Metronome::framesPerBeat(mSampleRate, mBpm.load());
     if (s.state != TransportState::Idle) {
         const int64_t heard = transport - mOutputLatencyFrames.load();
-        s.beat = heard < 0 ? -1 : Metronome::beatAt(heard, fpb);
+        // Playing from a spot mid-song counts beats (and so bars) from the song's start.
+        const int64_t beatFrame = heard + (s.state == TransportState::Playing ? mSongStart.load() : 0);
+        s.beat = beatFrame < 0 ? -1 : Metronome::beatAt(beatFrame, fpb);
         s.songFrame = heard - countIn + mSongStart.load();
     }
     s.countInBeats = static_cast<int>(std::llround(static_cast<double>(countIn) / fpb));

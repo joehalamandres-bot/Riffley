@@ -12,6 +12,7 @@ import kotlin.math.sin
 object NoOpActions : RecorderActions {
     override fun onRecordPressed() {}
     override fun onPlayPressed() {}
+    override fun setPlayFrom(seconds: Double) {}
     override fun onMetronomePressed() {}
     override fun toggleMute(lane: com.riffley.app.data.Lane) {}
     override fun openDrumFinder() {}

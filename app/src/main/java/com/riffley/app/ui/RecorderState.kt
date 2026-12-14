@@ -34,6 +34,8 @@ data class RecorderUiState(
     /** Bar number in the song, from 1; 0 when stopped or counting in. */
     val bar: Int = 0,
     val positionSeconds: Double = 0.0,
+    /** Where Play starts in the song (tap the guitar waveform to move it; on a beat). 0 = the top. */
+    val playFromSeconds: Double = 0.0,
     val take: TakeUi = TakeUi(),
     val inputLevel: Float = 0f,
     val message: String? = null,

@@ -132,6 +132,32 @@ static void testPlaybackPlaysTakeAndStopsAtEnd() {
     CHECK(h.core.status().state == TransportState::Idle);
 }
 
+static void testPlaybackFromASpotMidSong() {
+    Harness h;
+    h.core.setClickWhilePlaying(false);
+    h.core.setTempo(120.0);
+    // First half of the take is 0.25, second half 0.75.
+    const int64_t len = kRate * 4;
+    std::vector<float> take(static_cast<size_t>(len), 0.25f);
+    for (int64_t i = len / 2; i < len; ++i) take[static_cast<size_t>(i)] = 0.75f;
+    h.core.track(0).setTake(std::move(take));
+    CHECK(h.core.startPlayback(len / 2));
+    h.core.setAudioRunning(true);
+    h.run(1);
+    CHECK(h.core.status().state == TransportState::Playing);
+    CHECK(std::fabs(h.lastOut[0] - 0.75f) < 1e-6f);
+    CHECK(h.core.status().songFrame >= len / 2);
+    // Beats count from the song's start: 2 s in at 120 bpm is beat 4.
+    CHECK(h.core.status().beat >= 4);
+    // Only the rest of the song (plus the tail) plays, then it stops.
+    h.run(static_cast<int>((len / 2 + kRate / 2) / kBlock) + 2);
+    CHECK(h.core.status().state == TransportState::Idle);
+    // A spot past the end plays from the top.
+    CHECK(h.core.startPlayback(len * 2));
+    h.run(1);
+    CHECK(std::fabs(h.lastOut[0] - 0.25f) < 1e-6f);
+}
+
 static void testPlaybackRefusedWithoutAudio() {
     Harness h;
     CHECK(!h.core.startPlayback());
@@ -858,6 +884,7 @@ int runChordTests();  // chord_tests.cpp
 
 int main() {
     gFailures += runChordTests();
+    testPlaybackFromASpotMidSong();
     testSeveralInstrumentTracksPlayTogether();
     testNeutralFxLeavesTakeUntouched();
     testPanMovesTrackBetweenSpeakers();

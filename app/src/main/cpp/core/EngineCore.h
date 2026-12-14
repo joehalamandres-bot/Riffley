@@ -69,7 +69,7 @@ public:
     // splices it onto the old take). stopAtSongFrame counts from songStartFrame.
     bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
                         int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
-    bool startPlayback();
+    bool startPlayback(int64_t fromFrame = 0);  // song frame to start at; 0 = the top
     bool startClickOnly();
     // Stops the transport and waits until the audio thread no longer touches
     // the tracks, so the caller may then change them.

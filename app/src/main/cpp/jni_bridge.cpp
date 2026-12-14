@@ -82,10 +82,10 @@ JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, ji
     return core.startRecording(track, latency, maxSeconds, captureReference, stopAtSongFrame, songStartFrame);
 }
 
-JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h) {
+JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h, jlong fromFrame) {
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    return core.startPlayback();
+    return core.startPlayback(fromFrame);
 }
 
 JNI_FN(jboolean, nativeStartClickOnly)(JNIEnv*, jobject, jlong h) {

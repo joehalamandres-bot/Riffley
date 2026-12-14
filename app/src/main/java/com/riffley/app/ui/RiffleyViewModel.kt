@@ -640,11 +640,28 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
                 if (notesDirty.isNotEmpty()) applyDirtyNotes()
-                if (!engine.startPlayback()) {
+                val from = (_state.value.playFromSeconds * sampleRate).toLong()
+                if (!engine.startPlayback(from)) {
                     _state.update { it.copy(message = "Record something first.") }
                 }
             }
             else -> engine.stopTransport()
+        }
+    }
+
+    override fun setPlayFrom(seconds: Double) {
+        val st = _state.value
+        if (st.transport == Transport.Recording || st.transport == Transport.CountIn) return
+        // Snap to the nearest beat so playback starts in time with the click.
+        val beatSeconds = 60.0 / st.settings.bpm
+        val length = st.take.seconds
+        var snapped = (Math.round(seconds / beatSeconds) * beatSeconds).coerceAtLeast(0.0)
+        if (length > 0 && snapped >= length) snapped = 0.0
+        _state.update { it.copy(playFromSeconds = snapped) }
+        // Tapping while playing jumps there, like a DAW.
+        if (st.transport == Transport.Playing) {
+            if (notesDirty.isNotEmpty()) applyDirtyNotes()
+            engine.startPlayback((snapped * sampleRate).toLong())
         }
     }
 

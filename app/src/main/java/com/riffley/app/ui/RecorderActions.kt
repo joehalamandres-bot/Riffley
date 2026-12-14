@@ -17,8 +17,10 @@ interface RecorderActions {
      * Recording over a part replaces it; Undo brings the old one back.
      */
     fun onRecordPressed()
-    /** Play the song from the top (every lane, through the mix), or stop. */
+    /** Play the song from [RecorderUiState.playFromSeconds] (every lane, through the mix), or stop. */
     fun onPlayPressed()
+    /** Move where Play starts (snaps to a beat; while playing, jumps there). */
+    fun setPlayFrom(seconds: Double)
     /** Start or stop the click on its own (when nothing else is running). */
     fun onMetronomePressed()
 

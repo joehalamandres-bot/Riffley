@@ -74,7 +74,7 @@ class NativeEngine {
         /** Where in the song the take starts; later than 0 continues the song (see [spliceTake]). */
         songStartFrame: Long = 0,
     ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame, songStartFrame)
-    fun startPlayback(): Boolean = nativeStartPlayback(handle)
+    fun startPlayback(fromFrame: Long = 0): Boolean = nativeStartPlayback(handle, fromFrame)
     fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
     fun stopTransport() = nativeStopTransport(handle)
 
@@ -216,7 +216,7 @@ class NativeEngine {
     private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
-    private external fun nativeStartPlayback(h: Long): Boolean
+    private external fun nativeStartPlayback(h: Long, fromFrame: Long): Boolean
     private external fun nativeStartClickOnly(h: Long): Boolean
     private external fun nativeStopTransport(h: Long)
     private external fun nativeGetStatus(h: Long, out: DoubleArray)
