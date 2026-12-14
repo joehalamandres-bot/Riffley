@@ -121,6 +121,37 @@ fun HumTestCard(
                 )
             }
         }
+        // The key comes before humming too: the notes are snapped to it as they come in.
+        Label("Key")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            // The key heard in the guitar's chords; the default, until a key is picked by hand.
+            val chart = state.chords.chart
+            if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
+                val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
+                FilterChip(
+                    selected = s.keyFromChords,
+                    onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
+                    label = { Text("Song key: $songKey") },
+                )
+            }
+            if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
+            NOTE_NAMES.forEachIndexed { i, name ->
+                FilterChip(
+                    selected = s.keyRoot == i,
+                    onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
+                    label = { Text(name) },
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Scale.entries.forEach { scale ->
+                FilterChip(
+                    selected = s.scale == scale,
+                    onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
+                    label = { Text(scale.label) },
+                )
+            }
+        }
         if (hasNotes) {
             VolumeRow(state.mix, hum.lane, onVolume)
             SoundRow(state, hum.lane, state.partNames[hum.index] ?: hum.settings.sound.label, onFx, onResetFx)
@@ -206,36 +237,6 @@ fun HumTestCard(
                 Text(if (editNotes) "Hide note fixes" else "Fix the notes")
             }
             if (editNotes) {
-                Label("Key")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    // The key heard in the guitar's chords; the default, until a key is picked by hand.
-                    val chart = state.chords.chart
-                    if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
-                        val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
-                        FilterChip(
-                            selected = s.keyFromChords,
-                            onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
-                            label = { Text("Song key: $songKey") },
-                        )
-                    }
-                    if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
-                    NOTE_NAMES.forEachIndexed { i, name ->
-                        FilterChip(
-                            selected = s.keyRoot == i,
-                            onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
-                            label = { Text(name) },
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    Scale.entries.forEach { scale ->
-                        FilterChip(
-                            selected = s.scale == scale,
-                            onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
-                            label = { Text(scale.label) },
-                        )
-                    }
-                }
                 Spacer(Modifier.height(Spacing.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
