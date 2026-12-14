@@ -74,7 +74,7 @@ Behaviour that must survive any redesign:
 - Record and Stop must be one big, obvious tap away.
 - Tempo controls stay disabled while recording or playing.
 - The screen stays awake while anything is running (`view.keepScreenOn`).
-- Deleting a take asks for confirmation.
+- Deleting a take or its dimmed end has no pop-up (Joey: undo, not "are you sure"): Delete says what it removes ("Delete dimmed end" / "Delete take") and Undo brings it back.
 - Undo (`undoLabel` / `undo`) is always in reach while a change to the take
   can be undone.
 - The cut only moves when a drag starts on its handle, so a stray swipe

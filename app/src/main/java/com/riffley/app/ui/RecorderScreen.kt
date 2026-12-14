@@ -41,7 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -520,7 +519,6 @@ private fun TrackLane(
     onArm: (Lane) -> Unit,
     onPlayFrom: (Double) -> Unit,
 ) {
-    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     // How far the waveform is zoomed in, and where to.
     var viewZoom by rememberSaveable { mutableFloatStateOf(1f) }
     var viewStart by rememberSaveable { mutableDoubleStateOf(0.0) }
@@ -567,7 +565,15 @@ private fun TrackLane(
                                 Text(if (picked.first == picked.last) "Delete bar ${picked.first}" else "Delete bars ${picked.first}–${picked.last}")
                             }
                         } else {
-                            TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                            // No pop-up: Delete removes the dimmed end if there is one, else
+                            // the take. Undo (at the top) brings it back.
+                            val trim = take.trimSeconds
+                            val cutBar = if (trim != null) barOf(state, trim) else 0
+                            if (trim != null && cutBar in 1 until takeBars(state)) {
+                                TextButton(onClick = { onDeleteBars(cutBar + 1, takeBars(state)) }) { Text("Delete dimmed end") }
+                            } else {
+                                TextButton(onClick = onDelete) { Text("Delete take") }
+                            }
                         }
                     }
                 }
@@ -617,32 +623,6 @@ private fun TrackLane(
                 fontSize = FontSizes.caption,
             )
         }
-    }
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete the whole take?") },
-            text = {
-                Text(
-                    "You can bring it back with Undo until you record a new take. " +
-                        "To delete just some bars, drag across them on the waveform first.",
-                )
-            },
-            confirmButton = {
-                val trim = take.trimSeconds
-                Row {
-                    // The dimmed part after the cut can go on its own.
-                    if (trim != null) {
-                        val cutBar = barOf(state, trim)
-                        TextButton(onClick = { confirmDelete = false; onDeleteBars(cutBar + 1, takeBars(state)) }) {
-                            Text("Dimmed end only")
-                        }
-                    }
-                    TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Whole take") }
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
-        )
     }
 }
 
