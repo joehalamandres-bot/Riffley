@@ -97,28 +97,28 @@ private fun SoundSheet(
             )
             Spacer(Modifier.height(Spacing.m))
 
-            FxSlider("Reverb", "The space around the track, from dry to a big room", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
+            FxSlider("Reverb", fx.room, 0f..1f, FxLabels.percent(fx.room)) {
                 onChange(fx.copy(room = it))
             }
-            FxSlider("Delay", "Echoes in time with the song (dotted eighth)", fx.echo, 0f..1f, FxLabels.percent(fx.echo)) {
+            FxSlider("Delay", fx.echo, 0f..1f, FxLabels.percent(fx.echo)) {
                 onChange(fx.copy(echo = it))
             }
-            FxSlider("Pan", "Where it sits between left and right", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
+            FxSlider("Pan", fx.pan, -1f..1f, FxLabels.pan(fx.pan),
                 snapTo = 0f) { onChange(fx.copy(pan = it)) }
-            FxSlider("Compression", "Evens out the level: lifts quiet bits, tames loud ones", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut)) {
+            FxSlider("Compression", fx.evenOut, 0f..1f, FxLabels.percent(fx.evenOut)) {
                 onChange(fx.copy(evenOut = it))
             }
 
             Spacer(Modifier.height(Spacing.m))
             Text("EQ", fontWeight = FontWeight.Bold)
             val db = -TrackFx.MAX_DB..TrackFx.MAX_DB
-            FxSlider("Bass", "Low end: warmth and boom", fx.bass, db, FxLabels.db(fx.bass), snapTo = 0f) {
+            FxSlider("Bass", fx.bass, db, FxLabels.db(fx.bass), snapTo = 0f) {
                 onChange(fx.copy(bass = it))
             }
-            FxSlider("Middle", "Body: cut it if the track sounds boxy", fx.middle, db, FxLabels.db(fx.middle), snapTo = 0f) {
+            FxSlider("Middle", fx.middle, db, FxLabels.db(fx.middle), snapTo = 0f) {
                 onChange(fx.copy(middle = it))
             }
-            FxSlider("Treble", "Sparkle and clarity", fx.treble, db, FxLabels.db(fx.treble), snapTo = 0f) {
+            FxSlider("Treble", fx.treble, db, FxLabels.db(fx.treble), snapTo = 0f) {
                 onChange(fx.copy(treble = it))
             }
             Spacer(Modifier.height(Spacing.xl))
@@ -126,11 +126,10 @@ private fun SoundSheet(
     }
 }
 
-/** A labelled slider with a one-line explanation. snapTo: a value the thumb sticks to when close (centre, 0 dB). */
+/** A labelled slider. snapTo: a value the thumb sticks to when close (centre, 0 dB). */
 @Composable
 private fun FxSlider(
     label: String,
-    hint: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     valueText: String,
@@ -148,7 +147,6 @@ private fun FxSlider(
             onValueChange = { v -> onValue(if (snapTo != null && kotlin.math.abs(v - snapTo) < span * 0.03f) snapTo else v) },
             valueRange = range,
         )
-        Text(hint, color = TextDim, fontSize = FontSizes.tiny)
     }
 }
 
