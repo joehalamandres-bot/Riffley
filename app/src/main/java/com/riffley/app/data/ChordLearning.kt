@@ -19,11 +19,21 @@ object ChordLearning {
     /** The newest takes kept; older ones are dropped. */
     const val MAX_TAKES = 200
 
-    /** The labelled beats of a corrected chart: every beat with a chord and a chroma. */
-    fun labelled(chart: ChordChart, chroma: List<FloatArray>, tuningKey: String): LabelledTake {
+    /**
+     * The labelled beats of a corrected chart. Only what the player actually
+     * said is taught: beats whose chord differs from what the detector found
+     * ([detected]). The detector's own untouched guesses are not labels (they
+     * would teach it its own mistakes), unless the player confirmed the whole
+     * chart ([ChordChart.confirmed]); then every beat with a chord is.
+     * Beats with no chord (rests) are never labels. Splitting or joining
+     * alone changes no beat's chord, so it teaches nothing.
+     */
+    fun labelled(chart: ChordChart, detected: ChordChart?, chroma: List<FloatArray>, tuningKey: String): LabelledTake {
         val per = chart.chordPerBeat()
+        val found = detected?.chordPerBeat()
         val beats = per.indices.mapNotNull { i ->
             val c = per[i] ?: return@mapNotNull null
+            if (!chart.confirmed && (found == null || found.getOrNull(i) == c)) return@mapNotNull null
             val x = chroma.getOrNull(i) ?: return@mapNotNull null
             if (x.size != 12) null else c to x
         }

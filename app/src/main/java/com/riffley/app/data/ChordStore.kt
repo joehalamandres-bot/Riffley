@@ -5,22 +5,37 @@ import java.io.File
 
 /**
  * Where the learning lives on the phone: one labelled take per idea (its
- * latest corrected chart) in the app's private files. Also keeps a copy of
- * each corrected take (audio + both charts) where a computer can read it over
- * USB (Android/data/com.riffley.app/files/chord-takes), as a test set for
- * tools/chords/score_takes.py.
+ * latest corrected chart) in the app's private files. Labels are chroma
+ * numbers per beat, not audio.
+ *
+ * Test copies (off unless switched on, for measuring the detector): each
+ * corrected take's audio, cut where the take is cut, and both charts, where a
+ * computer can read them over USB (Android/data/com.riffley.app/files/
+ * chord-takes), for tools/chords/score_takes.py. Forgetting what was learned
+ * and deleting test copies are separate; deleting an idea deletes its test
+ * copies.
  */
 class ChordLearningStore(private val context: Context) {
     private val dir get() = File(context.filesDir, "chord-learning").apply { mkdirs() }
+    private val prefs get() = context.getSharedPreferences("chord_learning", Context.MODE_PRIVATE)
+    private val testRoot: File? get() = context.getExternalFilesDir("chord-takes")
 
-    fun save(ideaId: String, take: LabelledTake) {
-        File(dir, "$ideaId.txt").writeText(ChordLearning.encode(take))
+    /** Learning key for one detected take of an idea. */
+    fun key(ideaId: String, detectedAt: Long) = "$ideaId-$detectedAt"
+
+    fun save(key: String, take: LabelledTake) {
+        if (take.beats.isEmpty()) {
+            // Nothing the player said is left (e.g. the fix was undone): drop the old labels.
+            forget(key)
+            return
+        }
+        File(dir, "$key.txt").writeText(ChordLearning.encode(take))
         val all = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
         all.drop(ChordLearning.MAX_TAKES).forEach { it.delete() }
     }
 
-    fun forget(ideaId: String) {
-        File(dir, "$ideaId.txt").delete()
+    fun forget(key: String) {
+        File(dir, "$key.txt").delete()
     }
 
     fun all(): List<LabelledTake> =
@@ -29,20 +44,44 @@ class ChordLearningStore(private val context: Context) {
     /** How many beats the player has taught it. */
     fun beatCount(): Int = all().sumOf { it.beats.size }
 
-    /** Forget everything learned (the test-set copies stay). */
+    /** Forget everything learned. Test copies are not touched (see [deleteTestTakes]). */
     fun reset() {
         dir.deleteRecursively()
     }
 
-    /** Copies a corrected take for the test set: take.wav, detected.txt, corrected.txt, meta.txt. */
+    /** Keep test copies of corrected takes. Off unless switched on. */
+    var collectTestTakes: Boolean
+        get() = prefs.getBoolean("collectTestTakes", false)
+        set(on) { prefs.edit().putBoolean("collectTestTakes", on).apply() }
+
+    /** How many test copies are kept. */
+    fun testTakeCount(): Int = testRoot?.listFiles()?.count { it.isDirectory } ?: 0
+
+    /** Deletes every test copy (audio and charts). */
+    fun deleteTestTakes() {
+        testRoot?.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    /** Deletes an idea's test copies and what was learned from it. */
+    fun forgetIdea(ideaId: String) {
+        testRoot?.listFiles()?.filter { it.name.startsWith("$ideaId-") }?.forEach { it.deleteRecursively() }
+        dir.listFiles()?.filter { it.name.startsWith("$ideaId-") }?.forEach { it.delete() }
+    }
+
+    /**
+     * Copies a corrected take for the test set, only when [collectTestTakes]
+     * is on: take.wav (cut at [trimFrames], -1 = not cut), detected.txt,
+     * corrected.txt, meta.txt. The audio is copied once per detected take.
+     */
     fun exportTestTake(
         ideaId: String, detectedAt: Long, take: File, trimFrames: Long,
         detected: ChordChart?, corrected: ChordChart, bpm: Int, settings: SongSettings,
     ) {
-        val root = context.getExternalFilesDir("chord-takes") ?: return
-        val folder = File(root, "$ideaId-$detectedAt").apply { mkdirs() }
+        if (!collectTestTakes) return
+        val root = testRoot ?: return
+        val folder = File(root, key(ideaId, detectedAt)).apply { mkdirs() }
         val wav = File(folder, "take.wav")
-        if (!wav.exists() && take.exists()) take.copyTo(wav)
+        if (!wav.exists() && take.exists()) WavTrim.copy(take, wav, trimFrames)
         detected?.let { File(folder, "detected.txt").writeText(ChordChart.encode(it)) }
         File(folder, "corrected.txt").writeText(ChordChart.encode(corrected))
         File(folder, "meta.txt").writeText(
@@ -71,26 +110,7 @@ class ChordStore(context: Context, songId: String) {
     fun saveChroma(c: List<FloatArray>) =
         chromaFile.writeText(c.joinToString("\n") { x -> x.joinToString(" ") { "%.4f".format(java.util.Locale.ROOT, it) } })
 
-    /** Bass track index (-1 none), style, when the chart was detected, and the bass notes last written. */
-    data class Meta(val bassPart: Int = -1, val style: BassStyle = BassStyle.RootFifth, val detectedAt: Long = 0L, val written: List<PlayedNote> = emptyList())
-
-    fun loadMeta(): Meta {
-        if (!metaFile.exists()) return Meta()
-        val lines = metaFile.readLines()
-        val head = lines.firstOrNull()?.split(" ") ?: return Meta()
-        val notes = lines.drop(1).mapNotNull { l ->
-            val p = l.split(" ")
-            if (p.size != 3) null else PlayedNote(p[0].toDoubleOrNull() ?: return@mapNotNull null, p[1].toDoubleOrNull() ?: return@mapNotNull null, p[2].toIntOrNull() ?: return@mapNotNull null)
-        }
-        return Meta(
-            bassPart = head.getOrNull(0)?.toIntOrNull() ?: -1,
-            style = BassStyle.entries.firstOrNull { it.name == head.getOrNull(1) } ?: BassStyle.RootFifth,
-            detectedAt = head.getOrNull(2)?.toLongOrNull() ?: 0L,
-            written = notes,
-        )
-    }
-
-    fun saveMeta(m: Meta) = metaFile.writeText(
-        "${m.bassPart} ${m.style.name} ${m.detectedAt}\n" + m.written.joinToString("\n") { "${it.start} ${it.end} ${it.midi}" },
-    )
+    /** The bass written from the chart and where it lives (see [ChordMeta]). */
+    fun loadMeta(): ChordMeta = if (metaFile.exists()) ChordMeta.decode(metaFile.readText()) else ChordMeta()
+    fun saveMeta(m: ChordMeta) = metaFile.writeText(ChordMeta.encode(m))
 }

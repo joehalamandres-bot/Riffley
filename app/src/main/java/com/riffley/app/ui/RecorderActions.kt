@@ -145,8 +145,14 @@ interface RecorderActions {
     fun setBassStyle(style: com.riffley.app.data.BassStyle)
     /** Write a bass line that follows the chart onto a new Bass track, or rewrite the one it wrote. Undo takes it back. */
     fun writeBass()
-    /** Forget everything learned from corrected charts on this phone. */
+    /** Forget everything learned from corrected charts on this phone (test copies stay: see deleteTestTakes). */
     fun resetChordLearning()
+    /** Every chord in the chart is right: teach all its beats, not only the ones changed. Undo-able. */
+    fun confirmChart()
+    /** Keep copies of corrected takes (audio cut at the take's cut, and charts) for measuring the detector. Off by default. */
+    fun setCollectTestTakes(on: Boolean)
+    /** Delete every kept test copy. */
+    fun deleteTestTakes()
 
     /**
      * Mix the open idea down to an audio file (as Play sounds, without the

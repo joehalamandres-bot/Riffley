@@ -64,6 +64,8 @@ data class ChordChart(
     val scale: Scale = Scale.Major,
     /** Changed by hand: a new guitar take asks before replacing it. */
     val edited: Boolean = false,
+    /** The player said the whole chart is right, so every beat (not only the ones they changed) teaches the detector. */
+    val confirmed: Boolean = false,
 ) {
     val totalBeats: Int get() = spans.lastOrNull()?.endBeat ?: 0
     val barCount: Int get() = (totalBeats + beatsPerBar - 1) / beatsPerBar
@@ -79,6 +81,9 @@ data class ChordChart(
 
     /** The chord heard on each beat. */
     fun chordPerBeat(): List<Chord?> = spans.flatMap { s -> List(s.beats) { s.chord } }
+
+    /** The player says every chord is right (or right again after fixing). */
+    fun confirm(): ChordChart = copy(confirmed = true, edited = true)
 
     fun setChord(index: Int, chord: Chord?): ChordChart {
         if (index !in spans.indices) return this
@@ -213,11 +218,11 @@ data class ChordChart(
             return DetectedChords(beats, a[0].toInt().coerceIn(0, 11), a[1] > 0.5f, chroma)
         }
 
-        // --- saving: "riffley-chords 1", "bpb key scale edited", then "start beats root quality bass" per span ---
+        // --- saving: "riffley-chords 1", "bpb key scale edited confirmed", then "start beats root quality bass" per span ---
 
         fun encode(c: ChordChart): String = buildString {
             append("riffley-chords 1\n")
-            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0}\n")
+            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0} ${if (c.confirmed) 1 else 0}\n")
             for (s in c.spans) {
                 val ch = s.chord
                 append("${s.startBeat} ${s.beats} ${ch?.root ?: -1} ${ch?.quality?.code ?: 0} ${ch?.bass ?: -1}\n")
@@ -240,6 +245,7 @@ data class ChordChart(
                 keyRoot = h[1].toIntOrNull()?.coerceIn(0, 11) ?: 0,
                 scale = Scale.entries.firstOrNull { it.name == h[2] } ?: Scale.Major,
                 edited = h[3] == "1",
+                confirmed = h.getOrNull(4) == "1",
             )
         }
     }

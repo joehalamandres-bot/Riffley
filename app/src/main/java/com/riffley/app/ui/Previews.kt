@@ -76,6 +76,9 @@ object NoOpActions : RecorderActions {
     override fun setBassStyle(style: com.riffley.app.data.BassStyle) {}
     override fun writeBass() {}
     override fun resetChordLearning() {}
+    override fun confirmChart() {}
+    override fun setCollectTestTakes(on: Boolean) {}
+    override fun deleteTestTakes() {}
 }
 
 /** Example states to design against, without a phone or the audio engine. */

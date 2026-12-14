@@ -81,8 +81,11 @@ data class RecorderUiState(
     /** Another instrument track can be added (fewer than MAX_PARTS). */
     val canAddPart: Boolean get() = parts.size < MAX_PARTS
     /** The written bass track is still as written, so chord changes rewrite it by themselves. */
-    val bassFollowsChords: Boolean
-        get() = chords.bassPart >= 0 && chords.written.isNotEmpty() && part(chords.bassPart)?.notes == chords.written
+    val bassFollowsChords: Boolean get() = com.riffley.app.data.BassLink.follows(chords.meta, partIdentities)
+    /** The instrument track holding the written bass, or -1 (gone, or its slot now holds another track). */
+    val bassTrack: Int get() = com.riffley.app.data.BassLink.bassTrack(chords.meta, partIdentities)
+    val partIdentities: List<com.riffley.app.data.PartIdentity>
+        get() = parts.map { com.riffley.app.data.PartIdentity(it.index, it.settings.partId, it.notes) }
     /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
     val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
@@ -192,11 +195,20 @@ data class ChordsUiState(
     val chart: com.riffley.app.data.ChordChart? = null,
     /** Listening to the take for chords (a second or two). */
     val detecting: Boolean = false,
-    /** The instrument track holding the written bass, -1 if none. */
+    /** The instrument track holding the written bass, -1 if none. Check [RecorderUiState.bassTrack], not this. */
     val bassPart: Int = -1,
+    /** That track's [com.riffley.app.data.HumSettings.partId]. */
+    val bassPartId: Long = 0L,
     val bassStyle: com.riffley.app.data.BassStyle = com.riffley.app.data.BassStyle.RootFifth,
     /** The bass notes last written; while the bass track still plays exactly these, it follows chord changes. */
     val written: List<PlayedNote> = emptyList(),
     /** Beats of corrected chords Riffley has learned from on this phone (all ideas). */
     val learnedBeats: Int = 0,
-)
+    /** Test copies of corrected takes are being kept (off by default). */
+    val collectTestTakes: Boolean = false,
+    /** How many test copies are kept on the phone. */
+    val testTakes: Int = 0,
+) {
+    val meta: com.riffley.app.data.ChordMeta
+        get() = com.riffley.app.data.ChordMeta(bassPart = bassPart, style = bassStyle, written = written, bassPartId = bassPartId)
+}

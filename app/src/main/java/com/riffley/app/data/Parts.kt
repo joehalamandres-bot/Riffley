@@ -46,9 +46,12 @@ object Parts {
         }
     }
 
-    /** Settings for a new part: its sound, with key, scale and timing taken from a part already there. */
-    fun newSettings(sound: Sound, like: HumSettings?): HumSettings {
-        val base = HumSettings(sound = sound)
+    /**
+     * Settings for a new part: its sound and a fresh [HumSettings.partId], with
+     * key, scale and timing taken from a part already there.
+     */
+    fun newSettings(sound: Sound, like: HumSettings?, partId: Long = BassLink.newPartId()): HumSettings {
+        val base = HumSettings(sound = sound, partId = partId)
         return if (like == null) base else base.copy(
             keyRoot = like.keyRoot, scale = like.scale, quantizeBeats = like.quantizeBeats,
             phoneEchoCancel = like.phoneEchoCancel,

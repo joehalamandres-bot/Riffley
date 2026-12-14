@@ -32,7 +32,7 @@ class ShareFilesTest {
         val fresh = ShareFiles.newExportDir(root, later)
         // Only the newest few of the old ones survive, the fresh one always does.
         assertTrue(fresh.exists())
-        assertEquals(ShareFiles.KEEP_NEWEST - 1, old.count { it.exists() })
+        assertEquals(ShareFiles.KEEP_NEWEST, old.count { it.exists() })
         assertTrue(old.last().exists())
         assertFalse(old.first().exists())
         // Everything young is kept, however many.

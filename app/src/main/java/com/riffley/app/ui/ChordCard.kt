@@ -57,6 +57,8 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
     var picked by rememberSaveable { mutableIntStateOf(-1) }
     var confirmFind by rememberSaveable { mutableStateOf(false) }
     var confirmForget by rememberSaveable { mutableStateOf(false) }
+    var confirmRewrite by rememberSaveable { mutableStateOf(false) }
+    var confirmDeleteCopies by rememberSaveable { mutableStateOf(false) }
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -121,7 +123,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(name, fontWeight = FontWeight.Bold, fontSize = FontSizes.body, maxLines = 1)
-                                val shape = span.chord?.let { GuitarSetup.shapeName(it, state.settings.capo) }
+                                val shape = span.chord?.let { GuitarSetup.shapeName(it, state.settings.tuning, state.settings.detune, state.settings.capo) }
                                 if (shape != null) Text("$shape shape", color = TextDim, fontSize = FontSizes.caption, maxLines = 1)
                             }
                         }
@@ -160,9 +162,13 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             }
         }
         Text(chords.bassStyle.hint, color = TextDim, fontSize = FontSizes.caption)
-        val hasBass = chords.bassPart >= 0 && state.part(chords.bassPart) != null
+        val hasBass = state.bassTrack >= 0
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = actions::writeBass, enabled = idle && !chart.isEmpty) {
+            Button(
+                // A bass changed by hand is only replaced after asking.
+                onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
+                enabled = idle && !chart.isEmpty,
+            ) {
                 Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
             }
             Spacer(Modifier.weight(1f))
@@ -179,12 +185,51 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         Spacer(Modifier.height(Spacing.s))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (chords.learnedBeats > 0) "Learned from ${chords.learnedBeats} beats you fixed (stays on this phone)"
-                else "Every chord you fix teaches Riffley your guitar (stays on this phone)",
+                if (chords.learnedBeats > 0) "Learned from ${chords.learnedBeats} beats you fixed or confirmed (learned on this phone)"
+                else "Every chord you fix teaches Riffley your guitar (learned on this phone)",
                 color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.weight(1f),
             )
             if (chords.learnedBeats > 0) TextButton(onClick = { confirmForget = true }) { Text("Forget") }
         }
+        // Untouched chords only teach once the player says the whole chart is right.
+        if (!chart.isEmpty && !chart.confirmed) {
+            TextButton(onClick = actions::confirmChart, enabled = idle) { Text("All chords are right: learn them") }
+        }
+        // For measuring the detector: copies of fixed takes, off unless switched on.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(
+                selected = chords.collectTestTakes,
+                onClick = { actions.setCollectTestTakes(!chords.collectTestTakes) },
+                label = { Text("Keep test copies") },
+            )
+            Spacer(Modifier.weight(1f))
+            if (chords.testTakes > 0) TextButton(onClick = { confirmDeleteCopies = true }) { Text("Delete ${chords.testTakes} copies") }
+        }
+        if (chords.collectTestTakes) {
+            Text(
+                "Each fixed take's audio (up to its cut) and charts are copied where a computer can read them over USB.",
+                color = TextDim, fontSize = FontSizes.caption,
+            )
+        }
+    }
+
+    if (confirmRewrite) {
+        AlertDialog(
+            onDismissRequest = { confirmRewrite = false },
+            title = { Text("Replace your bass changes?") },
+            text = { Text("You changed the bass by hand. Rewriting it follows the chords again and replaces those changes. Undo brings them back.") },
+            confirmButton = { TextButton(onClick = { confirmRewrite = false; actions.writeBass() }) { Text("Replace") } },
+            dismissButton = { TextButton(onClick = { confirmRewrite = false }) { Text("Keep mine") } },
+        )
+    }
+    if (confirmDeleteCopies) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteCopies = false },
+            title = { Text("Delete test copies?") },
+            text = { Text("Deletes the copied takes and charts kept for testing. What Riffley learned stays (use Forget for that).") },
+            confirmButton = { TextButton(onClick = { confirmDeleteCopies = false; actions.deleteTestTakes() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteCopies = false }) { Text("Cancel") } },
+        )
     }
 
     if (confirmFind) {
@@ -200,7 +245,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
             title = { Text("Forget what Riffley learned?") },
-            text = { Text("Chord detection goes back to how it was out of the box. Your charts stay as they are.") },
+            text = { Text("Chord detection goes back to how it was out of the box. Your charts stay as they are, and so do any test copies.") },
             confirmButton = { TextButton(onClick = { confirmForget = false; actions.resetChordLearning() }) { Text("Forget") } },
             dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
         )

@@ -21,6 +21,11 @@ data class HumSettings(
     val removeEcho: Boolean = true,
     /** Record the hum in voice-call mode, which turns on the phone's own echo canceller. */
     val phoneEchoCancel: Boolean = false,
+    /**
+     * This track's own id, new for every track made (0 = not given one yet).
+     * Slots are reused, so links to a track (the written bass) check this too.
+     */
+    val partId: Long = 0L,
 )
 
 /**
@@ -53,6 +58,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
         hearRawHum = false,
         removeEcho = true,
         phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
+        partId = prefs.getLong("partId", 0L),
     )
 
     fun saveSettings(s: HumSettings) {
@@ -68,6 +74,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
             .putBoolean("hearRawHum", s.hearRawHum)
             .putBoolean("removeEcho", s.removeEcho)
             .putBoolean("phoneEchoCancel", s.phoneEchoCancel)
+            .putLong("partId", s.partId)
             .apply()
     }
 

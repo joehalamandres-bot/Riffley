@@ -45,7 +45,7 @@ class PartsTest {
         assertEquals(0.25, s.quantizeBeats, 0.0)
         assertEquals(0, s.octaveShift)
         assertFalse(s.chords)
-        assertEquals(HumSettings(sound = Sound.Strings), Parts.newSettings(Sound.Strings, null))
+        assertEquals(HumSettings(sound = Sound.Strings, partId = 5L), Parts.newSettings(Sound.Strings, null, partId = 5L))
     }
 
     @Test

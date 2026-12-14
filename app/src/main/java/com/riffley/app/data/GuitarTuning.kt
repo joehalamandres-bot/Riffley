@@ -39,9 +39,29 @@ object GuitarSetup {
     /** Learning key: takes in the same tuning teach the detector most. */
     fun key(tuning: GuitarTuning, detune: Int): String = "${tuning.name}$detune"
 
-    /** The shape a capo player fingers for [chord] (a capo-2 "D" is a C shape), or null without a capo. */
-    fun shapeName(chord: Chord, capo: Int): String? {
-        if (capo <= 0) return null
-        return Chord(Math.floorMod(chord.root - capo, 12), chord.quality, chord.bass?.let { Math.floorMod(it - capo, 12) }).name
+    /**
+     * How far chord shapes sound from their names in [tuning], before detune
+     * and capo: 0 for standard and drop D (shapes as in standard on the top
+     * strings), -2 for drop C (drop D a whole step down). Null for tunings
+     * whose intervals differ (DADGAD, open tunings): there a fingering can't
+     * be read off the sounding chord.
+     */
+    fun shapeOffset(tuning: GuitarTuning): Int? = when (tuning) {
+        GuitarTuning.Standard, GuitarTuning.DropD -> 0
+        GuitarTuning.DropC -> -2
+        else -> null
+    }
+
+    /**
+     * The shape the player fingers for [chord] (which is the sounding chord,
+     * as the detector hears it and the bass plays it): a capo-2 "D" is a C
+     * shape, and so is a capo-2 "C#" half a step down. Null when the shape
+     * is the chord itself, or the tuning has no standard shapes.
+     */
+    fun shapeName(chord: Chord, tuning: GuitarTuning, detune: Int, capo: Int): String? {
+        val offset = shapeOffset(tuning) ?: return null
+        val shift = capo + detune + offset
+        if (Math.floorMod(shift, 12) == 0) return null
+        return Chord(Math.floorMod(chord.root - shift, 12), chord.quality, chord.bass?.let { Math.floorMod(it - shift, 12) }).name
     }
 }

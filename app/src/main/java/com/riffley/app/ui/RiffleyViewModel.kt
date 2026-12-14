@@ -35,6 +35,8 @@ import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
 import com.riffley.app.data.Parts
 import com.riffley.app.data.Slots
+import com.riffley.app.data.BassLink
+import com.riffley.app.data.ChordMeta
 import com.riffley.app.data.ShareFiles
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
@@ -183,7 +185,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { s ->
             val old = s.part(part)
             if (old == null && !add) return@update s
-            val base = old ?: HumUiState(index = part, settings = humStores[part].loadSettings())
+            val base = old ?: HumUiState(index = part, settings = settingsWithId(part))
             val next = base.copy(
                 analysis = analysis,
                 hasTake = hasTake,
@@ -194,6 +196,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         reshapeNotes(part)
         applyMutes()
+    }
+
+    /** A track's saved settings; one saved before tracks had ids gets its id now. */
+    private fun settingsWithId(part: Int): HumSettings {
+        val loaded = humStores[part].loadSettings()
+        if (loaded.partId != 0L) return loaded
+        return loaded.copy(partId = BassLink.newPartId()).also { humStores[part].saveSettings(it) }
     }
 
     // ---- ideas ----
@@ -208,6 +217,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         return false
     }
 
+    /**
+     * Another idea may be opened (or this one deleted): stopped, and nothing
+     * still working on this idea in the background (a hum being analysed, an
+     * export), which would otherwise land in the other idea's files.
+     */
+    private fun canLeaveIdea(): Boolean {
+        if (!idle()) return false
+        val s = _state.value
+        if (s.parts.any { it.analysing } || s.exporting) {
+            _state.update { it.copy(message = "One moment, Riffley is still working on this idea.") }
+            return false
+        }
+        return true
+    }
+
     override fun saveIdea(name: String?) {
         val id = ideaStore.currentId()
         if (name != null) ideaStore.rename(id, name)
@@ -217,7 +241,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun newIdea() {
-        if (!idle()) return
+        if (!canLeaveIdea()) return
         ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         switchTo(ideaStore.create(System.currentTimeMillis()).id)
     }
@@ -226,8 +250,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun closeIdeas() = refreshIdeas(listOpen = false)
 
     override fun openIdea(id: String) {
-        if (!idle() || ideaStore.get(id) == null) return
-        if (id != ideaStore.currentId()) switchTo(id)
+        if (ideaStore.get(id) == null) return
+        if (id != ideaStore.currentId()) {
+            if (!canLeaveIdea()) return
+            switchTo(id)
+        }
         refreshIdeas(listOpen = false)
     }
 
@@ -237,13 +264,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun deleteIdea(id: String) {
-        if (!idle()) return
+        if (!canLeaveIdea()) return
         val wasOpen = id == ideaStore.currentId()
         if (wasOpen) {
             val next = ideaStore.list().firstOrNull { it.id != id }?.id ?: ideaStore.create(System.currentTimeMillis()).id
             switchTo(next)
         }
         ideaStore.delete(id)
+        // Its test copies (audio) and what was learned from it go with it.
+        viewModelScope.launch(Dispatchers.IO) { learning.forgetIdea(id) }
         refreshIdeas()
     }
 
@@ -257,7 +286,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         chordJob?.cancel()
         chordChroma = emptyList()
         detectedChart = null
-        chordMeta = ChordStore.Meta()
+        chordMeta = ChordMeta()
         for (t in 0 until Slots.COUNT) engine.clearTrack(t)
         for (part in Slots.parts) engine.setNotes(Slots.notes(part), FloatArray(0), 0)
         engine.setDrumHits(DRUM_TRACK, FloatArray(0))
@@ -491,7 +520,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 chordChroma = editBeats(chordChroma)
                 detectedChart = detectedChart?.let(editChart)
                 setChart(next, followBass = false)
-                if (follows) chordMeta = chordMeta.copy(written = partState(chordMeta.bassPart)?.notes ?: chordMeta.written)
+                if (follows) setBassMeta(chordMeta.copy(written = partState(chordMeta.bassPart)?.notes ?: chordMeta.written))
                 saveChords()
             }
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
@@ -653,7 +682,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
          * Bring back instrument track [part] as kept in its hum backup folder.
          * [dropIfEmpty]: the track was made by the step being undone, so take it away.
          */
-        class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false) : UndoStep(label)
+        class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false, val bass: ChordMeta? = null) : UndoStep(label)
         /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
         /** Put the chord chart back as it was before a change by hand. */
@@ -665,6 +694,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             val notes: List<PlayedNote>,
             val edited: Boolean,
             val quantizeBeats: Double,
+            /** A bass write: the chart's memory of the bass (style, written notes, track) before it. */
+            val bass: ChordMeta? = null,
         ) : UndoStep(label)
 
         /** Uses the one guitar take backup. */
@@ -709,7 +740,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
         when (step) {
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
-            is UndoStep.RestoreHum -> restoreHum(step.part, step.dropIfEmpty)
+            is UndoStep.RestoreHum -> {
+                restoreHum(step.part, step.dropIfEmpty)
+                step.bass?.let(::restoreBassMeta)
+            }
             is UndoStep.RestoreAll -> {
                 restoreGuitarTake()
                 for (part in Slots.parts) restoreHum(part)
@@ -730,6 +764,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     humStores[step.part].saveSettings(next)
                 }
                 setEditedNotes(step.part, if (step.edited) step.notes else null)
+                step.bass?.let(::restoreBassMeta)
             }
         }
     }
@@ -892,12 +927,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         humStores[part].saveSettings(settings)
         val mix = s.mix.reset(Lane.Part(part))
         store.saveMix(mix)
+        // A reused slot must not keep the sound (pan, room, echo) of the track that was there.
+        val fx = s.fx.reset(Lane.Part(part))
+        store.saveEffects(fx)
         _state.update {
             it.copy(
                 parts = (it.parts + HumUiState(index = part, settings = settings)).sortedBy { p -> p.index },
                 mix = mix,
+                fx = fx,
             )
         }
+        applyEffects()
         applyGains()
         applyMutes()
         return part
@@ -929,12 +969,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      * the track's hand-edited notes, so the note graph edits them like a hum's.
      * Undo removes the track. Returns its index, or -1 when there is no room.
      */
-    fun addNotePart(sound: Sound, notes: List<PlayedNote>, undoLabel: String = "Undo new ${sound.label.lowercase()}"): Int {
+    fun addNotePart(
+        sound: Sound, notes: List<PlayedNote>, undoLabel: String = "Undo new ${sound.label.lowercase()}",
+        undoMeta: ChordMeta? = null,
+    ): Int {
         if (!idle()) return -1
         val part = newPart(sound) ?: return -1
         viewModelScope.launch {
             withContext(Dispatchers.IO) { backUpHum(part) } // empty: Undo takes the track away again
-            pushUndo(UndoStep.RestoreHum(part, undoLabel, dropIfEmpty = true))
+            pushUndo(UndoStep.RestoreHum(part, undoLabel, dropIfEmpty = true, bass = undoMeta))
             setEditedNotes(part, notes)
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         }
@@ -942,9 +985,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** Replaces the notes of instrument track [part] (a hum's or written ones) with [notes]. Undo puts them back. */
-    fun setPartNotes(part: Int, notes: List<PlayedNote>, undoLabel: String) {
+    fun setPartNotes(part: Int, notes: List<PlayedNote>, undoLabel: String, undoMeta: ChordMeta? = null) {
         if (partState(part) == null) return
-        pushNotesUndo(part, undoLabel)
+        pushNotesUndo(part, undoLabel, undoMeta)
         setEditedNotes(part, notes)
     }
 
@@ -1020,16 +1063,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (p.analysing) return
         updatePart(part) { it.copy(analysing = true) }
         val removeEcho = p.settings.removeEcho
+        // This idea's files, even if another idea were opened meanwhile (canLeaveIdea waits for this).
+        val songStore = store
+        val humStore = humStores[part]
+        val ideaId = ideaStore.currentId()
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.Default) {
                 val a = engine.analyzeHum(Slots.raw(part), Slots.notes(part), cancelEcho = removeEcho)
-                if (a != null) {
-                    engine.saveTrack(Slots.notes(part), store.trackFile(Slots.notes(part)).absolutePath)
-                    humStores[part].saveAnalysis(a)
-                    humStores[part].saveNotes(null) // a new hum: notes come fresh from it
+                if (a != null && ideaStore.currentId() == ideaId) {
+                    engine.saveTrack(Slots.notes(part), songStore.trackFile(Slots.notes(part)).absolutePath)
+                    humStore.saveAnalysis(a)
+                    humStore.saveNotes(null) // a new hum: notes come fresh from it
                 }
                 a
             }
+            if (ideaStore.currentId() != ideaId) return@launch
             updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
@@ -1064,9 +1112,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         reshapeNotes(part)
     }
 
-    private fun pushNotesUndo(part: Int, label: String) {
+    private fun pushNotesUndo(part: Int, label: String, bass: ChordMeta? = null) {
         val h = partState(part) ?: return
-        pushUndo(UndoStep.Notes(part, label, h.notes, h.edited, h.settings.quantizeBeats))
+        pushUndo(UndoStep.Notes(part, label, h.notes, h.edited, h.settings.quantizeBeats, bass))
     }
 
     override fun editNote(part: Int, index: Int, note: PlayedNote) {
@@ -1441,12 +1489,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val chart: ChordChart?,
         val detected: ChordChart?,
         val chroma: List<FloatArray>,
-        val meta: ChordStore.Meta,
+        val meta: ChordMeta,
     )
 
     private var chordChroma: List<FloatArray> = emptyList()
     private var detectedChart: ChordChart? = null
-    private var chordMeta = ChordStore.Meta()
+    private var chordMeta = ChordMeta()
     private var chordJob: Job? = null
 
     private fun chordSnapshot() = ChordSnapshot(_state.value.chords.chart, detectedChart, chordChroma, chordMeta)
@@ -1455,7 +1503,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         chordJob?.cancel()
         detectedChart = snap.detected
         chordChroma = snap.chroma
-        chordMeta = snap.meta
+        setBassMeta(snap.meta)
         _state.update { it.copy(chords = it.chords.copy(detecting = false)) }
         setChart(snap.chart, followBass = false)
         saveChords()
@@ -1464,22 +1512,23 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private suspend fun loadChords() {
         val loaded = withContext(Dispatchers.IO) {
             Triple(chordStore.loadChart(), chordStore.loadDetected(), chordStore.loadChroma()) to
-                (chordStore.loadMeta() to learning.beatCount())
+                (chordStore.loadMeta() to Triple(learning.beatCount(), learning.collectTestTakes, learning.testTakeCount()))
         }
         detectedChart = loaded.first.second
         chordChroma = loaded.first.third
-        chordMeta = loaded.second.first
+        // The tracks are loaded first, so a link saved before tracks had ids can be checked now.
+        val meta = BassLink.migrate(loaded.second.first, _state.value.partIdentities)
+        val counts = loaded.second.second
         _state.update {
             it.copy(
                 chords = it.chords.copy(
-                    chart = loaded.first.first,
-                    bassPart = chordMeta.bassPart,
-                    bassStyle = chordMeta.style,
-                    written = chordMeta.written,
-                    learnedBeats = loaded.second.second,
+                    chart = loaded.first.first, learnedBeats = counts.first,
+                    collectTestTakes = counts.second, testTakes = counts.third,
                 ),
             )
         }
+        setBassMeta(meta)
+        if (meta != loaded.second.first) saveChords()
         // A take from before chord detection existed: listen now.
         if (loaded.first.first == null && _state.value.take.hasAudio) findChordsNow(keepEdits = false)
     }
@@ -1542,7 +1591,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 // Keep the fixed bars, take the new ones from the detector.
                 val oldBeats = old.chordPerBeat()
                 val merged = found.chordPerBeat().mapIndexed { i, c -> if (i < oldBeats.size) oldBeats[i] else c }
-                old.copy(spans = ChordChart.spansFrom(merged, st.beatsPerBar, old.spans.map { it.startBeat }.toSet()))
+                // New bars come from the detector, so the chart is no longer all confirmed.
+                old.copy(spans = ChordChart.spansFrom(merged, st.beatsPerBar, old.spans.map { it.startBeat }.toSet()), confirmed = false)
             } else {
                 found
             }
@@ -1563,9 +1613,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(chords = it.chords.copy(chart = chart)) }
         if (follows && chart != null) {
             val notes = bassFor(chart)
-            setEditedNotes(chordMeta.bassPart, notes)
-            chordMeta = chordMeta.copy(written = notes)
-            _state.update { it.copy(chords = it.chords.copy(written = notes)) }
+            setEditedNotes(_state.value.bassTrack, notes)
+            setBassMeta(chordMeta.copy(written = notes))
         }
     }
 
@@ -1594,26 +1643,36 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         changeChart(c.mergeWithNext(span), "Undo join")
     }
 
-    /** Saves the corrected chart as a labelled take (and a copy for the test set). Only on this phone. */
+    /**
+     * Teaches the detector what the player said in [chart]: the beats they
+     * changed, or every beat once they confirmed the chart. An undone fix
+     * takes its labels away again. Test copies only when switched on.
+     */
     private fun learnFrom(chart: ChordChart) {
-        if (!chart.edited || chordChroma.isEmpty()) return
+        if (chordChroma.isEmpty()) return
         val st = _state.value.settings
         val id = ideaStore.currentId()
         val meta = chordMeta
-        val take = ChordLearning.labelled(chart, chordChroma, GuitarSetup.key(st.tuning, st.detune))
         val detected = detectedChart
+        val take = ChordLearning.labelled(chart, detected, chordChroma, GuitarSetup.key(st.tuning, st.detune))
         val trim = store.trimEnd(GUITAR_TRACK)
         val takeFile = store.trackFile(GUITAR_TRACK)
         viewModelScope.launch {
-            val beats = withContext(Dispatchers.IO) {
-                learning.save("$id-${meta.detectedAt}", take)
-                runCatching {
+            val counts = withContext(Dispatchers.IO) {
+                learning.save(learning.key(id, meta.detectedAt), take)
+                if (take.beats.isNotEmpty()) runCatching {
                     learning.exportTestTake(id, meta.detectedAt, takeFile, trim, detected, chart, st.bpm, st)
                 }
-                learning.beatCount()
+                learning.beatCount() to learning.testTakeCount()
             }
-            _state.update { it.copy(chords = it.chords.copy(learnedBeats = beats)) }
+            _state.update { it.copy(chords = it.chords.copy(learnedBeats = counts.first, testTakes = counts.second)) }
         }
+    }
+
+    override fun confirmChart() {
+        val c = _state.value.chords.chart ?: return
+        if (c.confirmed) return
+        changeChart(c.confirm(), "Undo all right")
     }
 
     override fun resetChordLearning() {
@@ -1623,14 +1682,45 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
     }
 
+    override fun setCollectTestTakes(on: Boolean) {
+        learning.collectTestTakes = on
+        _state.update { it.copy(chords = it.chords.copy(collectTestTakes = on)) }
+    }
+
+    override fun deleteTestTakes() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { learning.deleteTestTakes() }
+            _state.update { it.copy(chords = it.chords.copy(testTakes = 0), message = "Test copies deleted.") }
+        }
+    }
+
     override fun setBassStyle(style: BassStyle) {
         if (style == chordMeta.style) return
+        val before = chordMeta
         val follows = _state.value.bassFollowsChords
-        chordMeta = chordMeta.copy(style = style)
-        _state.update { it.copy(chords = it.chords.copy(bassStyle = style)) }
+        setBassMeta(chordMeta.copy(style = style))
         saveChords()
-        // A bass that still plays what was written changes style straight away (Undo puts the old line back).
-        if (follows) writeBass()
+        // A bass that still plays what was written changes style straight away.
+        // Undo puts the old line AND the old style back together, so the bass keeps following.
+        if (follows) writeBass(before)
+    }
+
+    /** The chord chart's memory of the bass, in the VM and on screen. */
+    private fun setBassMeta(meta: ChordMeta) {
+        chordMeta = meta
+        _state.update {
+            it.copy(
+                chords = it.chords.copy(
+                    bassPart = meta.bassPart, bassPartId = meta.bassPartId, bassStyle = meta.style, written = meta.written,
+                ),
+            )
+        }
+    }
+
+    /** Undo of a bass write: the chart's memory of the bass goes back with the notes. */
+    private fun restoreBassMeta(meta: ChordMeta) {
+        setBassMeta(meta)
+        saveChords()
     }
 
     private fun bassFor(chart: ChordChart): List<PlayedNote> {
@@ -1639,7 +1729,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         return BassWriter.write(fitted, _state.value.settings.bpm, chordMeta.style)
     }
 
-    override fun writeBass() {
+    override fun writeBass() = writeBass(chordMeta)
+
+    /**
+     * Writes the bass onto the track that holds the written bass, or a new
+     * Bass track. Only a track whose id matches is written over: a slot the
+     * bass once used may now hold another track. [undoMeta]: the chart's
+     * memory of the bass that Undo puts back with the notes.
+     */
+    private fun writeBass(undoMeta: ChordMeta) {
         val s = _state.value
         val chart = s.chords.chart ?: return
         if (!idle()) return
@@ -1648,19 +1746,19 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             _state.update { it.copy(message = "No chords to follow yet.") }
             return
         }
-        val existing = chordMeta.bassPart.takeIf { s.part(it) != null }
+        val existing = s.bassTrack.takeIf { it >= 0 }
         val part = if (existing != null) {
-            setPartNotes(existing, notes, "Undo bass")
+            setPartNotes(existing, notes, "Undo bass", undoMeta)
             existing
         } else {
-            addNotePart(Sound.Bass, notes, "Undo bass track")
+            addNotePart(Sound.Bass, notes, "Undo bass track", undoMeta)
         }
         if (part < 0) {
             _state.update { it.copy(message = "There's no room for another track. Remove one to add the bass.") }
             return
         }
-        chordMeta = chordMeta.copy(bassPart = part, written = notes)
-        _state.update { it.copy(chords = it.chords.copy(bassPart = part, written = notes)) }
+        val id = _state.value.part(part)?.settings?.partId ?: 0L
+        setBassMeta(chordMeta.copy(bassPart = part, bassPartId = id, written = notes))
         saveChords()
     }
 
