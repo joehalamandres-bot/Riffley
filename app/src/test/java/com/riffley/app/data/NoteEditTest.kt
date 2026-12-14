@@ -95,4 +95,16 @@ class NoteEditTest {
         assertEquals(NoteShaper.ENGINE_STRIDE, out.size)
         assertEquals(0.5f, out[3])
     }
+
+    @Test
+    fun rekeyGoesBackToTheHumsPitches() {
+        // Hummed a little sharp of C#: in C major that snapped to D (or C); in A major it is C#.
+        val hum = listOf(HumNote(0.0, 1.0, 61.3f), HumNote(1.0, 2.0, 64.0f))
+        val inC = NoteShaper.shape(hum, 0, Scale.Major, 0.0, 120, 0)
+        val handEdited = inC + PlayedNote(2.0, 3.0, 66) // a note added by hand (F#)
+        val inA = NoteShaper.rekey(handEdited, hum, 0, 0, Scale.Major, 9, Scale.Major)
+        assertEquals(listOf(61, 64, 66), inA.map { it.midi })
+        val backInC = NoteShaper.rekey(inA, hum, 0, 9, Scale.Major, 0, Scale.Major)
+        assertEquals(inC.map { it.midi } + 65, backInC.map { it.midi })
+    }
 }

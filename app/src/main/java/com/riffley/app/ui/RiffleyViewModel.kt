@@ -1020,7 +1020,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
             }
             if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
-                notes = NoteShaper.snapToKey(notes, next.keyRoot, next.scale)
+                notes = NoteShaper.rekey(
+                    notes, p.analysis?.notes, next.octaveShift,
+                    before.keyRoot, before.scale, next.keyRoot, next.scale,
+                )
             }
             if (notes != p.notes) setEditedNotes(part, notes)
         }

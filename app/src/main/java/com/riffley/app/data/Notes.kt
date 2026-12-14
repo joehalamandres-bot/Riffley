@@ -105,6 +105,22 @@ object NoteShaper {
         }.sortedBy { it.start }
     }
 
+    /**
+     * Edited notes moved into a new key. A note still at the pitch the hum gave
+     * it (in the old key) is snapped again from the hum's own pitch, so moving
+     * key and back gives the same notes; a note changed by hand goes to the
+     * nearest note of the new key. [octaveShift] is the track's current shift.
+     */
+    fun rekey(
+        notes: List<PlayedNote>, hum: List<HumNote>?, octaveShift: Int,
+        fromRoot: Int, fromScale: Scale, toRoot: Int, toScale: Scale,
+    ): List<PlayedNote> = notes.map { n ->
+        val source = hum?.maxByOrNull { minOf(it.end, n.end) - maxOf(it.start, n.start) }
+            ?.takeIf { minOf(it.end, n.end) > maxOf(it.start, n.start) }
+        val fromHum = source != null && snap(source.pitch, fromRoot, fromScale) + 12 * octaveShift == n.midi
+        n.copy(midi = if (fromHum) snap(source!!.pitch, toRoot, toScale) + 12 * octaveShift else snap(n.midi.toFloat(), toRoot, toScale))
+    }
+
     /** Edited notes moved into a new key: each note goes to the nearest note of the key. */
     fun snapToKey(notes: List<PlayedNote>, keyRoot: Int, scale: Scale): List<PlayedNote> =
         notes.map { it.copy(midi = snap(it.midi.toFloat(), keyRoot, scale)) }
