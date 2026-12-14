@@ -276,8 +276,7 @@ private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
 }
 
 /**
- * The bass track's sound: a simple dropdown of Soft, Upright and Synth. A track saved
- * with the older "Bass" sound shows it as the current choice until another is picked.
+ * The bass track's sound: a simple dropdown of Bass, Soft, Upright and Synth.
  * Switching works while playing.
  */
 @Composable
