@@ -16,15 +16,15 @@ enum class Sound(val engineIndex: Int, val label: String, val folder: String?, v
     UprightBass(8, "Upright bass", "upright", false),
     SynthBass(9, "Synth bass", "synthbass", false);
 
-    /** One of the bass voices (including the old "Bass", which is no longer offered). */
+    /** One of the bass voices. */
     val isBass: Boolean get() = this in BASS_SOUNDS
 
-    /** Name in the bass-sound dropdown: Soft, Upright, Synth. */
+    /** Name in the bass-sound dropdown: Bass, Soft, Upright, Synth. */
     val bassChoiceLabel: String get() = label.removeSuffix(" bass")
 
     companion object {
-        /** The bass voices offered on the bass track, Soft first (the default). The old [Bass] still loads and plays. */
-        val BASS_CHOICES: List<Sound> get() = listOf(SoftBass, UprightBass, SynthBass)
+        /** The bass voices offered on the bass track; the original [Bass] is the default for new bass tracks. */
+        val BASS_CHOICES: List<Sound> get() = listOf(Bass, SoftBass, UprightBass, SynthBass)
         private val BASS_SOUNDS: Set<Sound> get() = setOf(Bass, SoftBass, UprightBass, SynthBass)
 
         /** Old saves stored 0 lead, 1 bass, 2 keys (synths): map those across. */

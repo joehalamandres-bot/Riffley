@@ -1833,8 +1833,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             setPartNotes(existing, notes, "Undo bass", undoMeta)
             existing
         } else {
-            // New bass tracks start on Soft bass (no string rattle); Soft, Upright or Synth can be picked on the track.
-            addNotePart(Sound.SoftBass, notes, "Undo bass track", undoMeta).also {
+            // New bass tracks start on the original Bass; Bass, Soft, Upright or Synth can be picked on the track.
+            addNotePart(Sound.Bass, notes, "Undo bass track", undoMeta).also {
                 // A new bass starts centred and dry (the existing bass tracks keep their own settings).
                 if (it >= 0) changeEffects(_state.value.fx.with(Lane.Part(it), TrackFx.newBass()))
             }
