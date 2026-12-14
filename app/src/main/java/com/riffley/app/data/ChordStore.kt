@@ -15,10 +15,21 @@ import java.io.File
  * and deleting test copies are separate; deleting an idea deletes its test
  * copies.
  */
-class ChordLearningStore(private val context: Context) {
-    private val dir get() = File(context.filesDir, "chord-learning").apply { mkdirs() }
-    private val prefs get() = context.getSharedPreferences("chord_learning", Context.MODE_PRIVATE)
-    private val testRoot: File? get() = context.getExternalFilesDir("chord-takes")
+class ChordLearningStore(
+    private val learnDir: File,
+    /** Where test copies go (the app's external files), null if there is none. */
+    private val testRootDir: () -> File?,
+    /** Present while test copies are switched on. */
+    private val collectFlag: File,
+) {
+    constructor(context: Context) : this(
+        File(context.filesDir, "chord-learning"),
+        { context.getExternalFilesDir("chord-takes") },
+        File(context.filesDir, "chord-test-copies-on"),
+    )
+
+    private val dir get() = learnDir.apply { mkdirs() }
+    private val testRoot: File? get() = testRootDir()
 
     /** Learning key for one detected take of an idea. */
     fun key(ideaId: String, detectedAt: Long) = "$ideaId-$detectedAt"
@@ -51,8 +62,10 @@ class ChordLearningStore(private val context: Context) {
 
     /** Keep test copies of corrected takes. Off unless switched on. */
     var collectTestTakes: Boolean
-        get() = prefs.getBoolean("collectTestTakes", false)
-        set(on) { prefs.edit().putBoolean("collectTestTakes", on).apply() }
+        get() = collectFlag.exists()
+        set(on) {
+            if (on) collectFlag.apply { parentFile?.mkdirs() }.writeText("on") else collectFlag.delete()
+        }
 
     /** How many test copies are kept. */
     fun testTakeCount(): Int = testRoot?.listFiles()?.count { it.isDirectory } ?: 0

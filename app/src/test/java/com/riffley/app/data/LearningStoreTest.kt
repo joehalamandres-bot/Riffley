@@ -1,6 +1,5 @@
 package com.riffley.app.data
 
-import android.content.Context
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -10,12 +9,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Runs against a stand-in Context (temp folder, in-memory preferences). */
+/** Runs on plain folders under a temp folder. */
 class LearningStoreTest {
     private val C = Chord(0, ChordQuality.Major)
     private val root = Files.createTempDirectory("learn").toFile()
-    private val context = Context(root)
-    private val store = ChordLearningStore(context)
+    private val testRoot = File(root, "external/chord-takes")
+    private val store = ChordLearningStore(File(root, "chord-learning"), { testRoot.apply { mkdirs() } }, File(root, "flag"))
 
     /** Mono float WAV, like the engine's takes: frame i holds i. */
     private fun take(frames: Int): File {
@@ -51,13 +50,13 @@ class LearningStoreTest {
         store.collectTestTakes = true
         store.exportTestTake("idea", 1L, take(1000), 600, chart, chart, 90, SongSettings())
         assertEquals(1, store.testTakeCount())
-        val copy = File(context.getExternalFilesDir("chord-takes"), "idea-1/take.wav")
+        val copy = File(testRoot, "idea-1/take.wav")
         val frames = framesIn(copy)
         assertEquals(600, frames.size)
         assertEquals(599f, frames.last())
         // No cut: the whole take.
         store.exportTestTake("idea", 2L, take(1000), -1, chart, chart, 90, SongSettings())
-        assertEquals(1000, framesIn(File(context.getExternalFilesDir("chord-takes"), "idea-2/take.wav")).size)
+        assertEquals(1000, framesIn(File(testRoot, "idea-2/take.wav")).size)
     }
 
     @Test
@@ -83,7 +82,7 @@ class LearningStoreTest {
         assertEquals(1, store.beatCount())
         store.save(key, LabelledTake("Standard0", emptyList()))
         assertEquals(0, store.beatCount())
-        assertFalse(File(context.filesDir, "chord-learning/$key.txt").exists())
+        assertFalse(File(root, "chord-learning/$key.txt").exists())
     }
 
     @Test
