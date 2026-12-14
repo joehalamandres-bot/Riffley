@@ -26,6 +26,8 @@ data class HumSettings(
      * Slots are reused, so links to a track (the written bass) check this too.
      */
     val partId: Long = 0L,
+    /** Key and scale follow the key heard in the guitar's chords, until one is picked by hand. */
+    val keyFromChords: Boolean = true,
 )
 
 /**
@@ -59,6 +61,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
         removeEcho = true,
         phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
         partId = prefs.getLong("partId", 0L),
+        keyFromChords = prefs.getBoolean("keyFromChords", true),
     )
 
     fun saveSettings(s: HumSettings) {
@@ -75,6 +78,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
             .putBoolean("removeEcho", s.removeEcho)
             .putBoolean("phoneEchoCancel", s.phoneEchoCancel)
             .putLong("partId", s.partId)
+            .putBoolean("keyFromChords", s.keyFromChords)
             .apply()
     }
 
