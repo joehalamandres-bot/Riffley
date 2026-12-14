@@ -243,6 +243,83 @@ static void testHumOverPlaybackGivesRightNotes() {
     std::printf("without echo removal: %zu notes\n", b.notes.size());
 }
 
+// A loud, rattly phone speaker: its distortion is not in the playback the
+// app knows, so echo removal leaves a lot of guitar behind. The guitar's
+// notes must still not end up in the hum, without the person doing anything.
+static void testGuitarThatCreptInIsRemoved() {
+    const int rate = kRate;
+    const int len = rate * 6;
+    const double twoPi = 6.283185307179586;
+    std::mt19937 rng(7);
+    std::normal_distribution<float> noise(0.0f, 0.001f);
+
+    // Picked single notes (arpeggio) every 0.25 s: pitched, so they read as notes.
+    std::vector<float> ref(len, 0.0f);
+    const double arp[] = {196.0, 246.94, 293.66, 392.0, 293.66, 246.94};
+    for (int i = 0; i < len; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const int k = static_cast<int>(t / 0.25);
+        const double since = t - k * 0.25;
+        const double f = arp[k % 6];
+        double v = 0.0;
+        for (int h = 1; h <= 4; ++h) v += std::sin(twoPi * f * h * since) / h;
+        ref[i] = static_cast<float>(0.3 * v * std::exp(-since * 6.0));
+    }
+    // Loud speaker that clips hard, then the room.
+    std::vector<float> spk(len);
+    for (int i = 0; i < len; ++i) spk[i] = static_cast<float>(std::tanh(4.0 * ref[i]) * 0.5);
+    std::vector<float> mic(len, 0.0f);
+    const int taps[][2] = {{1200, 140}, {1260, 40}, {1400, 25}, {1700, 12}};
+    for (auto& tp : taps) {
+        for (int i = tp[0]; i < len; ++i) mic[i] += spk[i - tp[0]] * tp[1] / 200.0f;
+    }
+
+    struct { double start, end; int pitch; } hum[] = {{1.0, 1.7, 60}, {1.9, 2.6, 62}, {2.8, 3.6, 64}, {3.8, 4.6, 67}};
+    for (auto& n : hum) {
+        const double f0 = 440.0 * std::pow(2.0, (n.pitch - 69) / 12.0);
+        double phase = 0.0;
+        for (int i = static_cast<int>(n.start * rate); i < static_cast<int>(n.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate - n.start;
+            phase += twoPi * f0 * (1.0 + 0.004 * std::sin(twoPi * 5.5 * t)) / rate;
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (n.end - n.start - t) / 0.03);
+            mic[i] += static_cast<float>(0.25 * env * (std::sin(phase) + 0.5 * std::sin(2 * phase) + 0.25 * std::sin(3 * phase)));
+        }
+    }
+    for (float& v : mic) v += noise(rng);
+
+    HumAnalysis a = analyzeHum(mic, ref, rate);
+    std::printf("rattly speaker: echo reduced %.1f dB, bleed %d, %zu notes:", a.echoReductionDb, a.guitarBleed ? 1 : 0,
+                a.notes.size());
+    for (auto& n : a.notes) std::printf(" [%.2f-%.2f %.2f]", n.start, n.end, n.pitch);
+    std::printf("\n");
+    CHECK(a.notes.size() == 4);
+    for (size_t i = 0; i < std::min<size_t>(4, a.notes.size()); ++i) {
+        CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
+        CHECK(std::fabs(a.notes[i].start - hum[i].start) < 0.08);
+    }
+}
+
+// Spotting guitar bleed from the notes alone.
+static void testGuitarCreptInGuess() {
+    auto held = [](int n) {
+        std::vector<HumNote> v;
+        for (int i = 0; i < n; ++i) v.push_back({i * 1.0, i * 1.0 + 0.8, 60.0f});
+        return v;
+    };
+    auto withBlips = [&](int heldCount, int blipCount) {
+        std::vector<HumNote> v = held(heldCount);
+        for (int i = 0; i < blipCount; ++i) v.push_back({100.0 + i, 100.05 + i, 52.0f});
+        return v;
+    };
+    CHECK(!guitarCreptIn(held(8), true, 15.0f));
+    CHECK(guitarCreptIn(held(8), true, 3.0f));
+    CHECK(!guitarCreptIn(held(8), false, 0.0f));  // weak removal counts only when removal ran
+    CHECK(guitarCreptIn(withBlips(6, 4), true, 15.0f));
+    CHECK(!guitarCreptIn(withBlips(12, 3), true, 15.0f));
+    CHECK(!guitarCreptIn({}, true, 0.0f));
+
+}
+
 static void testNoteTrackPlaysNotes() {
     NoteTrack t;
     t.setNotes({{20000, 30000, 69}, {0, 500, 57}}, Instrument::Lead, kRate);
@@ -1004,6 +1081,8 @@ int main() {
     testContinueRecordingPlaysTheBarsBefore();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
+    testGuitarThatCreptInIsRemoved();
+    testGuitarCreptInGuess();
     testNoteTrackPlaysNotes();
     testReferenceIsCaptured();
     testMetronomeGrid();
