@@ -46,7 +46,6 @@ import com.riffley.app.ui.theme.RiffleyFonts
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
 import com.riffley.app.data.ChordShape
-import com.riffley.app.data.SOUND_CREDITS
 import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.max
@@ -253,8 +252,6 @@ fun HumTestCard(
                         }
                     }
                 }
-                Spacer(Modifier.height(Spacing.xs))
-                Text(SOUND_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
                 Spacer(Modifier.height(Spacing.xs))
             }
         }

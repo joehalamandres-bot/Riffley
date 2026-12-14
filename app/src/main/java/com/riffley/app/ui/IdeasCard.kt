@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import com.riffley.app.BuildConfig
+import com.riffley.app.data.SOUND_CREDITS
 import com.riffley.app.audio.Transport
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.Spacing
@@ -58,6 +59,7 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
 fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
     val idle = state.transport == Transport.Idle && !state.exporting
     var saving by remember { mutableStateOf(false) }
+    var about by remember { mutableStateOf(false) }
     val context = LocalContext.current
     LaunchedEffect(state.share) {
         state.share?.let {
@@ -77,12 +79,14 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
             ) { Text(if (state.exporting) "Mixing…" else "Share") }
         }
         // Which build this is (PR number or main, and commit), for phone testing.
+        // Tapping it opens About, which holds the sound credits.
         Text(
-            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME}",
+            "Build: ${BuildConfig.BUILD_LABEL} · v${BuildConfig.VERSION_NAME} · About",
             color = TextDim, fontSize = FontSizes.small,
-            modifier = Modifier.padding(horizontal = Spacing.s),
+            modifier = Modifier.clickable { about = true }.padding(horizontal = Spacing.s, vertical = Spacing.xs),
         )
     }
+    if (about) AboutDialog(onDismiss = { about = false })
     if (saving) {
         NameDialog(
             title = "Save idea",
@@ -163,5 +167,27 @@ private fun NameDialog(title: String, initial: String, onDone: (String) -> Unit,
         },
         confirmButton = { TextButton(onClick = done, enabled = text.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * About: version and the credits the sample licences ask for. The piano is
+ * CC BY 3.0 and the drum grooves CC BY 4.0, so these must stay reachable here.
+ */
+@Composable
+private fun AboutDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("About Riffley") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_LABEL})", color = TextDim, fontSize = FontSizes.small)
+                Text("Sounds", fontWeight = FontWeight.Bold)
+                Text(SOUND_CREDITS, fontSize = FontSizes.small)
+                Text("Drums", fontWeight = FontWeight.Bold)
+                Text(DRUM_CREDITS, fontSize = FontSizes.small)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
