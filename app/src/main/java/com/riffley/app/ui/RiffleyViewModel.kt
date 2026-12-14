@@ -1808,7 +1808,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             setPartNotes(existing, notes, "Undo bass", undoMeta)
             existing
         } else {
-            addNotePart(Sound.Bass, notes, "Undo bass track", undoMeta)
+            // New bass tracks start on Soft bass (no string rattle); any sound can be picked on the track.
+            addNotePart(Sound.SoftBass, notes, "Undo bass track", undoMeta)
         }
         if (part < 0) {
             _state.update { it.copy(message = "There's no room for another track. Remove one to add the bass.") }
