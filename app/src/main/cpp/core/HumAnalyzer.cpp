@@ -15,6 +15,11 @@ constexpr int kHop = 160;     // 10 ms
 constexpr int kWindow = 512;  // YIN integration window (32 ms)
 constexpr int kMinTau = kRate / 1100;  // highest pitch ~1100 Hz
 constexpr int kMaxTau = kRate / 65;    // lowest pitch ~65 Hz
+// A note counts as voice only if it is at least as loud (energy, median over
+// the note) as the guitar estimated to be left over after echo removal. That
+// estimate leans high, so notes that are only the guitar come out well
+// below 1 (about 0.6 at most in the tests) and a hum over it above 1.5.
+constexpr float kVoiceOverGuitar = 1.0f;
 
 // Windowed-sinc low-pass, cutoff as a fraction of the sample rate.
 std::vector<float> lowpassKernel(int taps, double cutoff) {
@@ -116,13 +121,27 @@ int findDelay(const std::vector<float>& mic, const std::vector<float>& ref) {
 
 float median(std::vector<float> v);
 
+constexpr int kTaps = 640;  // echo canceller: 40 ms of echo path
+constexpr int kPre = 48;    // ... starting 3 ms before the bulk delay, for safety
+
+// Energy of the playback that can be echoing into mic[from, to): the bulk
+// delay plus the room tail. `ref` must cover the whole range or be padded.
+double echoingEnergy(const std::vector<float>& ref, int64_t from, int64_t to, int delay) {
+    double e = 0.0;
+    const int64_t n = static_cast<int64_t>(ref.size());
+    for (int64_t i = std::max<int64_t>(0, from - delay - (kTaps - kPre)); i < std::min(n, to - delay + kPre); ++i) {
+        e += static_cast<double>(ref[static_cast<size_t>(i)]) * ref[static_cast<size_t>(i)];
+    }
+    return e;
+}
+
 // Normalised LMS echo canceller. The filter covers the echo path from
 // (delay - pre) samples onwards, so it handles the room as well as the
-// speaker and mic. Returns mic minus the estimated echo.
+// speaker and mic. Returns mic minus the estimated echo. `leftoverGain` is
+// how much guitar is still there: leftover energy over echoingEnergy, in
+// stretches where the mic heard the playback alone.
 std::vector<float> cancelEcho(const std::vector<float>& mic, const std::vector<float>& ref, int delay,
-                              float& reductionDb) {
-    constexpr int kTaps = 640;  // 40 ms of echo path
-    constexpr int kPre = 48;    // 3 ms before the bulk delay, for safety
+                              float& reductionDb, float& leftoverGain) {
     const int64_t n = static_cast<int64_t>(mic.size());
 
     // Zero-padded copy of ref so the inner loops need no bounds checks:
@@ -144,11 +163,7 @@ std::vector<float> cancelEcho(const std::vector<float>& mic, const std::vector<f
     for (int64_t b = 0; b < blocks; ++b) {
         const int64_t from = b * kBlock, to = std::min(n, from + kBlock);
         for (int64_t i = from; i < to; ++i) em[static_cast<size_t>(b)] += mic[static_cast<size_t>(i)] * mic[static_cast<size_t>(i)];
-        // Playback that can be echoing in this block: the bulk delay plus the room tail.
-        for (int64_t i = from - delay - (kTaps - kPre); i < to - delay + kPre; ++i) {
-            const float v = padded[static_cast<size_t>(pad + i)];
-            er[static_cast<size_t>(b)] += static_cast<double>(v) * v;
-        }
+        er[static_cast<size_t>(b)] = echoingEnergy(ref, from, to, delay);
         maxEr = std::max(maxEr, er[static_cast<size_t>(b)]);
     }
     std::vector<double> ratios;
@@ -188,15 +203,21 @@ std::vector<float> cancelEcho(const std::vector<float>& mic, const std::vector<f
     runPass(0.0f);
 
     // How much quieter the echo got: median over the echo-alone blocks.
-    std::vector<float> db;
+    std::vector<float> db, leftover;
     for (int64_t b = 0; b < blocks; ++b) {
         if (!adapt[static_cast<size_t>(b)]) continue;
         const int64_t from = b * kBlock, to = std::min(n, from + kBlock);
         double ee = 0.0;
         for (int64_t i = from; i < to; ++i) ee += out[static_cast<size_t>(i)] * out[static_cast<size_t>(i)];
         if (ee > 0) db.push_back(static_cast<float>(10.0 * std::log10(em[static_cast<size_t>(b)] / ee)));
+        leftover.push_back(static_cast<float>(ee / er[static_cast<size_t>(b)]));
     }
     reductionDb = median(db);
+    // The louder half of the leftover, so the gate below errs towards guitar.
+    if (!leftover.empty()) {
+        std::sort(leftover.begin(), leftover.end());
+        leftoverGain = leftover[leftover.size() * 3 / 4];
+    }
     return out;
 }
 
@@ -315,6 +336,14 @@ std::vector<HumNote> segment(const std::vector<float>& pitch, double frameSecond
 
 }  // namespace
 
+bool guitarCreptIn(const std::vector<HumNote>& notes, bool echoCancelled, float echoReductionDb) {
+    if (notes.empty()) return false;
+    if (echoCancelled && echoReductionDb < kWeakRemovalDb) return true;
+    const auto blips = std::count_if(notes.begin(), notes.end(),
+                                     [](const HumNote& n) { return n.end - n.start < kBlipSeconds; });
+    return blips >= kMinBlips && blips >= kBlipShare * static_cast<double>(notes.size());
+}
+
 // How common each melodic interval (0..12 semitones) is in a hummed line,
 // roughly: mostly steps, fewer leaps, an octave rarely. Shared with the tests.
 const float kIntervalOdds[13] = {0.12f, 0.18f, 0.22f, 0.10f, 0.08f, 0.08f, 0.01f,
@@ -386,6 +415,59 @@ void foldOctaves(std::vector<HumNote>& notes) {
     notes = joined;
 }
 
+// Drops the notes that are the guitar, not the voice:
+// - a note no louder than the guitar left over after echo removal. A hum
+//   normally sits well above that leftover, so clean hums lose nothing.
+// - if the guitar crept in (see guitarCreptIn), the short blips it leaves.
+// A held hummed note the guitar cut in two is joined up again.
+static void removeGuitar(std::vector<HumNote>& notes, const std::vector<float>& overGuitar, double offset,
+                         HumAnalysis& result) {
+    const size_t frames = overGuitar.size();
+    auto ratioOf = [&](const HumNote& n) {
+        if (!result.echoCancelled) return 1e6f;
+        const double first = (n.start - offset) / result.frameSeconds + 0.5;
+        const size_t from = static_cast<size_t>(std::max(0.0, first));
+        const size_t to = std::min(frames, static_cast<size_t>(std::max(0.0, first + (n.end - n.start) / result.frameSeconds)));
+        if (to <= from) return 1e6f;
+        return median(std::vector<float>(overGuitar.begin() + static_cast<long>(from), overGuitar.begin() + static_cast<long>(to)));
+    };
+    std::vector<char> quiet(notes.size(), 0);
+    bool anyQuiet = false, anyHeldVoice = false;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        quiet[i] = ratioOf(notes[i]) < kVoiceOverGuitar;
+        anyQuiet = anyQuiet || quiet[i];
+        anyHeldVoice = anyHeldVoice || (!quiet[i] && notes[i].end - notes[i].start >= kBlipSeconds);
+    }
+    const bool crept = anyQuiet || guitarCreptIn(notes, result.echoCancelled, result.echoReductionDb);
+    // Never throw away a whole line of short notes just for being short.
+    const bool dropBlips = crept && anyHeldVoice;
+
+    std::vector<HumNote> kept;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        const HumNote& n = notes[i];
+        if (quiet[i] || (dropBlips && n.end - n.start < kBlipSeconds)) {
+            result.guitarBleed = true;
+            // The guitar cut into the note before: the next one may be its other half.
+            if (!kept.empty()) kept.back().cutByGuitar = true;
+            continue;
+        }
+        if (!kept.empty()) {
+            HumNote& last = kept.back();
+            const double gap = n.start - last.end;
+            if (std::fabs(n.pitch - last.pitch) < 0.5f && (gap < 0.06 || (last.cutByGuitar && gap < 0.4))) {
+                const double a = last.end - last.start, b = n.end - n.start;
+                last.pitch = static_cast<float>((last.pitch * a + n.pitch * b) / (a + b));
+                last.end = n.end;
+                last.cutByGuitar = false;
+                continue;
+            }
+        }
+        kept.push_back(n);
+        kept.back().cutByGuitar = false;
+    }
+    notes = kept;
+}
+
 HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& reference, int sampleRate,
                        const HumOptions& options) {
     HumAnalysis result;
@@ -398,11 +480,13 @@ HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& 
     ref16.resize(mic16.size(), 0.0f);
 
     std::vector<float> clean16 = mic16;
+    int delay = 0;
+    float leftoverGain = 0.0f;
     const double refEnergy = energy(ref16, 0, ref16.size());
     if (options.cancelEcho && refEnergy > 1e-6 * ref16.size()) {
-        const int delay = findDelay(mic16, ref16);
+        delay = findDelay(mic16, ref16);
         result.delayMs = delay * 1000.0f / kRate;
-        clean16 = cancelEcho(mic16, ref16, delay, result.echoReductionDb);
+        clean16 = cancelEcho(mic16, ref16, delay, result.echoReductionDb, leftoverGain);
         result.echoCancelled = true;
     }
 
@@ -417,6 +501,18 @@ HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& 
         loudest = std::max(loudest, rms[f]);
     }
     const float gate = std::max(1e-3f, loudest * std::pow(10.0f, -options.silenceDb / 20.0f));
+    // How much louder each frame is than the guitar still left after echo
+    // removal (energy ratio; 0 = no estimate).
+    std::vector<float> overGuitar(frames, 0.0f);
+    if (result.echoCancelled && leftoverGain > 0.0f) {
+        for (size_t f = 0; f < frames; ++f) {
+            const int64_t from = static_cast<int64_t>(f * kHop), to = from + kWindow;
+            const double leftover = leftoverGain * echoingEnergy(ref16, from, to, delay);
+            const double e = energy(clean16, f * kHop, f * kHop + kWindow);
+            overGuitar[f] = leftover > 0 ? static_cast<float>(std::min(1e6, e / leftover)) : 1e6f;
+        }
+    }
+
     result.pitchTrack.assign(frames, 0.0f);
     std::vector<float> scratch;
     for (size_t f = 0; f < frames; ++f) {
@@ -439,6 +535,7 @@ HumAnalysis analyzeHum(const std::vector<float>& mic, const std::vector<float>& 
     // A frame's pitch belongs to the middle of its window.
     const double offset = 0.5 * kWindow / kRate;
     result.notes = segment(result.pitchTrack, result.frameSeconds, offset - 0.5 * result.frameSeconds);
+    removeGuitar(result.notes, overGuitar, offset, result);
     foldOctaves(result.notes);
 
     result.cleaned = interpolate(clean16, factor, mic.size());

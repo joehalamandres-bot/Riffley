@@ -8,7 +8,7 @@
 namespace riffley {
 
 EngineCore::EngineCore() {
-    mMetronome.setSampleRate(mSampleRate);
+    setSampleRate(mSampleRate);
     mPads.setKit(&mKit);
     for (DrumTrack& d : mDrumTracks) d.setKit(&mKit);
     auto setup = [this](Instrument i, bool sustains, float release) {
@@ -20,11 +20,42 @@ EngineCore::EngineCore() {
     setup(Instrument::Strings, true, 0.35f);
     setup(Instrument::SampledBass, false, 0.08f);
     setup(Instrument::Guitar, false, 0.2f);
+    setup(Instrument::SoftBass, false, 0.1f);
+    setup(Instrument::UprightBass, false, 0.15f);
+    setup(Instrument::SynthBass, true, 0.08f);  // a steady tone: loops while held
 }
 
 void EngineCore::setSampleRate(int sampleRate) {
     mSampleRate = sampleRate > 0 ? sampleRate : 48000;
     mMetronome.setSampleRate(mSampleRate);
+    for (TrackFx& f : mFx) f.setSampleRate(mSampleRate);
+    for (int i = 0; i < kReverbTypes; ++i) {
+        mReverbs[static_cast<size_t>(i)].setType(static_cast<ReverbType>(i));
+        mReverbs[static_cast<size_t>(i)].setSampleRate(mSampleRate);
+    }
+    for (int i = 0; i < kEchoTypes; ++i) {
+        mEchoes[static_cast<size_t>(i)].setType(static_cast<EchoType>(i));
+        mEchoes[static_cast<size_t>(i)].setSampleRate(mSampleRate);
+    }
+    // Long enough for the longest tail (hall reverb, quarter-note echo at 40 bpm).
+    mBusTailFrames = 10 * static_cast<int64_t>(mSampleRate);
+    mLimiter.setSampleRate(mSampleRate);
+    resetEffects();
+}
+
+void EngineCore::resetEffects() {
+    for (TrackFx& f : mFx) f.reset();
+    for (Reverb& r : mReverbs) r.reset();
+    for (Echo& e : mEchoes) e.reset();
+    mReverbIdle.fill(mBusTailFrames);
+    mEchoIdle.fill(mBusTailFrames);
+    mLimiter.reset();
+    mFxTailFrames = 0;
+    setEchoTempo(Metronome::framesPerBeat(mSampleRate, mBpm.load()));
+}
+
+void EngineCore::setEchoTempo(double framesPerBeat) {
+    for (Echo& e : mEchoes) e.setTempo(framesPerBeat);
 }
 
 void EngineCore::setAudioRunning(bool running) { mAudioRunning.store(running); }
@@ -52,6 +83,17 @@ void EngineCore::post(Command command) {
 
 void EngineCore::stop() { post(Command::Stop); }
 
+void EngineCore::waitForOneBlock() {
+    if (!mAudioRunning.load()) return;
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(500);
+    const int64_t seen = mBlocksRendered.load();
+    while (mBlocksRendered.load() == seen) {
+        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+}
+
 void EngineCore::stopAndWait() {
     stop();
     if (!mAudioRunning.load()) return;
@@ -62,11 +104,7 @@ void EngineCore::stopAndWait() {
         std::this_thread::sleep_for(milliseconds(1));
     }
     // A block that began before the stop may still be running: wait for it.
-    const int64_t seen = mBlocksRendered.load();
-    while (mBlocksRendered.load() == seen) {
-        if (steady_clock::now() > deadline || !mAudioRunning.load()) break;
-        std::this_thread::sleep_for(milliseconds(1));
-    }
+    waitForOneBlock();
     if (mState.load() != TransportState::Idle) {
         // The audio thread is stuck or gone; take over.
         mPending.store(Command::None);
@@ -93,10 +131,12 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
     return true;
 }
 
-bool EngineCore::startPlayback() {
+bool EngineCore::startPlayback(int64_t fromFrame) {
     stopAndWait();
-    mSongStart.store(0);
-    if (songLengthFrames() <= 0) return false;
+    const int64_t length = songLengthFrames();
+    if (length <= 0) return false;
+    // Play from a tapped spot; a spot at or past the end plays from the top.
+    mSongStart.store(fromFrame > 0 && fromFrame < length ? fromFrame : 0);
     post(Command::Play);
     return true;
 }
@@ -147,6 +187,8 @@ void EngineCore::applyCommand(Command command) {
     mStopAtFrame = -1;
     for (NoteTrack& n : mNoteTracks) n.reset();
     for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    setEchoTempo(mRunFramesPerBeat);
     switch (command) {
         case Command::CountIn: {
             const int64_t countIn = std::llround(mCountInBars.load() * mRunBeatsPerBar * mRunFramesPerBeat);
@@ -162,7 +204,7 @@ void EngineCore::applyCommand(Command command) {
         case Command::Play:
             mCountInFrames.store(0);
             // Let the last note ring a moment before stopping.
-            mStopAtFrame = songLengthFrames() + mSampleRate / 2;
+            mStopAtFrame = songLengthFrames() - mSongStart.load() + mSampleRate / 2;
             setStateFromAudio(TransportState::Playing);
             break;
         case Command::Click:
@@ -188,6 +230,13 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         mRecentEnd.store(end + static_cast<uint32_t>(inputFrames), std::memory_order_release);
     }
 
+    if (mOffline.load(std::memory_order_acquire)) {
+        // bounce() owns the tracks and effects: play nothing until it is done.
+        std::fill(output, output + static_cast<size_t>(outputFrames) * static_cast<size_t>(channels), 0.0f);
+        mBlocksRendered.fetch_add(1, std::memory_order_release);
+        return;
+    }
+
     TransportState state = mState.load(std::memory_order_relaxed);
     if (state == TransportState::ClickOnly) {
         // Follow tempo changes live while just listening to the click.
@@ -206,7 +255,6 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
 
     for (int i = 0; i < outputFrames; ++i) {
         bool click = false;
-        float mix = 0.0f;
         switch (state) {
             case TransportState::Idle:
                 break;
@@ -221,40 +269,39 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
                 click = mClickWhilePlaying.load(std::memory_order_relaxed);
                 break;
         }
+        float left = 0.0f, right = 0.0f;
         // Continuing a song (songStart > 0): the count-in plays the bars before.
         if (state == TransportState::Recording || state == TransportState::Playing ||
             (state == TransportState::CountIn && songStart > 0)) {
             const int64_t songFrame = frame - countIn + songStart;
-            for (int t = 0; t < kMaxTracks; ++t) {
-                // Never play back what we are recording (the old take does play before it).
-                if (t == armed && songFrame >= songStart) continue;
-                const Track& track = mTracks[static_cast<size_t>(t)];
-                if (!track.muted.load(std::memory_order_relaxed)) {
-                    mix += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
-                }
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                NoteTrack& notes = mNoteTracks[static_cast<size_t>(t)];
-                if (notes.muted.load(std::memory_order_relaxed)) continue;
-                mix += notes.render(songFrame);
-            }
-            for (int t = 0; t < kMaxTracks; ++t) {
-                if (t == armed && songFrame >= songStart) continue;
-                DrumTrack& drums = mDrumTracks[static_cast<size_t>(t)];
-                if (drums.empty()) continue;
-                const float d = drums.render(songFrame, true);
-                if (!drums.muted.load(std::memory_order_relaxed)) mix += d;
-            }
+            // Never play back what we are recording (the old take does play before it).
+            mixSongFrame(songFrame, songFrame >= songStart ? armed : -1, left, right);
+            mFxTailFrames = 5 * static_cast<int64_t>(mSampleRate);
+        } else if (mFxTailFrames > 0) {
+            // Stopped: let the reverb and echo ring out instead of cutting them.
+            --mFxTailFrames;
+            mixBuses(nullptr, nullptr, left, right);
+            mLimiter.process(left, right);
         }
-        mix += mPads.render(-1, false);
-        if (click) mix += clickVolume * mMetronome.sampleAt(frame, mRunFramesPerBeat, mRunBeatsPerBar);
+        float mono = mPads.render(-1, false);
+        // Playing from a spot mid-song keeps the click on the song's beats.
+        if (click) {
+            const int64_t clickFrame = state == TransportState::Playing ? frame + songStart : frame;
+            mono += clickVolume * mMetronome.sampleAt(clickFrame, mRunFramesPerBeat, mRunBeatsPerBar);
+        }
 
-        mix = std::clamp(mix, -1.0f, 1.0f);
+        left = std::clamp(left + mono, -1.0f, 1.0f);
+        right = std::clamp(right + mono, -1.0f, 1.0f);
         if (state == TransportState::Recording && captureReference) {
-            mTracks[static_cast<size_t>(armed)].writeReference(mix);
+            mTracks[static_cast<size_t>(armed)].writeReference(0.5f * (left + right));
         }
-        for (int c = 0; c < channels; ++c) output[i * channels + c] = mix;
+        if (channels == 1) {
+            output[i] = 0.5f * (left + right);
+        } else {
+            output[i * channels] = left;
+            output[i * channels + 1] = right;
+            for (int c = 2; c < channels; ++c) output[i * channels + c] = 0.5f * (left + right);
+        }
 
         if (state != TransportState::Idle) ++frame;
         if (state == TransportState::CountIn && frame >= countIn) {
@@ -291,6 +338,93 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
     mBlocksRendered.fetch_add(1, std::memory_order_release);
 }
 
+void EngineCore::mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right) {
+    left = right = 0.0f;
+    float reverbIn[kReverbTypes] = {}, echoIn[kEchoTypes] = {};
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t == skipTrack) continue;
+        const size_t i = static_cast<size_t>(t);
+        float x = 0.0f;
+        const Track& track = mTracks[i];
+        if (!track.muted.load(std::memory_order_relaxed)) {
+            x += track.sampleAt(songFrame) * track.gain.load(std::memory_order_relaxed);
+        }
+        NoteTrack& notes = mNoteTracks[i];
+        if (!notes.muted.load(std::memory_order_relaxed)) x += notes.render(songFrame);
+        DrumTrack& drums = mDrumTracks[i];
+        if (!drums.empty()) {
+            // Drums always render (to keep their voices in time) and are dropped when muted.
+            const float d = drums.render(songFrame, true);
+            if (!drums.muted.load(std::memory_order_relaxed)) x += d;
+        }
+        mFx[i].process(x, left, right, reverbIn, echoIn);
+    }
+    mixBuses(reverbIn, echoIn, left, right);
+    mLimiter.process(left, right);
+}
+
+void EngineCore::mixBuses(const float* reverbIn, const float* echoIn, float& left, float& right) {
+    // A bus with no input for longer than its tail is silent: skip its maths.
+    auto run = [this](auto& bus, int64_t& idle, float in, float& l, float& r) {
+        if (in != 0.0f) idle = 0;
+        else if (idle >= mBusTailFrames) return;
+        else ++idle;
+        bus.process(in, l, r);
+    };
+    for (size_t i = 0; i < mReverbs.size(); ++i) run(mReverbs[i], mReverbIdle[i], reverbIn ? reverbIn[i] : 0.0f, left, right);
+    for (size_t i = 0; i < mEchoes.size(); ++i) run(mEchoes[i], mEchoIdle[i], echoIn ? echoIn[i] : 0.0f, left, right);
+}
+
+std::vector<float> EngineCore::bounce(double tailSeconds) {
+    stopAndWait();
+    const int64_t length = songLengthFrames();
+    if (length <= 0) return {};
+    const int64_t total = length + static_cast<int64_t>(std::max(0.0, tailSeconds) * mSampleRate);
+    // The audio thread may still be ringing out reverb and echo after a stop.
+    // Take the effects away from it (it plays silence while mOffline is set)
+    // and wait for the block it may be in the middle of.
+    mOffline.store(true, std::memory_order_release);
+    waitForOneBlock();
+    // Render as Play does from the top: fresh voices, fresh effect tails.
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    std::vector<float> out(static_cast<size_t>(total) * 2);
+    float peak = 0.0f;
+    for (int64_t f = 0; f < total; ++f) {
+        float left = 0.0f, right = 0.0f;
+        mixSongFrame(f, -1, left, right);
+        out[static_cast<size_t>(f) * 2] = left;
+        out[static_cast<size_t>(f) * 2 + 1] = right;
+        peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
+    }
+    for (NoteTrack& n : mNoteTracks) n.reset();
+    for (DrumTrack& d : mDrumTracks) d.reset();
+    resetEffects();
+    mOffline.store(false, std::memory_order_release);
+
+    // Playback clips at full scale; a file can do better and turn it down.
+    constexpr float kCeiling = 0.97f;  // about -0.3 dBFS
+    if (peak > kCeiling) {
+        const float g = kCeiling / peak;
+        for (float& v : out) v *= g;
+    }
+    // Drop the silent end of the tail, keep a short fade so it never clicks.
+    auto silent = [&out](int64_t f) {
+        return std::fabs(out[static_cast<size_t>(f) * 2]) < 1e-4f && std::fabs(out[static_cast<size_t>(f) * 2 + 1]) < 1e-4f;
+    };
+    int64_t end = total;
+    while (end > length && silent(end - 1)) --end;
+    out.resize(static_cast<size_t>(end) * 2);
+    const int64_t fade = std::min<int64_t>(end, mSampleRate / 100);  // 10 ms
+    for (int64_t i = 0; i < fade; ++i) {
+        const float g = static_cast<float>(i) / static_cast<float>(fade);
+        out[static_cast<size_t>(end - 1 - i) * 2] *= g;
+        out[static_cast<size_t>(end - 1 - i) * 2 + 1] *= g;
+    }
+    return out;
+}
+
 std::vector<float> EngineCore::recentInput(int frames) const {
     frames = std::clamp(frames, 0, kRecentFrames);
     const uint32_t end = mRecentEnd.load(std::memory_order_acquire);
@@ -317,7 +451,9 @@ EngineStatus EngineCore::status() {
     const double fpb = Metronome::framesPerBeat(mSampleRate, mBpm.load());
     if (s.state != TransportState::Idle) {
         const int64_t heard = transport - mOutputLatencyFrames.load();
-        s.beat = heard < 0 ? -1 : Metronome::beatAt(heard, fpb);
+        // Playing from a spot mid-song counts beats (and so bars) from the song's start.
+        const int64_t beatFrame = heard + (s.state == TransportState::Playing ? mSongStart.load() : 0);
+        s.beat = beatFrame < 0 ? -1 : Metronome::beatAt(beatFrame, fpb);
         s.songFrame = heard - countIn + mSongStart.load();
     }
     s.countInBeats = static_cast<int>(std::llround(static_cast<double>(countIn) / fpb));

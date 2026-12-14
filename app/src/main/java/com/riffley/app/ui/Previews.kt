@@ -12,6 +12,7 @@ import kotlin.math.sin
 object NoOpActions : RecorderActions {
     override fun onRecordPressed() {}
     override fun onPlayPressed() {}
+    override fun setPlayFrom(seconds: Double) {}
     override fun onMetronomePressed() {}
     override fun toggleMute(lane: com.riffley.app.data.Lane) {}
     override fun openDrumFinder() {}
@@ -21,11 +22,14 @@ object NoOpActions : RecorderActions {
     override fun tapDrum(pad: com.riffley.app.data.DrumPad) {}
     override fun clearDrumTaps() {}
     override fun auditionGroove(id: Int) {}
+    override fun browseDrumStyle(style: String) {}
     override fun useGroove(id: Int) {}
     override fun closeDrumFinder() {}
     override fun removeDrums() {}
     override fun toggleSolo(lane: com.riffley.app.data.Lane) {}
     override fun setVolume(lane: com.riffley.app.data.Lane, volume: Float) {}
+    override fun setEffects(lane: com.riffley.app.data.Lane, fx: com.riffley.app.data.TrackFx) {}
+    override fun resetEffects(lane: com.riffley.app.data.Lane) {}
     override fun setBpm(bpm: Int) {}
     override fun nudgeBpm(delta: Int) {}
     override fun tapTempo(nowMillis: Long) {}
@@ -38,13 +42,20 @@ object NoOpActions : RecorderActions {
     override fun setLatencyOffset(ms: Int) {}
     override fun setMicGain(db: Int) {}
     override fun deleteTake() {}
+    override fun deleteBars(fromBar: Int, toBar: Int) {}
     override fun trimAt(seconds: Double) {}
     override fun undoTrim() {}
     override fun undo() {}
     override fun arm(lane: com.riffley.app.data.Lane) {}
-    override fun updateHum(change: (HumSettings) -> HumSettings) {}
-    override fun guessKey() {}
-    override fun deleteHum() {}
+    override fun addPart(sound: com.riffley.app.data.Sound): Int = -1
+    override fun removeEmptyPart(part: Int) {}
+    override fun updateHum(part: Int, change: (HumSettings) -> HumSettings) {}
+    override fun guessKey(part: Int) {}
+    override fun deleteHum(part: Int) {}
+    override fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote) {}
+    override fun deleteNote(part: Int, index: Int) {}
+    override fun evenNoteVelocities(part: Int) {}
+    override fun quantizeNotes(part: Int, beats: Double) {}
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}
@@ -54,7 +65,22 @@ object NoOpActions : RecorderActions {
     override fun openIdea(id: String) {}
     override fun renameIdea(id: String, name: String) {}
     override fun deleteIdea(id: String) {}
+    override fun shareIdea() {}
+    override fun shareOpened() {}
     override fun dismissMessage() {}
+    override fun setTuning(tuning: com.riffley.app.data.GuitarTuning) {}
+    override fun setDetune(semitones: Int) {}
+    override fun setCapo(fret: Int) {}
+    override fun findChords() {}
+    override fun setChord(span: Int, chord: com.riffley.app.data.Chord?) {}
+    override fun splitChord(span: Int) {}
+    override fun joinChord(span: Int) {}
+    override fun setBassStyle(style: com.riffley.app.data.BassStyle) {}
+    override fun writeBass() {}
+    override fun resetChordLearning() {}
+    override fun confirmChart() {}
+    override fun setCollectTestTakes(on: Boolean) {}
+    override fun deleteTestTakes() {}
 }
 
 /** Example states to design against, without a phone or the audio engine. */

@@ -7,8 +7,19 @@ import kotlin.math.roundToInt
 /** A note as it was hummed: exact times and pitch with cents. */
 data class HumNote(val start: Double, val end: Double, val pitch: Float)
 
-/** A note ready to play: snapped to the key and the grid. */
-data class PlayedNote(val start: Double, val end: Double, val midi: Int)
+/**
+ * A note ready to play: snapped to the key and the grid. [velocity] (0..1) is
+ * how hard it is played; every note starts at [DEFAULT_VELOCITY] and only
+ * changes when picked and set by hand.
+ */
+data class PlayedNote(val start: Double, val end: Double, val midi: Int, val velocity: Float = DEFAULT_VELOCITY) {
+    companion object {
+        /** The level every note is played at unless set by hand (the engine's own default). */
+        const val DEFAULT_VELOCITY = 0.8f
+        /** The softest a note can be set to: quieter still is better done by deleting it. */
+        const val MIN_VELOCITY = 0.1f
+    }
+}
 
 enum class Scale(val label: String, val degrees: Set<Int>) {
     Major("Major", setOf(0, 2, 4, 5, 7, 9, 11)),
@@ -22,6 +33,9 @@ fun noteName(midi: Int): String = NOTE_NAMES[((midi % 12) + 12) % 12] + (floor(m
 
 /** Quantize choices, in beats (0 = off). */
 val QUANTIZE_OPTIONS = listOf(0.0 to "Off", 1.0 to "1/4", 0.5 to "1/8", 0.25 to "1/16")
+
+/** Note lengths the Quantize button offers, in beats. Dragged notes snap to the chosen one. */
+val QUANTIZE_LENGTHS = listOf(1.0 to "1/4", 0.5 to "1/8", 0.25 to "1/16", 0.125 to "1/32")
 
 /**
  * Turns hummed notes into playable ones: pitch locked to the nearest note of
@@ -76,6 +90,41 @@ object NoteShaper {
         return out
     }
 
+    /**
+     * Snaps already-made notes to a grid of [quantizeBeats] beats (the Quantize
+     * button on edited notes). A note that would collapse keeps one grid step.
+     */
+    fun quantize(notes: List<PlayedNote>, quantizeBeats: Double, bpm: Int): List<PlayedNote> {
+        if (quantizeBeats <= 0 || bpm <= 0) return notes
+        val grid = quantizeBeats * 60.0 / bpm
+        return notes.map { n ->
+            val start = ((n.start / grid).roundToInt() * grid).coerceAtLeast(0.0)
+            var end = (n.end / grid).roundToInt() * grid
+            if (end <= start) end = start + grid
+            n.copy(start = start, end = end)
+        }.sortedBy { it.start }
+    }
+
+    /**
+     * Edited notes moved into a new key. A note still at the pitch the hum gave
+     * it (in the old key) is snapped again from the hum's own pitch, so moving
+     * key and back gives the same notes; a note changed by hand goes to the
+     * nearest note of the new key. [octaveShift] is the track's current shift.
+     */
+    fun rekey(
+        notes: List<PlayedNote>, hum: List<HumNote>?, octaveShift: Int,
+        fromRoot: Int, fromScale: Scale, toRoot: Int, toScale: Scale,
+    ): List<PlayedNote> = notes.map { n ->
+        val source = hum?.maxByOrNull { minOf(it.end, n.end) - maxOf(it.start, n.start) }
+            ?.takeIf { minOf(it.end, n.end) > maxOf(it.start, n.start) }
+        val fromHum = source != null && snap(source.pitch, fromRoot, fromScale) + 12 * octaveShift == n.midi
+        n.copy(midi = if (fromHum) snap(source!!.pitch, toRoot, toScale) + 12 * octaveShift else snap(n.midi.toFloat(), toRoot, toScale))
+    }
+
+    /** Edited notes moved into a new key: each note goes to the nearest note of the key. */
+    fun snapToKey(notes: List<PlayedNote>, keyRoot: Int, scale: Scale): List<PlayedNote> =
+        notes.map { it.copy(midi = snap(it.midi.toFloat(), keyRoot, scale)) }
+
     /** Best-fitting major or minor key for the notes, weighting by length. Returns (root, scale). */
     fun guessKey(notes: List<HumNote>): Pair<Int, Scale> {
         if (notes.isEmpty()) return 0 to Scale.Major
@@ -98,14 +147,18 @@ object NoteShaper {
         return best
     }
 
-    /** Flattens notes for the native engine: (start, end, midi) triples. */
+    /** Flattens notes for the native engine: (start, end, midi, velocity) per note. */
     fun toEngine(notes: List<PlayedNote>): FloatArray {
-        val out = FloatArray(notes.size * 3)
+        val out = FloatArray(notes.size * ENGINE_STRIDE)
         notes.forEachIndexed { i, n ->
-            out[i * 3] = n.start.toFloat()
-            out[i * 3 + 1] = n.end.toFloat()
-            out[i * 3 + 2] = n.midi.toFloat()
+            out[i * ENGINE_STRIDE] = n.start.toFloat()
+            out[i * ENGINE_STRIDE + 1] = n.end.toFloat()
+            out[i * ENGINE_STRIDE + 2] = n.midi.toFloat()
+            out[i * ENGINE_STRIDE + 3] = n.velocity
         }
         return out
     }
+
+    /** Floats per note in [toEngine]'s array. */
+    const val ENGINE_STRIDE = 4
 }

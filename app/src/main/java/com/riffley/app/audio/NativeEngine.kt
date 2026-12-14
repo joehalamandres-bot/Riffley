@@ -1,5 +1,7 @@
 package com.riffley.app.audio
 
+import com.riffley.app.data.ChordChart
+import com.riffley.app.data.DetectedChords
 import com.riffley.app.data.HumNote
 
 /** Transport states, matching riffley::TransportState in the native engine. */
@@ -72,7 +74,7 @@ class NativeEngine {
         /** Where in the song the take starts; later than 0 continues the song (see [spliceTake]). */
         songStartFrame: Long = 0,
     ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame, songStartFrame)
-    fun startPlayback(): Boolean = nativeStartPlayback(handle)
+    fun startPlayback(fromFrame: Long = 0): Boolean = nativeStartPlayback(handle, fromFrame)
     fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
     fun stopTransport() = nativeStopTransport(handle)
 
@@ -109,6 +111,8 @@ class NativeEngine {
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
+    /** Takes song frames [start, end) out of a track; later audio moves earlier. Stops the transport. */
+    fun deleteFrames(track: Int, start: Long, end: Long) = nativeDeleteFrames(handle, track, start, end)
     /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
     fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
         nativeSpliceTake(handle, track, oldPath, startFrame, outPath)
@@ -119,7 +123,7 @@ class NativeEngine {
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
-    /** One recorded note of a sampled instrument (engine index 3+). Stops the transport. */
+    /** One recorded note of a sampled instrument (engine index 3+). Safe while playing. */
     fun loadInstrumentZone(instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray) =
         nativeLoadInstrumentZone(handle, instrument, layer, root, sourceRate, samples)
 
@@ -133,15 +137,30 @@ class NativeEngine {
     /** Where in the song the listener is right now, in seconds. */
     fun heardSongSeconds(): Double = nativeHeardSongSeconds(handle)
 
+    /**
+     * The whole song mixed down for export, as Play sounds without the click
+     * (mute, solo and volumes apply), plus [tailSeconds] for the last notes to
+     * ring. Interleaved stereo 16-bit at the engine's sample rate; empty when
+     * there is nothing to play. Stops the transport and takes a moment: call
+     * off the main thread.
+     */
+    fun bounce(tailSeconds: Double = 8.0): ShortArray = nativeBounce(handle, tailSeconds)
+
     /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
         nativeSetTrackGain(handle, track, audioGain, notesGain)
+
+    /** A track's effects (TrackFx.toEngine order). Live; also used by the export render. */
+    fun setTrackFx(track: Int, values: FloatArray) = nativeSetTrackFx(handle, track, values)
 
     /**
      * Notes as (start s, end s, MIDI pitch) triples. Overlapping notes (chords)
      * need a sampled instrument. Stops the transport.
      */
     fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
+
+    /** Like [setNotes] but while playing: the track switches to these notes and sound at once, no stop. */
+    fun queueNotes(track: Int, notes: FloatArray, instrument: Int) = nativeQueueNotes(handle, track, notes, instrument)
 
     /**
      * Removes the playback from the hum take on [rawTrack], puts the cleaned
@@ -162,6 +181,15 @@ class NativeEngine {
             echoCancelled = a[4] > 0.5f,
         )
     }
+
+    /**
+     * The chords of [track] (the part that plays), one per beat from bar 1.
+     * [drones]: open-string pitch classes of an open tuning. [examples]: what
+     * the player taught it (ChordLearning.forDetector). Takes a second or
+     * two: call off the main thread.
+     */
+    fun detectChords(track: Int, bpm: Int, beatsPerBar: Int, drones: IntArray, examples: FloatArray): DetectedChords? =
+        ChordChart.parseNative(nativeDetectChords(handle, track, bpm.toDouble(), beatsPerBar, drones, examples))
 
     fun release() {
         if (handle != 0L) {
@@ -187,10 +215,11 @@ class NativeEngine {
         songStartFrame: Long,
     ): Boolean
     private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
+    private external fun nativeDeleteFrames(h: Long, track: Int, start: Long, end: Long)
     private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
-    private external fun nativeStartPlayback(h: Long): Boolean
+    private external fun nativeStartPlayback(h: Long, fromFrame: Long): Boolean
     private external fun nativeStartClickOnly(h: Long): Boolean
     private external fun nativeStopTransport(h: Long)
     private external fun nativeGetStatus(h: Long, out: DoubleArray)
@@ -204,6 +233,7 @@ class NativeEngine {
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
+    private external fun nativeSetTrackFx(h: Long, track: Int, values: FloatArray)
     private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray)
     private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray)
     private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)
@@ -211,6 +241,11 @@ class NativeEngine {
     private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeLoadInstrumentZone(h: Long, instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray)
     private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeQueueNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeDetectChords(
+        h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,
+    ): FloatArray
+    private external fun nativeBounce(h: Long, tailSeconds: Double): ShortArray
     private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
 
     companion object {

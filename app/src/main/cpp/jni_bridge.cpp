@@ -2,18 +2,21 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>
 
 #include "OboeEngine.h"
+#include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
 
 using riffley::EngineCore;
 using riffley::OboeEngine;
+using riffley::FxSettings;
 
 namespace {
 OboeEngine* engine(jlong handle) { return reinterpret_cast<OboeEngine*>(handle); }
@@ -79,10 +82,10 @@ JNI_FN(jboolean, nativeStartRecording)(JNIEnv*, jobject, jlong h, jint track, ji
     return core.startRecording(track, latency, maxSeconds, captureReference, stopAtSongFrame, songStartFrame);
 }
 
-JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h) {
+JNI_FN(jboolean, nativeStartPlayback)(JNIEnv*, jobject, jlong h, jlong fromFrame) {
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    return core.startPlayback();
+    return core.startPlayback(fromFrame);
 }
 
 JNI_FN(jboolean, nativeStartClickOnly)(JNIEnv*, jobject, jlong h) {
@@ -150,6 +153,16 @@ std::vector<float> repeatRange(const std::vector<float>& in, int64_t start, int6
     out.insert(out.end(), src.begin() + end, src.end());
     return out;
 }
+
+// samples with [start, end) taken out.
+std::vector<float> removeRange(const std::vector<float>& in, int64_t start, int64_t end) {
+    const int64_t n = static_cast<int64_t>(in.size());
+    const int64_t a = std::min(start, n);
+    const int64_t b = std::min(end, n);
+    std::vector<float> out(in.begin(), in.begin() + a);
+    out.insert(out.end(), in.begin() + b, in.end());
+    return out;
+}
 }  // namespace
 
 // Repeats song frames [start, end) of a track's take (and of what was played
@@ -168,6 +181,23 @@ JNI_FN(void, nativeRepeatFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
     const std::vector<float> ref = t.referenceCopy();
     if (!ref.empty()) t.setReference(repeatRange(ref, start, end, times));
     if (playEnd >= 0) t.setPlayEnd(playEnd >= end ? playEnd + (end - start) * (times - 1) : playEnd);
+}
+
+// Takes song frames [start, end) out of a track's take (and of what was played
+// while it was recorded); everything after moves earlier. Stops the transport.
+JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong start, jlong end) {
+    if (!validTrack(track) || start < 0 || end <= start) return;
+    EngineCore& core = engine(h)->core();
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    riffley::Track& t = core.track(track);
+    const std::vector<float> take = t.takeCopy();
+    if (take.empty()) return;
+    const int64_t playEnd = t.playEnd();
+    t.setTake(removeRange(take, start, end));
+    const std::vector<float> ref = t.referenceCopy();
+    if (!ref.empty()) t.setReference(removeRange(ref, start, end));
+    if (playEnd >= 0) t.setPlayEnd(playEnd >= end ? playEnd - (end - start) : std::min(playEnd, start));
 }
 
 // After a recording that continued the song from startFrame: puts the old
@@ -223,6 +253,18 @@ JNI_FN(void, nativeSetTrackGain)(JNIEnv*, jobject, jlong h, jint track, jfloat a
     engine(h)->core().drums(track).gain.store(std::clamp(notesGain, 0.0f, 2.0f));
 }
 
+// A track's effects, in FxSettings order: low cut Hz, bass dB, middle dB,
+// treble dB, squash 0..1, pan -1..1, reverb send 0..1, echo send 0..1,
+// reverb type, delay type, compression type (see the enums in Effects.h).
+// Safe while playing: the audio thread picks the change up on its next frame.
+JNI_FN(void, nativeSetTrackFx)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray values) {
+    if (!validTrack(track)) return;
+    float v[FxSettings::kCount] = {};
+    const jsize n = std::min<jsize>(env->GetArrayLength(values), FxSettings::kCount);
+    env->GetFloatArrayRegion(values, 0, n, v);
+    engine(h)->core().fx(track).set(FxSettings::fromArray(v, n));
+}
+
 // One velocity layer (0 = softest) of a drum piece, mono at the engine's rate.
 JNI_FN(void, nativeLoadDrumSample)(JNIEnv* env, jobject, jlong h, jint piece, jint layer, jfloatArray samples) {
     std::vector<float> data(static_cast<size_t>(env->GetArrayLength(samples)));
@@ -244,8 +286,8 @@ JNI_FN(void, nativeLoadInstrumentZone)(JNIEnv* env, jobject, jlong h, jint instr
     zone.data.resize(static_cast<size_t>(env->GetArrayLength(samples)));
     env->GetFloatArrayRegion(samples, 0, static_cast<jsize>(zone.data.size()), zone.data.data());
     EngineCore& core = engine(h)->core();
+    // No stop: a zone becomes visible to the audio thread only once complete.
     std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
     core.instrument(instrument).addZone(std::move(zone));
 }
 
@@ -297,9 +339,52 @@ JNI_FN(jboolean, nativeSaveTrack)(JNIEnv* env, jobject, jlong h, jint track, jst
     return riffley::writeWavMono(toString(env, path), take, core.sampleRate());
 }
 
-// notes: [startSeconds, endSeconds, midiPitch] per note. Overlapping notes
-// (chords) need a sampled instrument (index 3 and up).
+// The whole song mixed down (as Play sounds, without the click) for export:
+// interleaved stereo 16-bit samples; empty when there is nothing to play.
+JNI_FN(jshortArray, nativeBounce)(JNIEnv* env, jobject, jlong h, jdouble tailSeconds) {
+    EngineCore& core = engine(h)->core();
+    std::vector<float> mix;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        mix = core.bounce(tailSeconds);
+    }
+    std::vector<jshort> pcm(mix.size());
+    for (size_t i = 0; i < mix.size(); ++i) {
+        pcm[i] = static_cast<jshort>(std::lrint(std::clamp(mix[i], -1.0f, 1.0f) * 32767.0f));
+    }
+    std::vector<float>().swap(mix);  // free before Java gets its copy
+    jshortArray out = env->NewShortArray(static_cast<jsize>(pcm.size()));
+    if (out == nullptr) return nullptr;  // out of memory; Java sees the exception
+    env->SetShortArrayRegion(out, 0, static_cast<jsize>(pcm.size()), pcm.data());
+    return out;
+}
+
+// notes: [startSeconds, endSeconds, midiPitch, velocity 0..1] per note.
+// Overlapping notes (chords) need a sampled instrument (index 3 and up).
 JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
+    if (!validTrack(track)) return;
+    EngineCore& core = engine(h)->core();
+    constexpr jsize kStride = 4;
+    const jsize n = env->GetArrayLength(notes) / kStride;
+    std::vector<float> raw(static_cast<size_t>(n) * kStride);
+    env->GetFloatArrayRegion(notes, 0, n * kStride, raw.data());
+    std::vector<riffley::Note> out;
+    const double rate = core.sampleRate();
+    for (jsize i = 0; i < n; ++i) {
+        const float* f = &raw[static_cast<size_t>(i) * kStride];
+        const int64_t start = std::llround(f[0] * rate);
+        const int64_t end = std::llround(f[1] * rate);
+        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(f[2])), std::clamp(f[3], 0.0f, 1.0f)});
+    }
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
+    riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
+    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(inst), core.sampleRate(), sampler);
+}
+
+// New notes (or sound) for a track while it plays: no stop, see NoteTrack::queueNotes.
+JNI_FN(void, nativeQueueNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
     if (!validTrack(track)) return;
     EngineCore& core = engine(h)->core();
     const jsize n = env->GetArrayLength(notes) / 3;
@@ -312,11 +397,9 @@ JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatAr
         const int64_t end = std::llround(raw[i * 3 + 1] * rate);
         if (end > start) out.push_back({start, end, static_cast<int>(std::lround(raw[i * 3 + 2]))});
     }
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
     const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
     riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
-    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(inst), core.sampleRate(), sampler);
+    core.notes(track).queueNotes(std::move(out), static_cast<riffley::Instrument>(inst), sampler);
 }
 
 // After a hum take on rawTrack: removes the playback, writes the cleaned
@@ -399,4 +482,56 @@ JNI_FN(void, nativeSetPlayEnd)(JNIEnv*, jobject, jlong h, jint track, jlong fram
 JNI_FN(jlong, nativeFullLength)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return 0;
     return engine(h)->core().track(track).fullLengthFrames();
+}
+
+// Chords of a take, one per beat. drones: open-string pitch classes of the
+// tuning (may be empty). examples: what the player taught it, per labelled
+// beat [weight, root, quality, 12 chroma values]. Returns [keyRoot, minorKey,
+// beatCount, then per beat root (-1 none), quality, bass (-1 none),
+// confidence, then per beat its 12 chroma values]. Only the part of the take
+// that plays (after the trim) counts. Takes a second or two: call off the
+// main thread.
+JNI_FN(jfloatArray, nativeDetectChords)(JNIEnv* env, jobject, jlong h, jint track, jdouble bpm, jint beatsPerBar,
+                                        jintArray drones, jfloatArray examples) {
+    if (!validTrack(track)) return env->NewFloatArray(0);
+    EngineCore& core = engine(h)->core();
+    std::vector<float> take;
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        take = core.track(track).takeCopy();
+        const int64_t plays = core.track(track).lengthFrames();
+        if (plays >= 0 && plays < static_cast<int64_t>(take.size())) take.resize(static_cast<size_t>(plays));
+    }
+    riffley::ChordOptions options;
+    options.bpm = bpm;
+    options.beatsPerBar = beatsPerBar;
+    const jsize nd = drones ? env->GetArrayLength(drones) : 0;
+    if (nd > 0) {
+        options.drones.resize(static_cast<size_t>(nd));
+        env->GetIntArrayRegion(drones, 0, nd, options.drones.data());
+    }
+    riffley::ChordProfile profile;
+    const jsize ne = examples ? env->GetArrayLength(examples) : 0;
+    if (ne >= 15) {
+        std::vector<float> ex(static_cast<size_t>(ne));
+        env->GetFloatArrayRegion(examples, 0, ne, ex.data());
+        for (size_t i = 0; i + 15 <= ex.size(); i += 15) {
+            std::array<float, 12> chroma{};
+            for (int k = 0; k < 12; ++k) chroma[static_cast<size_t>(k)] = ex[i + 3 + static_cast<size_t>(k)];
+            profile.add(chroma, static_cast<int>(ex[i + 1]), static_cast<riffley::ChordQuality>(static_cast<int>(ex[i + 2])), ex[i]);
+        }
+        options.profile = &profile;
+    }
+    const riffley::ChordAnalysis a = riffley::detectChords(take, core.sampleRate(), options);
+    std::vector<float> out = {static_cast<float>(a.keyRoot), a.minorKey ? 1.0f : 0.0f, static_cast<float>(a.beats.size())};
+    for (const riffley::BeatChord& c : a.beats) {
+        out.push_back(static_cast<float>(c.root));
+        out.push_back(static_cast<float>(static_cast<int>(c.quality)));
+        out.push_back(static_cast<float>(c.bass));
+        out.push_back(c.confidence);
+    }
+    for (const auto& c : a.chroma) out.insert(out.end(), c.begin(), c.end());
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(out.size()));
+    env->SetFloatArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+    return result;
 }

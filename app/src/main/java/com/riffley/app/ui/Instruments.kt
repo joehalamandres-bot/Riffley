@@ -67,6 +67,10 @@ internal fun TrackHeading(
     instrument: Instrument,
     open: Boolean,
     toggle: () -> Unit,
+    onMute: (Lane) -> Unit,
+    onSolo: (Lane) -> Unit,
+    /** Shows M and S (hide them on a track with nothing in it yet). */
+    mixButtons: Boolean = true,
     /** Record arm: null hides the button (lanes that can't be recorded). */
     armed: Boolean? = null,
     onArm: () -> Unit = {},
@@ -89,16 +93,20 @@ internal fun TrackHeading(
             }
         }
         Box(Modifier.weight(1f).alpha(if (mix.muted) 0.48f else 1f)) { preview() }
-        if (armed != null) ArmButton(armed, enabled = state.transport == Transport.Idle, onArm)
+        // DAW-style track buttons, side by side: M, S and the record-arm dot.
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+            if (mixButtons) MuteSoloButtons(state.mix, lane, onMute, onSolo)
+            if (armed != null) ArmButton(armed, enabled = state.transport == Transport.Idle, onArm)
+        }
         Text(if (open) "−" else "⌄", color = TextDim)
     }
 }
 
 @Composable
-internal fun MelodyStrip(state: RecorderUiState) {
-    val notes = state.hum.notes
+internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState) {
+    val notes = hum.notes
     if (notes.isEmpty()) {
-        Text(if (state.hum.analysing) "Finding notes…" else "No notes", color = TextDim)
+        Text(if (hum.analysing) "Finding notes…" else "No notes", color = TextDim)
         return
     }
     val low = notes.minOf { it.midi }

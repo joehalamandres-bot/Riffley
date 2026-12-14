@@ -8,6 +8,7 @@
 
 #include "core/Constants.h"
 #include "core/Drums.h"
+#include "core/Effects.h"
 #include "core/Metronome.h"
 #include "core/Synth.h"
 #include "core/Track.h"
@@ -68,7 +69,7 @@ public:
     // splices it onto the old take). stopAtSongFrame counts from songStartFrame.
     bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
                         int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
-    bool startPlayback();
+    bool startPlayback(int64_t fromFrame = 0);  // song frame to start at; 0 = the top
     bool startClickOnly();
     // Stops the transport and waits until the audio thread no longer touches
     // the tracks, so the caller may then change them.
@@ -83,6 +84,13 @@ public:
     DrumKit& kit() { return mKit; }
     // Sampled instruments by Instrument index (synth indices stay empty).
     SampledInstrument& instrument(int index) { return mInstruments[static_cast<size_t>(index)]; }
+    // A track slot's effects (EQ, compression, pan, reverb and echo sends).
+    // Set from any thread; neutral until the app sends its settings.
+    TrackFx& fx(int index) { return mFx[static_cast<size_t>(index)]; }
+    // Silences reverb and echo tails and filter memory. Control thread while
+    // stopped (or audio thread when a run starts); also picks up the tempo
+    // for the echo.
+    void resetEffects();
     // Play a drum now, for the tap pads. Any thread; heard even when stopped.
     void tapDrum(int piece, float velocity) { mPads.trigger(piece, velocity); }
     // The newest `frames` frames of mic input (after the mic boost), for the
@@ -104,13 +112,34 @@ public:
     // Length of the longest track, audio, notes or drums.
     int64_t songLengthFrames() const;
 
+    // --- control thread ---
+    // Renders the whole song offline, as Play would sound without the click
+    // (mute, solo, levels and every track's effects apply), plus up to
+    // `tailSeconds` for the last notes, reverb and echo to ring out (the
+    // silent end is dropped). Stops the transport first; the audio thread
+    // plays silence meanwhile. Loud mixes are turned down to just under full
+    // scale instead of clipping. Interleaved stereo (left, right); empty if
+    // there is no song.
+    std::vector<float> bounce(double tailSeconds = 8.0);
+
 private:
     enum class Command : int32_t { None, Stop, CountIn, Play, Click };
 
     void post(Command command);
+    // Waits (up to 0.5 s) until the audio thread finishes the block it is in.
+    void waitForOneBlock();
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
+    // The whole song at one frame, through every track's effects, the shared
+    // reverb and echo and the limiter: stereo, added to nothing (overwrites
+    // left/right). skipTrack is left out (the track being recorded); -1 for none.
+    // Used by render() and by offline rendering, so both sound the same.
+    void mixSongFrame(int64_t songFrame, int skipTrack, float& left, float& right);
+    // Reverb and echo returns for one frame, added to left/right. Inputs are
+    // per bus (kReverbTypes and kEchoTypes entries); null = nothing sent.
+    void mixBuses(const float* reverbIn, const float* echoIn, float& left, float& right);
+    void setEchoTempo(double framesPerBeat);
 
     int mSampleRate = 48000;
     Metronome mMetronome;
@@ -120,12 +149,26 @@ private:
     DrumKit mKit;
     std::array<SampledInstrument, kInstrumentCount> mInstruments;
     DrumTrack mPads;
+    std::array<TrackFx, kMaxTracks> mFx;
+    // One bus per reverb and delay type, shared by the tracks that pick it.
+    std::array<Reverb, kReverbTypes> mReverbs;
+    std::array<Echo, kEchoTypes> mEchoes;
+    // Audio thread: frames each bus has gone without input. Past its tail it
+    // is silent and skipped.
+    std::array<int64_t, kReverbTypes> mReverbIdle{};
+    std::array<int64_t, kEchoTypes> mEchoIdle{};
+    int64_t mBusTailFrames = 0;
+    Limiter mLimiter;
+    int64_t mFxTailFrames = 0;  // audio thread: frames of reverb/echo tail left to play after a stop
     std::atomic<int64_t> mBlockEndNanos{0};  // steady clock when the last block was rendered
     std::mutex mControlMutex;
 
     std::atomic<Command> mPending{Command::None};
     std::atomic<TransportState> mState{TransportState::Idle};
     std::atomic<bool> mAudioRunning{false};
+    // bounce() is rendering on the control thread: the audio thread leaves the
+    // tracks and effects alone and outputs silence.
+    std::atomic<bool> mOffline{false};
     std::atomic<int64_t> mBlocksRendered{0};
 
     std::atomic<double> mBpm{90.0};

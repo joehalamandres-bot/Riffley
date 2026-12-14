@@ -18,6 +18,12 @@ data class SongSettings(
     val micGainDb: Int = 12,
     /** Stop recording by itself after this many bars; 0 = record until Stop. */
     val recordBars: Int = 0,
+    /** How the guitar is tuned (the tuner and chord detection follow it). */
+    val tuning: GuitarTuning = GuitarTuning.Standard,
+    /** Whole guitar tuned down (negative) or up, in semitones. */
+    val detune: Int = 0,
+    /** Capo fret; 0 = none. The chord chart can show the shapes played. */
+    val capo: Int = 0,
 )
 
 /**
@@ -46,21 +52,25 @@ class SongStore(context: Context, songId: String = "current") {
     fun saveGrooveId(id: Int) = prefs.edit().putInt("grooveId", id).apply()
 
     fun loadMix(): Mix = Mix(
-        Lane.entries.associateWith { LaneMix(
-                muted = prefs.getBoolean("mute_${it.name}", false),
-                soloed = prefs.getBoolean("solo_${it.name}", false),
-                volume = prefs.getFloat("volume_${it.name}", 1f),
+        Lane.all.associateWith { LaneMix(
+                muted = prefs.getBoolean("mute_${it.key}", false),
+                soloed = prefs.getBoolean("solo_${it.key}", false),
+                volume = prefs.getFloat("volume_${it.key}", 1f),
             ) },
     )
 
     fun saveMix(mix: Mix) {
         val e = prefs.edit()
-        for (lane in Lane.entries) {
-            e.putBoolean("mute_${lane.name}", mix[lane].muted).putBoolean("solo_${lane.name}", mix[lane].soloed)
-                .putFloat("volume_${lane.name}", mix[lane].volume)
+        for (lane in Lane.all) {
+            e.putBoolean("mute_${lane.key}", mix[lane].muted).putBoolean("solo_${lane.key}", mix[lane].soloed)
+                .putFloat("volume_${lane.key}", mix[lane].volume)
         }
         e.apply()
     }
+
+    /** Each lane's sound; lanes never changed are left out (they use the defaults). */
+    fun loadEffects(): Effects = Effects.decode(prefs.getString("effects", null))
+    fun saveEffects(fx: Effects) = prefs.edit().putString("effects", fx.encode()).apply()
 
     fun load(): SongSettings = SongSettings(
         bpm = prefs.getInt("bpm", 90),
@@ -72,6 +82,9 @@ class SongStore(context: Context, songId: String = "current") {
         latencyOffsetMs = prefs.getInt("latencyOffsetMs", 0),
         micGainDb = prefs.getInt("micGainDb", 12),
         recordBars = prefs.getInt("recordBars", 0),
+        tuning = GuitarTuning.fromName(prefs.getString("tuning", null)),
+        detune = prefs.getInt("detune", 0),
+        capo = prefs.getInt("capo", 0),
     )
 
     fun save(s: SongSettings) {
@@ -85,6 +98,9 @@ class SongStore(context: Context, songId: String = "current") {
             .putInt("latencyOffsetMs", s.latencyOffsetMs)
             .putInt("micGainDb", s.micGainDb)
             .putInt("recordBars", s.recordBars)
+            .putString("tuning", s.tuning.name)
+            .putInt("detune", s.detune)
+            .putInt("capo", s.capo)
             .apply()
     }
 }

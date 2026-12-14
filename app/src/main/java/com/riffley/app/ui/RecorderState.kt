@@ -4,7 +4,13 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
+import com.riffley.app.data.LiveNote
+import com.riffley.app.data.LivePitch
+import com.riffley.app.data.MAX_PARTS
+import com.riffley.app.data.Effects
 import com.riffley.app.data.Mix
+import com.riffley.app.data.Parts
+import com.riffley.app.data.Slots
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.TunerReading
@@ -28,20 +34,28 @@ data class RecorderUiState(
     /** Bar number in the song, from 1; 0 when stopped or counting in. */
     val bar: Int = 0,
     val positionSeconds: Double = 0.0,
+    /** Where Play starts in the song (tap the guitar waveform to move it; on a beat). 0 = the top. */
+    val playFromSeconds: Double = 0.0,
     val take: TakeUi = TakeUi(),
     val inputLevel: Float = 0f,
     val message: String? = null,
-    val hum: HumUiState = HumUiState(),
+    /**
+     * The instrument tracks (hummed or generated notes), in track order, up to
+     * MAX_PARTS. Includes a track just added that has nothing in it yet.
+     */
+    val parts: List<HumUiState> = emptyList(),
     /** Which track the recording in progress goes to, -1 if none. */
     val recordingTrack: Int = -1,
     /** What Undo would undo ("Undo cut", "Undo delete", "Undo new take"); null when there is nothing. */
     val undoLabel: String? = null,
     /** Mute and solo of each lane. Play always plays the whole song through this. */
     val mix: Mix = Mix(),
+    /** Each lane's sound (EQ, even out, pan, room, echo), behind the track's Sound row. */
+    val fx: Effects = Effects(),
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
-    /** The track Record records onto (DAW-style record arm): Guitar or Melody. */
+    /** The track Record records onto (DAW-style record arm): Guitar or an instrument track ([Lane.Part]). */
     val armed: Lane = Lane.Guitar,
     /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
     val continueTake: Boolean = false,
@@ -49,13 +63,37 @@ data class RecorderUiState(
     val continueFromBar: Int = 1,
     /** Whole bars in the idea (the guitar take, rounded up); 0 before there is one. */
     val songBars: Int = 0,
+    /** The guitar take's chord chart and the bass written from it. */
+    val chords: ChordsUiState = ChordsUiState(),
+    /** Share is mixing the idea down to a file (a second or two). */
+    val exporting: Boolean = false,
+    /** A file ready to share: the screen opens the phone's share sheet, then calls shareOpened(). */
+    val share: ShareRequest? = null,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
     val recordingGuitar: Boolean get() = takingTake && recordingTrack == GUITAR_TRACK
+    /** The instrument track a hum is being counted in for or recorded onto, -1 if none. */
+    val recordingPart: Int get() = if (takingTake) Slots.partOfRaw(recordingTrack) else -1
     /** Counting in for, or recording, a hum. */
-    val recordingHum: Boolean get() = takingTake && recordingTrack == HUM_RAW_TRACK
+    val recordingHum: Boolean get() = recordingPart >= 0
+
+    /** Instrument track [index], or null if there is none. */
+    fun part(index: Int): HumUiState? = parts.firstOrNull { it.index == index }
+    /** Another instrument track can be added (fewer than MAX_PARTS). */
+    val canAddPart: Boolean get() = parts.size < MAX_PARTS
+    /** The written bass track is still as written, so chord changes rewrite it by themselves. */
+    val bassFollowsChords: Boolean get() = com.riffley.app.data.BassLink.follows(chords.meta, partIdentities)
+    /** The instrument track holding the written bass, or -1 (gone, or its slot now holds another track). */
+    val bassTrack: Int get() = com.riffley.app.data.BassLink.bassTrack(chords.meta, partIdentities)
+    val partIdentities: List<com.riffley.app.data.PartIdentity>
+        get() = parts.map { com.riffley.app.data.PartIdentity(it.index, it.settings.partId, it.notes) }
+    /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
+    val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
+
+/** The mixed-down idea as an audio file, to hand to the phone's share sheet. */
+data class ShareRequest(val path: String, val mimeType: String, val title: String)
 
 /** The open idea and the list of saved ideas. Everything saves as it happens. */
 data class IdeasUiState(
@@ -97,6 +135,12 @@ data class DrumUiState(
     val chosen: GrooveUi? = null,
     /** The song isn't in 4/4: the library only has 4/4 grooves. */
     val needsFourFour: Boolean = false,
+    /** Styles to browse without tapping ("Rock", "Funk", ...), most grooves first. */
+    val styles: List<String> = emptyList(),
+    /** The style being browsed (one of [styles]), or null before one is picked. */
+    val browseStyle: String? = null,
+    /** Grooves of [browseStyle] to preview, nearest the song's tempo first. */
+    val browse: List<GrooveUi> = emptyList(),
 )
 
 /** A groove in the list. */
@@ -111,14 +155,26 @@ data class GrooveUi(
     val drummer: Int,
 )
 
-/** The headphone-free hum test. */
+/** One instrument track: hummed over the guitar (headphone-free), or notes written for it. */
 data class HumUiState(
+    /** Which instrument track (0 until MAX_PARTS); its mix lane is Lane.Part(index). */
+    val index: Int = 0,
     val settings: HumSettings = HumSettings(),
     val hasTake: Boolean = false,
     val analysing: Boolean = false,
     val analysis: HumAnalysis? = null,
     val notes: List<PlayedNote> = emptyList(),
-)
+    /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
+    val edited: Boolean = false,
+    /** While a hum is recorded: the pitch heard so far (song time), for the live piano roll. */
+    val livePitch: List<LivePitch> = emptyList(),
+    /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
+    val liveNotes: List<LiveNote> = emptyList(),
+) {
+    val lane: Lane get() = Lane.Part(index)
+    /** Has a hum or notes (an empty track was just added and waits for a hum). */
+    val hasContent: Boolean get() = hasTake || analysing || analysis != null || notes.isNotEmpty()
+}
 
 /** Track 1's take as drawn in its lane. */
 data class TakeUi(
@@ -133,4 +189,28 @@ data class TakeUi(
     val live: Boolean = false,
 ) {
     val hasAudio: Boolean get() = seconds > 0.0
+}
+
+/** The chord chart found in the guitar take, and the bass line written from it. */
+data class ChordsUiState(
+    /** Null before there is a take (or while the first look is running). */
+    val chart: com.riffley.app.data.ChordChart? = null,
+    /** Listening to the take for chords (a second or two). */
+    val detecting: Boolean = false,
+    /** The instrument track holding the written bass, -1 if none. Check [RecorderUiState.bassTrack], not this. */
+    val bassPart: Int = -1,
+    /** That track's [com.riffley.app.data.HumSettings.partId]. */
+    val bassPartId: Long = 0L,
+    val bassStyle: com.riffley.app.data.BassStyle = com.riffley.app.data.BassStyle.RootFifth,
+    /** The bass notes last written; while the bass track still plays exactly these, it follows chord changes. */
+    val written: List<PlayedNote> = emptyList(),
+    /** Beats of corrected chords Riffley has learned from on this phone (all ideas). */
+    val learnedBeats: Int = 0,
+    /** Test copies of corrected takes are being kept (off by default). */
+    val collectTestTakes: Boolean = false,
+    /** How many test copies are kept on the phone. */
+    val testTakes: Int = 0,
+) {
+    val meta: com.riffley.app.data.ChordMeta
+        get() = com.riffley.app.data.ChordMeta(bassPart = bassPart, style = bassStyle, written = written, bassPartId = bassPartId)
 }

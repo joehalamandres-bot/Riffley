@@ -1,0 +1,45 @@
+name: Chord accuracy (GuitarSet)
+
+# Scores chord detection on GuitarSet's mic recordings (CC BY 4.0, Xi et al.
+# 2018, https://zenodo.org/records/3371780). The dataset is downloaded here
+# for the run only (and cached), never committed. Run it by hand from the
+# Actions tab, or it runs on pull requests that change the detector.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Score only the first N takes (0 = all 180)"
+        default: "0"
+  pull_request:
+    paths:
+      - "app/src/main/cpp/core/ChordDetector.*"
+      - "tools/chords/**"
+
+jobs:
+  guitarset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build chord_bench
+        run: |
+          cmake -S native-tests -B native-tests/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build native-tests/build -j --target chord_bench
+      - name: Cache GuitarSet
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: guitarset
+          key: guitarset-mono-mic-v1
+      - name: Download GuitarSet (mic audio + annotations)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p guitarset && cd guitarset
+          curl -sSfL -o annotation.zip "https://zenodo.org/records/3371780/files/annotation.zip?download=1"
+          curl -sSfL -o audio.zip "https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1"
+          unzip -q annotation.zip -d annotation && unzip -q audio.zip -d audio && rm *.zip
+          ls annotation | head -3; ls audio | head -3
+      - name: Score
+        run: |
+          ann=$(dirname "$(find guitarset/annotation -name '*_comp.jams' | head -1)")
+          aud=$(dirname "$(find guitarset/audio -name '*_comp_mic.wav' | head -1)")
+          python3 tools/chords/bench_guitarset.py native-tests/build/chord_bench "$aud" "$ann" --limit "${{ github.event.inputs.limit || 0 }}"

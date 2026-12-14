@@ -44,8 +44,23 @@ object Sizes {
     val recordGlyph = 26.dp
     val stopGlyph = 24.dp
     val playGlyph = 40.dp
+    /** Round Preview / Stop button on a groove row. */
+    val previewButton = 40.dp
+    val previewGlyph = 24.dp
     val waveformHeight = 96.dp
-    val pianoRollHeight = 150.dp
+    /** The bar-number ruler over the guitar waveform. */
+    val barRuler = 18.dp
+    /** Bar numbers on the ruler are at least this far apart (else it labels every 2nd, 4th... bar). */
+    val barLabelGap = 28.dp
+    val pianoRollHeight = 220.dp
+    /** How close to a note's end a touch stretches it instead of moving it. */
+    val noteEdgeGrab = 14.dp
+    /** Notes are at least this tall to touch, however far the graph is zoomed out. */
+    val noteTouchHeight = 28.dp
+    /** How far a finger moves before a touch counts as a drag. */
+    val dragSlop = 6.dp
+    val liveRollHeight = 200.dp // the piano roll drawn while humming
+    val liveRollKeys = 26.dp // its keyboard down the side
     val meterHeight = 6.dp
     val meterLabelWidth = 56.dp
     val sliderLabelWidth = 72.dp

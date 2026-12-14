@@ -19,14 +19,28 @@ data class HumSettings(
     val hearRawHum: Boolean = false,
     /** Remove the playback from the mic with Riffley's own echo canceller. */
     val removeEcho: Boolean = true,
-    /** Record the hum in voice-call mode, which turns on the phone's own echo canceller. */
-    val phoneEchoCancel: Boolean = false,
+    /**
+     * This track's own id, new for every track made (0 = not given one yet).
+     * Slots are reused, so links to a track (the written bass) check this too.
+     */
+    val partId: Long = 0L,
+    /** Key and scale follow the key heard in the guitar's chords, until one is picked by hand. */
+    val keyFromChords: Boolean = true,
 )
 
-/** Saves hum settings and the last analysis next to the song's track files. */
-class HumStore(context: Context, songId: String = "current") {
-    private val prefs = context.getSharedPreferences("hum_$songId", Context.MODE_PRIVATE)
-    private val file = File(context.filesDir, "songs/$songId/hum.txt")
+/**
+ * Saves one instrument track's settings, hum analysis and notes next to the
+ * song's track files. Part 0 uses the names the single melody track had.
+ */
+class HumStore(context: Context, songId: String = "current", part: Int = 0) {
+    private val suffix = if (part == 0) "" else "_p$part"
+    private val prefs = context.getSharedPreferences(prefsName(songId, part), Context.MODE_PRIVATE)
+    private val file = File(context.filesDir, "songs/$songId/hum$suffix.txt")
+    private val notesFile = File(context.filesDir, "songs/$songId/notes$suffix.txt")
+
+    companion object {
+        fun prefsName(songId: String, part: Int) = if (part == 0) "hum_$songId" else "hum_${songId}_p$part"
+    }
 
     fun loadSettings() = HumSettings(
         keyRoot = prefs.getInt("keyRoot", 0),
@@ -37,10 +51,14 @@ class HumStore(context: Context, songId: String = "current") {
             else Sound.fromEngineIndex(prefs.getInt("instrument", 3)),
         chords = prefs.getBoolean("chords", false),
         chordShape = ChordShape.entries.getOrElse(prefs.getInt("chordShape", 0)) { ChordShape.OnTop },
-        hearCleanHum = prefs.getBoolean("hearCleanHum", false),
-        hearRawHum = prefs.getBoolean("hearRawHum", false),
-        removeEcho = prefs.getBoolean("removeEcho", true),
-        phoneEchoCancel = prefs.getBoolean("phoneEchoCancel", false),
+        // The listen-under-the-notes test aids and the echo-removal switch are
+        // no longer in the UI: always load them as off, off, on (an old test
+        // setting must not stay stuck).
+        hearCleanHum = false,
+        hearRawHum = false,
+        removeEcho = true,
+        partId = prefs.getLong("partId", 0L),
+        keyFromChords = prefs.getBoolean("keyFromChords", true),
     )
 
     fun saveSettings(s: HumSettings) {
@@ -55,7 +73,9 @@ class HumStore(context: Context, songId: String = "current") {
             .putBoolean("hearCleanHum", s.hearCleanHum)
             .putBoolean("hearRawHum", s.hearRawHum)
             .putBoolean("removeEcho", s.removeEcho)
-            .putBoolean("phoneEchoCancel", s.phoneEchoCancel)
+            .remove("phoneEchoCancel")  // voice-call mic mode is gone: guitar removal is automatic
+            .putLong("partId", s.partId)
+            .putBoolean("keyFromChords", s.keyFromChords)
             .apply()
     }
 
@@ -85,7 +105,41 @@ class HumStore(context: Context, songId: String = "current") {
         HumAnalysis(notes, h[0].toDouble(), track.toFloatArray(), h[1].toFloat(), h[2].toFloat(), h[3] == "1")
     }.getOrNull()
 
+    /** Where hand-edited notes are saved (for backups). Absent when the notes are as made from the hum. */
+    fun notesFile(): File = notesFile
+
+    /**
+     * Saves hand-edited notes, one "start end midi" line each, plus the velocity
+     * when it was set by hand; null forgets them.
+     */
+    fun saveNotes(notes: List<PlayedNote>?) {
+        if (notes == null) {
+            notesFile.delete()
+            return
+        }
+        notesFile.parentFile?.mkdirs()
+        notesFile.writeText(
+            notes.joinToString("") {
+                if (it.velocity == PlayedNote.DEFAULT_VELOCITY) "${it.start} ${it.end} ${it.midi}\n"
+                else "${it.start} ${it.end} ${it.midi} ${it.velocity}\n"
+            },
+        )
+    }
+
+    /** Hand-edited notes, or null when there are none (use the notes made from the hum). */
+    fun loadNotes(): List<PlayedNote>? = runCatching {
+        if (!notesFile.exists()) return null
+        notesFile.readLines().filter { it.isNotBlank() }.map { line ->
+            val p = line.split(' ')
+            PlayedNote(
+                p[0].toDouble(), p[1].toDouble(), p[2].toInt(),
+                p.getOrNull(3)?.toFloatOrNull() ?: PlayedNote.DEFAULT_VELOCITY,
+            )
+        }
+    }.getOrNull()
+
     fun clear() {
         file.delete()
+        notesFile.delete()
     }
 }

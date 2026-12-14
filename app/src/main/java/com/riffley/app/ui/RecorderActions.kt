@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.HumSettings
 import com.riffley.app.data.Lane
+import com.riffley.app.data.TrackFx
 
 /**
  * Everything the screens can ask the app to do. RiffleyViewModel implements
@@ -16,8 +17,10 @@ interface RecorderActions {
      * Recording over a part replaces it; Undo brings the old one back.
      */
     fun onRecordPressed()
-    /** Play the song from the top (every lane, through the mix), or stop. */
+    /** Play the song from [RecorderUiState.playFromSeconds] (every lane, through the mix), or stop. */
     fun onPlayPressed()
+    /** Move where Play starts (snaps to a beat; while playing, jumps there). */
+    fun setPlayFrom(seconds: Double)
     /** Start or stop the click on its own (when nothing else is running). */
     fun onMetronomePressed()
 
@@ -40,6 +43,8 @@ interface RecorderActions {
 
     // Guitar take
     fun deleteTake()
+    /** Take bars [fromBar]..[toBar] (1-based, inclusive) out; every track follows, later bars move up. Undo puts them back. */
+    fun deleteBars(fromBar: Int, toBar: Int)
     /** Move the end of the take to the bar line nearest [seconds]. */
     fun trimAt(seconds: Double)
     /** Take the cut off, so the whole take plays (can itself be undone). */
@@ -52,6 +57,10 @@ interface RecorderActions {
     fun toggleSolo(lane: Lane)
     /** Track volume, 0..MAX_VOLUME (1 = as recorded). */
     fun setVolume(lane: Lane, volume: Float)
+    /** A track's sound (tone, even out, pan, room, echo). Live while playing; saved with the idea. */
+    fun setEffects(lane: Lane, fx: TrackFx)
+    /** Back to the smart defaults for that kind of track. */
+    fun resetEffects(lane: Lane)
 
     // Tuner (listens to the mic; only while nothing is playing)
     fun openTuner()
@@ -65,17 +74,39 @@ interface RecorderActions {
     /** A pad was pressed. Call on touch-down, not release, so the timing is right. */
     fun tapDrum(pad: DrumPad)
     fun clearDrumTaps()
-    /** Play the song with this groove on the drum track, to try it. */
+    /**
+     * Preview: play the song with this groove on the drum track (or the
+     * groove alone before there is a take), to try it before adding it.
+     * Pressing it again while it plays stops it. Nothing changes until [useGroove].
+     */
     fun auditionGroove(id: Int)
-    /** Put this groove on the drum track (it loops to fill the song). */
+    /** Show grooves of this style (a label from [DrumUiState.styles]) to preview, no tapping needed. */
+    fun browseDrumStyle(style: String)
+    /** Add this groove to the drum track (it loops to fill the song). */
     fun useGroove(id: Int)
     fun closeDrumFinder()
     fun removeDrums()
 
-    // Hum test
-    fun updateHum(change: (HumSettings) -> HumSettings)
-    fun guessKey()
-    fun deleteHum()
+    // Instrument tracks (up to MAX_PARTS). [part] is HumUiState.index.
+    /**
+     * Adds an empty instrument track playing [sound] and record-arms it, so
+     * Record hums onto it. Returns its index, or -1 when there is no room
+     * (MAX_PARTS already) or no guitar take to hum over yet.
+     */
+    fun addPart(sound: com.riffley.app.data.Sound): Int
+    /** Drops an instrument track that has nothing in it yet (Cancel). Record goes back to the guitar. */
+    fun removeEmptyPart(part: Int)
+    fun updateHum(part: Int, change: (HumSettings) -> HumSettings)
+    fun guessKey(part: Int)
+    /** Deletes the track's hum and notes (Undo brings them back); the empty track stays to hum again or cancel. */
+    fun deleteHum(part: Int)
+    /** Replace note [index] of the track after a drag in the graph. */
+    fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote)
+    fun deleteNote(part: Int, index: Int)
+    /** Every note of the track back at the same velocity (undoable). */
+    fun evenNoteVelocities(part: Int)
+    /** Line the track's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
+    fun quantizeNotes(part: Int, beats: Double)
 
     /** Guitar: Record adds bars at the end of the take (on) or records a new take (off). */
     fun setContinueTake(on: Boolean)
@@ -85,7 +116,7 @@ interface RecorderActions {
      */
     fun repeatBars(fromBar: Int, toBar: Int, times: Int)
 
-    /** Record-arm a track (Guitar or Melody; one at a time). Only when stopped. */
+    /** Record-arm a track (Guitar or an instrument track's Lane.Part; one at a time). Only when stopped. */
     fun arm(lane: Lane)
 
     // Ideas (songs). All only when stopped (transport Idle).
@@ -99,6 +130,42 @@ interface RecorderActions {
     fun renameIdea(id: String, name: String)
     /** Deletes for good: confirm first. Deleting the open idea opens the next one. */
     fun deleteIdea(id: String)
+
+    // Guitar setup (with the tuner; saved per idea)
+    fun setTuning(tuning: com.riffley.app.data.GuitarTuning)
+    /** Whole guitar tuned down (negative) or up, in semitones. */
+    fun setDetune(semitones: Int)
+    fun setCapo(fret: Int)
+
+    // Chord chart (found in the guitar take). Every change can be undone and teaches the detector.
+    /** Listen to the take again for chords. Replaces hand changes: confirm first when [ChordChart.edited]. */
+    fun findChords()
+    /** Change chord [span] (index into chart.spans); null = no chord there. */
+    fun setChord(span: Int, chord: com.riffley.app.data.Chord?)
+    /** Split chord [span] in two halves (to change the second half). */
+    fun splitChord(span: Int)
+    /** Join chord [span] with the next one in its bar. */
+    fun joinChord(span: Int)
+    fun setBassStyle(style: com.riffley.app.data.BassStyle)
+    /** Write a bass line that follows the chart onto a new Bass track, or rewrite the one it wrote. Undo takes it back. */
+    fun writeBass()
+    /** Forget everything learned from corrected charts on this phone (test copies stay: see deleteTestTakes). */
+    fun resetChordLearning()
+    /** Every chord in the chart is right: teach all its beats, not only the ones changed. Undo-able. */
+    fun confirmChart()
+    /** Keep copies of corrected takes (audio cut at the take's cut, and charts) for measuring the detector. Off by default. */
+    fun setCollectTestTakes(on: Boolean)
+    /** Delete every kept test copy. */
+    fun deleteTestTakes()
+
+    /**
+     * Mix the open idea down to an audio file (as Play sounds, without the
+     * click) and hand it to the share sheet via [RecorderUiState.share].
+     * Only when stopped.
+     */
+    fun shareIdea()
+    /** The share sheet for [RecorderUiState.share] has been opened. */
+    fun shareOpened()
 
     /** The message in [RecorderUiState.message] has been shown. */
     fun dismissMessage()

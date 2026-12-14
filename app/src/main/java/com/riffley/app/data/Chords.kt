@@ -29,7 +29,7 @@ object Chords {
         for (n in notes) {
             val voicing = chordFor(n.midi, keyRoot, steps, cost, shape, previous)
             previous = voicing
-            for (p in voicing) out.add(PlayedNote(n.start, n.end, p))
+            for (p in voicing) out.add(n.copy(midi = p))
         }
         return out
     }

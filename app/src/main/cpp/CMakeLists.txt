@@ -15,13 +15,15 @@ add_library(riffley_core STATIC
         core/Synth.cpp
         core/Sampler.cpp
         core/Drums.cpp
+        core/Effects.cpp
         core/Tuner.cpp
         core/HumAnalyzer.cpp
+        core/ChordDetector.cpp
         core/WavFile.cpp)
 target_include_directories(riffley_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(riffley_core PRIVATE -Wall -Wextra -O2)
 # The hum analysis is heavy number crunching: let the compiler vectorise it.
-set_source_files_properties(core/HumAnalyzer.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
+set_source_files_properties(core/HumAnalyzer.cpp core/ChordDetector.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
 
 add_library(riffley SHARED
         OboeEngine.cpp

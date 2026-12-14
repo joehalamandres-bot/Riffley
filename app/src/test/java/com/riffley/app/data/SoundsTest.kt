@@ -28,4 +28,16 @@ class SoundsTest {
         assertEquals(Sound.Piano, Sound.fromEngineIndex(2))
         assertEquals(Sound.Strings, Sound.fromEngineIndex(4))
     }
+
+    @Test
+    fun savedSoundPositionsStayPut() {
+        // HumStore saves Sound.ordinal: new sounds must only be added at the end.
+        assertEquals(
+            listOf("Piano", "Strings", "Bass", "Guitar", "Synth", "SoftBass", "UprightBass", "SynthBass"),
+            Sound.entries.map { it.name },
+        )
+        // Each sound has its own engine instrument (0..9).
+        assertEquals(Sound.entries.size, Sound.entries.map { it.engineIndex }.toSet().size)
+        assertTrue(Sound.entries.all { it.engineIndex in 0..9 })
+    }
 }

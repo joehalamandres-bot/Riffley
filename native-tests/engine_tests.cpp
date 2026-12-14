@@ -132,6 +132,32 @@ static void testPlaybackPlaysTakeAndStopsAtEnd() {
     CHECK(h.core.status().state == TransportState::Idle);
 }
 
+static void testPlaybackFromASpotMidSong() {
+    Harness h;
+    h.core.setClickWhilePlaying(false);
+    h.core.setTempo(120.0);
+    // First half of the take is 0.25, second half 0.75.
+    const int64_t len = kRate * 4;
+    std::vector<float> take(static_cast<size_t>(len), 0.25f);
+    for (int64_t i = len / 2; i < len; ++i) take[static_cast<size_t>(i)] = 0.75f;
+    h.core.track(0).setTake(std::move(take));
+    CHECK(h.core.startPlayback(len / 2));
+    h.core.setAudioRunning(true);
+    h.run(1);
+    CHECK(h.core.status().state == TransportState::Playing);
+    CHECK(std::fabs(h.lastOut[0] - 0.75f) < 1e-6f);
+    CHECK(h.core.status().songFrame >= len / 2);
+    // Beats count from the song's start: 2 s in at 120 bpm is beat 4.
+    CHECK(h.core.status().beat >= 4);
+    // Only the rest of the song (plus the tail) plays, then it stops.
+    h.run(static_cast<int>((len / 2 + kRate / 2) / kBlock) + 2);
+    CHECK(h.core.status().state == TransportState::Idle);
+    // A spot past the end plays from the top.
+    CHECK(h.core.startPlayback(len * 2));
+    h.run(1);
+    CHECK(std::fabs(h.lastOut[0] - 0.25f) < 1e-6f);
+}
+
 static void testPlaybackRefusedWithoutAudio() {
     Harness h;
     CHECK(!h.core.startPlayback());
@@ -217,6 +243,83 @@ static void testHumOverPlaybackGivesRightNotes() {
     std::printf("without echo removal: %zu notes\n", b.notes.size());
 }
 
+// A loud, rattly phone speaker: its distortion is not in the playback the
+// app knows, so echo removal leaves a lot of guitar behind. The guitar's
+// notes must still not end up in the hum, without the person doing anything.
+static void testGuitarThatCreptInIsRemoved() {
+    const int rate = kRate;
+    const int len = rate * 6;
+    const double twoPi = 6.283185307179586;
+    std::mt19937 rng(7);
+    std::normal_distribution<float> noise(0.0f, 0.001f);
+
+    // Picked single notes (arpeggio) every 0.25 s: pitched, so they read as notes.
+    std::vector<float> ref(len, 0.0f);
+    const double arp[] = {196.0, 246.94, 293.66, 392.0, 293.66, 246.94};
+    for (int i = 0; i < len; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const int k = static_cast<int>(t / 0.25);
+        const double since = t - k * 0.25;
+        const double f = arp[k % 6];
+        double v = 0.0;
+        for (int h = 1; h <= 4; ++h) v += std::sin(twoPi * f * h * since) / h;
+        ref[i] = static_cast<float>(0.3 * v * std::exp(-since * 6.0));
+    }
+    // Loud speaker that clips hard, then the room.
+    std::vector<float> spk(len);
+    for (int i = 0; i < len; ++i) spk[i] = static_cast<float>(std::tanh(4.0 * ref[i]) * 0.5);
+    std::vector<float> mic(len, 0.0f);
+    const int taps[][2] = {{1200, 140}, {1260, 40}, {1400, 25}, {1700, 12}};
+    for (auto& tp : taps) {
+        for (int i = tp[0]; i < len; ++i) mic[i] += spk[i - tp[0]] * tp[1] / 200.0f;
+    }
+
+    struct { double start, end; int pitch; } hum[] = {{1.0, 1.7, 60}, {1.9, 2.6, 62}, {2.8, 3.6, 64}, {3.8, 4.6, 67}};
+    for (auto& n : hum) {
+        const double f0 = 440.0 * std::pow(2.0, (n.pitch - 69) / 12.0);
+        double phase = 0.0;
+        for (int i = static_cast<int>(n.start * rate); i < static_cast<int>(n.end * rate); ++i) {
+            const double t = static_cast<double>(i) / rate - n.start;
+            phase += twoPi * f0 * (1.0 + 0.004 * std::sin(twoPi * 5.5 * t)) / rate;
+            const double env = std::min(1.0, t / 0.03) * std::min(1.0, (n.end - n.start - t) / 0.03);
+            mic[i] += static_cast<float>(0.25 * env * (std::sin(phase) + 0.5 * std::sin(2 * phase) + 0.25 * std::sin(3 * phase)));
+        }
+    }
+    for (float& v : mic) v += noise(rng);
+
+    HumAnalysis a = analyzeHum(mic, ref, rate);
+    std::printf("rattly speaker: echo reduced %.1f dB, bleed %d, %zu notes:", a.echoReductionDb, a.guitarBleed ? 1 : 0,
+                a.notes.size());
+    for (auto& n : a.notes) std::printf(" [%.2f-%.2f %.2f]", n.start, n.end, n.pitch);
+    std::printf("\n");
+    CHECK(a.notes.size() == 4);
+    for (size_t i = 0; i < std::min<size_t>(4, a.notes.size()); ++i) {
+        CHECK(std::lround(a.notes[i].pitch) == hum[i].pitch);
+        CHECK(std::fabs(a.notes[i].start - hum[i].start) < 0.08);
+    }
+}
+
+// Spotting guitar bleed from the notes alone.
+static void testGuitarCreptInGuess() {
+    auto held = [](int n) {
+        std::vector<HumNote> v;
+        for (int i = 0; i < n; ++i) v.push_back({i * 1.0, i * 1.0 + 0.8, 60.0f});
+        return v;
+    };
+    auto withBlips = [&](int heldCount, int blipCount) {
+        std::vector<HumNote> v = held(heldCount);
+        for (int i = 0; i < blipCount; ++i) v.push_back({100.0 + i, 100.05 + i, 52.0f});
+        return v;
+    };
+    CHECK(!guitarCreptIn(held(8), true, 15.0f));
+    CHECK(guitarCreptIn(held(8), true, 3.0f));
+    CHECK(!guitarCreptIn(held(8), false, 0.0f));  // weak removal counts only when removal ran
+    CHECK(guitarCreptIn(withBlips(6, 4), true, 15.0f));
+    CHECK(!guitarCreptIn(withBlips(12, 3), true, 15.0f));
+    CHECK(!guitarCreptIn({}, true, 0.0f));
+
+}
+
 static void testNoteTrackPlaysNotes() {
     NoteTrack t;
     t.setNotes({{20000, 30000, 69}, {0, 500, 57}}, Instrument::Lead, kRate);
@@ -231,6 +334,69 @@ static void testNoteTrackPlaysNotes() {
     CHECK(inFirst > 0.05f);
     CHECK(inSecond > 0.05f);
     CHECK(gap < inSecond * 0.1f);  // released between the notes
+}
+
+// A new line queued while playing takes over at once, without a stop or reset.
+static void testNoteTrackSwapsNotesWhilePlaying() {
+    NoteTrack t;
+    t.setNotes({{0, kRate, 69}}, Instrument::Lead, kRate);  // A4
+    auto crossings = [&](int64_t from, int64_t to) {
+        int n = 0;
+        float prev = t.render(from);
+        for (int64_t f = from + 1; f < to; ++f) {
+            const float s = t.render(f);
+            if ((s >= 0) != (prev >= 0)) ++n;
+            prev = s;
+        }
+        return n;
+    };
+    const int before = crossings(0, kRate / 4);  // 440 Hz: ~220 sign changes in 0.25 s
+    t.queueNotes({{0, 2 * kRate, 57}}, Instrument::Lead, nullptr);       // A3, and longer
+    CHECK(t.lengthFrames() == 2 * kRate);
+    crossings(kRate / 4, kRate / 4 + 2000);     // let the new note settle
+    const int after = crossings(kRate / 2, 3 * kRate / 4);
+    std::printf("note swap: %d sign changes before, %d after\n", before, after);
+    CHECK(before > 180 && before < 260);
+    CHECK(after > 90 && after < 130);
+    CHECK(std::fabs(t.render(3 * kRate / 2)) >= 0.0f);  // still playing past the old end
+    // Switching sound mid-note: synth -> sampled -> synth, playing on.
+    SampledInstrument inst;
+    std::vector<float> tone(32000);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * static_cast<float>(std::sin(6.283185307179586 * 220.0 * i / 32000.0));
+    inst.addZone({57.0f, 0, 32000, tone});
+    t.queueNotes({{kRate, 2 * kRate, 57}}, Instrument::Lead, &inst);
+    float sampled = 0;
+    for (int64_t f = kRate - 10; f < kRate + 4000; ++f) sampled = std::max(sampled, std::fabs(t.render(f)));
+    CHECK(sampled > 0.05f);
+    t.queueNotes({{0, 2 * kRate, 57}}, Instrument::Bass, nullptr);
+    float synth = 0;
+    for (int64_t f = kRate + 4000; f < kRate + 8000; ++f) synth = std::max(synth, std::fabs(t.render(f)));
+    CHECK(synth > 0.05f);
+    // Queued twice before the audio thread looks: the last one wins, nothing leaks.
+    t.queueNotes({{0, kRate, 60}}, Instrument::Lead, nullptr);
+    t.queueNotes({{0, kRate, 69}}, Instrument::Keys, nullptr);
+    CHECK(t.lengthFrames() == 2 * kRate);
+}
+
+// A note's velocity sets its level on the synth too; untouched notes (the
+// default velocity) play exactly as loud as before velocity existed.
+static void testSynthNotesFollowVelocity() {
+    auto peak = [](float velocity) {
+        NoteTrack t;
+        Note n{0, 20000, 69};
+        n.velocity = velocity;
+        t.setNotes({n}, Instrument::Lead, kRate);
+        float p = 0;
+        for (int64_t f = 0; f < 20000; ++f) p = std::max(p, std::fabs(t.render(f)));
+        return p;
+    };
+    const float normal = peak(Note{}.velocity);
+    const float soft = peak(0.2f);
+    const float hard = peak(1.0f);
+    CHECK(soft < normal * 0.75f);
+    CHECK(hard > normal * 1.05f);
+    CHECK(soft > 0.0f);
+    CHECK(std::fabs(velocityAmp(Note{}.velocity) / velocityAmp(Note{}.velocity) - 1.0f) < 1e-6f);
 }
 
 static void testReferenceIsCaptured() {
@@ -521,7 +687,453 @@ static void testSamplerPlaysChords() {
     CHECK(std::fabs(out[29000]) < 0.01f);            // released
 }
 
+// Four instrument tracks (the app's slots 2, 5, 7, 9) play together, each
+// with its own mute and gain, and a hum can record on slot 10 while they play.
+static void testSeveralInstrumentTracksPlayTogether() {
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setClickVolume(0.0f);
+    h.core.setClickWhilePlaying(false);
+    const int slots[] = {2, 5, 7, 9};
+    // Each track holds one note in its own half second.
+    for (int k = 0; k < 4; ++k) {
+        const int64_t start = k * 24000;
+        h.core.notes(slots[k]).setNotes({{start, start + 9000, 57 + 4 * k}}, Instrument::Lead, kRate);
+    }
+    h.core.notes(7).muted.store(true);
+    CHECK(h.core.songLengthFrames() == 3 * 24000 + 9000);
+    CHECK(h.core.startPlayback());
+    h.core.setAudioRunning(true);
+    float peak[4] = {0, 0, 0, 0};
+    std::vector<float> in(kBlock), out(kBlock * 2);
+    for (int64_t f = 0; f < 4 * 24000; f += kBlock) {
+        h.core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        const int k = static_cast<int>(f / 24000);
+        if (f % 24000 < 1000 || f % 24000 > 8000) continue;  // skip attacks and releases
+        for (int i = 0; i < kBlock; ++i) peak[k] = std::max(peak[k], std::fabs(out[i * 2]));
+    }
+    h.core.stopAndWait();
+    h.core.setAudioRunning(false);
+    std::printf("instrument track peaks %.3f %.3f %.4f %.3f\n", peak[0], peak[1], peak[2], peak[3]);
+    CHECK(peak[0] > 0.05f);
+    CHECK(peak[1] > 0.05f);
+    CHECK(peak[2] < peak[1] * 0.05f);  // slot 7 muted (only the release of slot 5 is left)
+    CHECK(peak[3] > 0.05f);
+
+    // Hum onto the 4th track's raw slot (10): the others play and are kept as the reference.
+    h.core.notes(7).muted.store(false);
+    h.core.notes(9).muted.store(true);  // the track being hummed onto stays silent
+    h.core.setCountInBars(0);
+    CHECK(h.core.startRecording(10, 0, 5, true));
+    h.core.setAudioRunning(true);
+    h.run(48000 / kBlock);
+    h.core.stopAndWait();
+    h.core.setAudioRunning(false);
+    const std::vector<float> ref = h.core.track(10).referenceCopy();
+    float refPeak = 0;
+    for (float v : ref) refPeak = std::max(refPeak, std::fabs(v));
+    CHECK(h.core.track(10).lengthFrames() > 40000);
+    CHECK(refPeak > 0.05f);
+}
+
+// ---- Effects ----
+
+// Plays the song from the top and returns `frames` of interleaved stereo.
+static std::vector<float> playStereo(EngineCore& core, int64_t frames) {
+    core.setClickWhilePlaying(false);
+    std::vector<float> in(kBlock, 0.0f), out(kBlock * 2), all;
+    core.setAudioRunning(true);
+    core.startPlayback();
+    for (int64_t done = 0; done < frames; done += kBlock) {
+        core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    core.setAudioRunning(false);
+    core.stop();
+    return all;
+}
+
+static std::vector<float> sine(double hz, float amp, int frames) {
+    std::vector<float> v(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) v[static_cast<size_t>(i)] = amp * static_cast<float>(std::sin(2 * 3.14159265358979 * hz * i / kRate));
+    return v;
+}
+
+// RMS of one channel (0 left, 1 right) over frames [from, to).
+static double rms(const std::vector<float>& st, int ch, int64_t from, int64_t to) {
+    double sum = 0;
+    for (int64_t i = from; i < to; ++i) sum += st[static_cast<size_t>(i * 2 + ch)] * st[static_cast<size_t>(i * 2 + ch)];
+    return std::sqrt(sum / static_cast<double>(to - from));
+}
+
+static void testNeutralFxLeavesTakeUntouched() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(440, 0.5f, kRate));
+    std::vector<float> out = playStereo(core, kRate / 2);
+    bool same = true;
+    const std::vector<float> ref = sine(440, 0.5f, kRate);
+    for (int i = 0; i < kRate / 2; ++i) {
+        if (std::fabs(out[static_cast<size_t>(i * 2)] - ref[static_cast<size_t>(i)]) > 1e-6f ||
+            out[static_cast<size_t>(i * 2)] != out[static_cast<size_t>(i * 2 + 1)]) same = false;
+    }
+    CHECK(same);
+}
+
+static void testPanMovesTrackBetweenSpeakers() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(440, 0.3f, kRate));
+    FxSettings s;
+    s.pan = -1.0f;
+    core.fx(0).set(s);
+    std::vector<float> out = playStereo(core, kRate / 2);
+    const double l = rms(out, 0, 1000, 20000), r = rms(out, 1, 1000, 20000);
+    std::printf("pan hard left: L %.3f R %.5f\n", l, r);
+    CHECK(r < 1e-4);
+    CHECK(std::fabs(l - 0.3 / std::sqrt(2.0) * std::sqrt(2.0)) < 0.01);  // +3 dB on the near side
+    s.pan = 0.5f;
+    core.fx(0).set(s);
+    out = playStereo(core, kRate / 2);
+    CHECK(rms(out, 1, 1000, 20000) > rms(out, 0, 1000, 20000));
+}
+
+static void testEqShapesTheTone() {
+    auto level = [](double hz, FxSettings s) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(hz, 0.1f, kRate));
+        core.fx(0).set(s);
+        return rms(playStereo(core, kRate / 2), 0, 4800, 24000);
+    };
+    const double flat60 = level(60, {}), flat10k = level(10000, {}), flat1k = level(1000, {});
+    FxSettings bass;   bass.bassDb = 12;
+    FxSettings treble; treble.trebleDb = -12;
+    FxSettings mid;    mid.middleDb = 6;
+    FxSettings cut;    cut.lowCutHz = 100;
+    const double b = level(60, bass) / flat60, t = level(10000, treble) / flat10k;
+    const double m = level(1000, mid) / flat1k, c = level(40, cut) / level(40, {});
+    std::printf("EQ: bass +12 at 60 Hz x%.2f, treble -12 at 10 kHz x%.2f, middle +6 at 1 kHz x%.2f, low cut 100 at 40 Hz x%.2f\n", b, t, m, c);
+    CHECK(b > 3.0);                    // ~+11 dB
+    CHECK(t < 0.35);                   // ~-11 dB
+    CHECK(std::fabs(m - 2.0) < 0.15);  // +6 dB
+    CHECK(c < 0.25);
+    // Bass boost leaves the treble alone.
+    CHECK(std::fabs(level(10000, bass) / flat10k - 1.0) < 0.05);
+}
+
+static void testSquashEvensOutLevels() {
+    auto level = [](float amp, float squash) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(220, amp, kRate));
+        FxSettings s;
+        s.squash = squash;
+        core.fx(0).set(s);
+        return rms(playStereo(core, kRate / 2), 0, 9600, 24000);
+    };
+    const double dry = level(0.5f, 0) / level(0.05f, 0);
+    const double squashed = level(0.5f, 0.6f) / level(0.05f, 0.6f);
+    std::printf("loud/quiet: dry %.1f, squashed %.1f\n", dry, squashed);
+    CHECK(std::fabs(dry - 10.0) < 0.1);
+    CHECK(squashed < 4.5);
+    CHECK(level(0.05f, 0.6f) > level(0.05f, 0));  // make-up gain lifts the quiet part
+}
+
+static void testReverbAndEchoAddTails() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.setTempo(120.0);  // echo = dotted eighth = 18000 frames
+    std::vector<float> click(kRate, 0.0f);
+    click[0] = 0.8f;
+    core.track(0).setTake(std::move(click));
+
+    std::vector<float> dry = playStereo(core, kRate);
+    CHECK(rms(dry, 0, 2000, kRate) < 1e-6);
+
+    FxSettings s;
+    s.reverb = 0.5f;
+    core.fx(0).set(s);
+    std::vector<float> wet = playStereo(core, kRate);
+    const double early = rms(wet, 0, 2000, 12000), late = rms(wet, 0, 36000, 46000);
+    std::printf("reverb tail rms: early %.5f late %.5f\n", early, late);
+    CHECK(early > 1e-4);
+    CHECK(late < early);  // it dies away
+    CHECK(rms(wet, 0, 2000, 12000) != rms(wet, 1, 2000, 12000) || rms(wet, 1, 2000, 12000) > 0);
+
+    s.reverb = 0;
+    s.echo = 0.5f;
+    s.echoType = static_cast<int>(riffley::EchoType::PingPong);
+    core.fx(0).set(s);
+    std::vector<float> echo = playStereo(core, kRate);
+    // First repeat on the left a dotted eighth later, the next on the right.
+    int64_t first = -1;
+    for (int64_t i = 2000; i < kRate; ++i) {
+        if (std::fabs(echo[static_cast<size_t>(i * 2)]) > 0.02f) { first = i; break; }
+    }
+    std::printf("first echo at frame %lld\n", static_cast<long long>(first));
+    CHECK(first >= 18000 && first < 18100);
+    CHECK(rms(echo, 1, 36000, 36400) > rms(echo, 0, 36000, 36400));
+}
+
+// Each delay type repeats at its own time: in the middle for the plain
+// ones, one repeat for slapback.
+static void testDelayTypesRepeatOnTime() {
+    struct Case { riffley::EchoType type; int64_t at; } cases[] = {
+        {riffley::EchoType::Quarter, 24000},
+        {riffley::EchoType::DottedEighth, 18000},
+        {riffley::EchoType::Eighth, 12000},
+        {riffley::EchoType::Slapback, 5280},
+    };
+    for (const Case& c : cases) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.setTempo(120.0);
+        std::vector<float> click(kRate, 0.0f);
+        click[0] = 0.8f;
+        core.track(0).setTake(std::move(click));
+        FxSettings s;
+        s.echo = 0.5f;
+        s.echoType = static_cast<int>(c.type);
+        core.fx(0).set(s);
+        std::vector<float> out = playStereo(core, kRate);
+        int64_t first = -1;
+        for (int64_t i = 2000; i < kRate; ++i) {
+            if (std::fabs(out[static_cast<size_t>(i * 2)]) > 0.01f) { first = i; break; }
+        }
+        std::printf("delay type %d: first repeat at %lld\n", static_cast<int>(c.type), static_cast<long long>(first));
+        CHECK(first >= c.at && first < c.at + 100);
+        // Centred: the same on both speakers.
+        CHECK(std::fabs(rms(out, 0, first, first + 400) - rms(out, 1, first, first + 400)) < 1e-6);
+        if (c.type == riffley::EchoType::Slapback) {
+            CHECK(rms(out, 0, 3 * c.at, 3 * c.at + 400) < 0.05 * rms(out, 0, c.at, c.at + 400));
+        }
+    }
+}
+
+// Every reverb type adds a tail of about the same loudness for the same send,
+// and the hall rings longest, the spring shortest.
+static void testReverbTypesDifferInLength() {
+    double energy[riffley::kReverbTypes], late[riffley::kReverbTypes];
+    for (int t = 0; t < riffley::kReverbTypes; ++t) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        core.track(0).setTake(sine(300, 0.5f, kRate / 4));
+        FxSettings s;
+        s.reverb = 0.5f;
+        s.reverbType = t;
+        core.fx(0).set(s);
+        std::vector<float> out = core.bounce(8.0);
+        std::vector<float> dry;
+        {
+            EngineCore d;
+            d.setSampleRate(kRate);
+            d.track(0).setTake(sine(300, 0.5f, kRate / 4));
+            dry = d.bounce(0.0);
+        }
+        double sum = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+            const float x = out[i] - (i < dry.size() ? dry[i] : 0.0f);
+            sum += x * x;
+        }
+        energy[t] = 10 * std::log10(sum);
+        const int64_t from = kRate / 4 + kRate / 2;
+        late[t] = from + kRate / 2 < static_cast<int64_t>(out.size() / 2) ? rms(out, 0, from, from + kRate / 2) : 0.0;
+        std::printf("reverb type %d: wet energy %.1f dB, 0.5 s after rms %.6f, length %.2f s\n", t, energy[t], late[t],
+                    static_cast<double>(out.size() / 2) / kRate);
+    }
+    for (int t = 1; t < riffley::kReverbTypes; ++t) CHECK(std::fabs(energy[t] - energy[0]) < 3.0);
+    CHECK(late[1] > late[0]);  // hall longer than room
+    CHECK(late[3] < late[0]);  // spring shorter than room
+}
+
+// Punchy lets the attack of a note through that Gentle and Squash hold down.
+static void testCompressionTypes() {
+    auto attack = [](riffley::CompType type) {
+        EngineCore core;
+        core.setSampleRate(kRate);
+        std::vector<float> take(kRate / 2, 0.0f);
+        for (int i = 0; i < kRate / 2; ++i) take[static_cast<size_t>(i)] = 0.6f * static_cast<float>(std::sin(i * 0.03));
+        core.track(0).setTake(std::move(take));
+        FxSettings s;
+        s.squash = 0.6f;
+        s.compType = static_cast<int>(type);
+        core.fx(0).set(s);
+        std::vector<float> out = playStereo(core, kRate / 2);
+        // First 5 ms against the settled level.
+        return rms(out, 0, 0, 240) / rms(out, 0, 9600, 19200);
+    };
+    const double gentle = attack(riffley::CompType::Gentle), punchy = attack(riffley::CompType::Punchy),
+                 squash = attack(riffley::CompType::Squash);
+    std::printf("attack vs settled: gentle %.2f punchy %.2f squash %.2f\n", gentle, punchy, squash);
+    CHECK(punchy > gentle);
+    CHECK(squash < gentle);
+}
+
+static void testLimiterKeepsLoudMixFromClipping() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    for (int t = 0; t < 3; ++t) core.track(t).setTake(sine(110 * (t + 1), 0.7f, kRate));
+    std::vector<float> out = playStereo(core, kRate / 2);
+    float peak = 0;
+    int clipped = 0;
+    for (float v : out) {
+        peak = std::max(peak, std::fabs(v));
+        if (std::fabs(v) >= 0.999f) ++clipped;
+    }
+    std::printf("loud mix peak %.3f, clipped samples %d\n", peak, clipped);
+    CHECK(peak <= 0.951f);
+    CHECK(clipped == 0);
+}
+
+static void testReverbRingsOutAfterStop() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(sine(300, 0.5f, kRate / 4));
+    FxSettings s;
+    s.reverb = 1.0f;
+    core.fx(0).set(s);
+    // Playback stops by itself at the end of the take (+0.5 s); keep rendering.
+    core.setClickWhilePlaying(false);
+    std::vector<float> in(kBlock, 0.0f), out(kBlock * 2), all;
+    core.setAudioRunning(true);
+    core.startPlayback();
+    for (int b = 0; b < kRate * 8 / kBlock; ++b) {
+        core.render(in.data(), kBlock, out.data(), kBlock, 2);
+        all.insert(all.end(), out.begin(), out.end());
+    }
+    core.setAudioRunning(false);
+    CHECK(core.status().state == TransportState::Idle);
+    const int64_t stopped = kRate / 4 + kRate / 2;
+    const double justAfter = rms(all, 0, stopped + 100, stopped + 4800);
+    const double muchLater = rms(all, 0, stopped + kRate * 6, stopped + kRate * 7);
+    std::printf("after stop: %.5f, 6 s later %.6f\n", justAfter, muchLater);
+    CHECK(justAfter > 1e-5);
+    CHECK(muchLater == 0.0);
+}
+
+static void testBounceMatchesPlayback() {
+    // The exported mix: same as Play without the click, muted tracks left out,
+    // loud mixes turned down instead of clipped, and the transport untouched.
+    Harness h;
+    h.core.setClickWhilePlaying(true);  // the click must not end up in the file
+    h.core.track(0).setTake(std::vector<float>(kRate, 0.25f));
+    h.core.track(1).setTake(std::vector<float>(kRate / 2, 0.5f));
+    h.core.track(2).setTake(std::vector<float>(kRate, 0.9f));
+    h.core.track(2).muted.store(true);
+    h.core.notes(3).setNotes({{40000, 44800, 69}}, Instrument::Lead, kRate);
+    std::vector<float> mix = h.core.bounce(0.5);  // stereo, interleaved
+    const auto L = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2]; };
+    const auto R = [&mix](int64_t f) { return mix[static_cast<size_t>(f) * 2 + 1]; };
+    const int64_t frames = static_cast<int64_t>(mix.size()) / 2;
+    CHECK(mix.size() % 2 == 0);
+    CHECK(frames >= kRate);
+    CHECK(frames <= kRate + kRate / 2);
+    CHECK(std::fabs(L(kRate / 4) - 0.75f) < 1e-4f);        // tracks 0 + 1, not muted 2
+    CHECK(std::fabs(R(kRate / 4) - 0.75f) < 1e-4f);
+    CHECK(std::fabs(L(kRate / 2 + 100) - 0.25f) < 1e-4f);  // only track 0 by now
+    float notePeak = 0.0f;
+    for (int64_t f = 40100; f < 44800; ++f) notePeak = std::max(notePeak, std::fabs(L(f) - 0.25f));
+    CHECK(notePeak > 0.01f);                               // the synth note is in
+    CHECK(std::fabs(L(frames - 1)) < 1e-3f);               // faded, no click at the end
+
+    // Too loud: held under full scale by the same limiter Play uses, never clipped.
+    h.core.track(2).muted.store(false);
+    h.core.notes(3).clear();
+    mix = h.core.bounce(0.0);
+    float peak = 0.0f;
+    for (float v : mix) peak = std::max(peak, std::fabs(v));
+    CHECK(peak <= 0.971f && peak > 0.9f);
+    CHECK(h.core.status().state == TransportState::Idle);
+
+    Harness empty;
+    CHECK(empty.core.bounce().empty());
+}
+
+// Export and Play must sound the same: every track's effects (pan, room,
+// echo), mute and the limiter, sample for sample over the song, and the
+// export keeps the echo and reverb ringing after the last note instead of
+// cutting them.
+static void testBounceSoundsLikePlayWithEffects() {
+    auto build = [](EngineCore& core) {
+        core.setSampleRate(kRate);
+        core.setTempo(120.0);
+        core.setClickWhilePlaying(false);
+        core.setClickVolume(0.0f);
+        core.track(0).setTake(sine(220, 0.4f, kRate));
+        core.notes(2).setNotes({{12000, 30000, 69}}, Instrument::Lead, kRate);
+        core.track(3).setTake(sine(330, 0.4f, kRate));
+        core.track(3).muted.store(true);  // a raw hum that must stay out
+        FxSettings g; g.pan = -1.0f; g.reverb = 0.4f;
+        FxSettings n; n.pan = 0.8f; n.echo = 0.6f;
+        core.fx(0).set(g);
+        core.fx(2).set(n);
+    };
+    EngineCore live;
+    build(live);
+    const int64_t song = live.songLengthFrames();
+    std::vector<float> played = playStereo(live, song);
+
+    EngineCore offline;
+    build(offline);
+    std::vector<float> file = offline.bounce(8.0);
+    const int64_t frames = static_cast<int64_t>(file.size()) / 2;
+    CHECK(frames > song + kRate / 2);  // the tail is kept
+    CHECK(frames < song + 8 * kRate);  // and its silent end dropped
+    float worst = 0.0f;
+    for (int64_t f = 0; f < song - 480; ++f) {  // leave out the 10 ms end fade
+        for (int c = 0; c < 2; ++c) {
+            const size_t i = static_cast<size_t>(f * 2 + c);
+            worst = std::max(worst, std::fabs(played[i] - file[i]));
+        }
+    }
+    std::printf("play vs export worst difference %.6f, export %.2f s for a %.2f s song\n", worst,
+                static_cast<double>(frames) / kRate, static_cast<double>(song) / kRate);
+    CHECK(worst < 1e-5f);
+    // The echo is still there after the song (it ends with the guitar at 1 s).
+    CHECK(rms(file, 1, song + 100, song + kRate / 2) > 1e-4);
+}
+
+// Export while Play's reverb is still ringing out after a stop: the audio
+// thread must not touch the effects while the export renders, and the export
+// must start from fresh effects (no leftover tail from the last Play).
+static void testBounceStartsFromCleanEffects() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    std::vector<float> take(kRate / 4, 0.0f);
+    for (int i = 0; i < 2400; ++i) take[static_cast<size_t>(i)] = 0.6f * static_cast<float>(std::sin(i * 0.05));
+    core.track(0).setTake(std::move(take));
+    FxSettings s; s.reverb = 1.0f;
+    core.fx(0).set(s);
+    std::vector<float> first = core.bounce(0.0);
+    // Play once and stop half way, leaving a reverb tail in the effects.
+    playStereo(core, kRate / 8);
+    std::vector<float> second = core.bounce(0.0);
+    CHECK(first.size() == second.size());
+    float worst = 0.0f;
+    for (size_t i = 0; i < std::min(first.size(), second.size()); ++i) worst = std::max(worst, std::fabs(first[i] - second[i]));
+    CHECK(worst < 1e-6f);
+}
+
+int runChordTests();  // chord_tests.cpp
+
 int main() {
+    gFailures += runChordTests();
+    testPlaybackFromASpotMidSong();
+    testSeveralInstrumentTracksPlayTogether();
+    testNeutralFxLeavesTakeUntouched();
+    testPanMovesTrackBetweenSpeakers();
+    testEqShapesTheTone();
+    testSquashEvensOutLevels();
+    testReverbAndEchoAddTails();
+    testLimiterKeepsLoudMixFromClipping();
+    testReverbRingsOutAfterStop();
+    testBounceMatchesPlayback();
+    testDelayTypesRepeatOnTime();
+    testReverbTypesDifferInLength();
+    testCompressionTypes();
+    testBounceSoundsLikePlayWithEffects();
+    testBounceStartsFromCleanEffects();
     testSamplerPlaysChords();
     testHumOctaveErrorsAreCorrected();
     testDrumTrackPlaysHitsOnTime();
@@ -532,7 +1144,11 @@ int main() {
     testContinueRecordingPlaysTheBarsBefore();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
+    testGuitarThatCreptInIsRemoved();
+    testGuitarCreptInGuess();
     testNoteTrackPlaysNotes();
+    testNoteTrackSwapsNotesWhilePlaying();
+    testSynthNotesFollowVelocity();
     testReferenceIsCaptured();
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();

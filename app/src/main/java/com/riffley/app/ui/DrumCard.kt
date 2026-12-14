@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.riffley.app.ui
 
 import androidx.compose.animation.core.Animatable
@@ -21,7 +23,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.riffley.app.ui.theme.Background
 import com.riffley.app.ui.theme.Cream
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +47,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.DrumPad
 import com.riffley.app.data.Lane
@@ -62,7 +72,10 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
     val chosen = drums.chosen
     var open by rememberSaveable { mutableStateOf(false) }
     if (!drums.finderOpen && chosen != null) {
-        TrackHeading(state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open }) {
+        TrackHeading(
+            state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open },
+            onMute = actions::toggleMute, onSolo = actions::toggleSolo,
+        ) {
             Text(chosen.style, color = Beat, fontFamily = RiffleyFonts.numbers)
         }
         if (!open) return
@@ -72,11 +85,12 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
             Text("Tap a rhythm", fontWeight = FontWeight.Bold, fontSize = FontSizes.brand)
         } else if (chosen != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MuteSoloButtons(state.mix, Lane.Drums, actions::toggleMute, actions::toggleSolo)
                 Spacer(Modifier.weight(1f))
-                if (state.transport == Transport.Idle) TextButton(onClick = actions::removeDrums) { Text("Remove") }
+                // Greyed out while playing rather than hidden, so the card keeps its height.
+                TextButton(onClick = actions::removeDrums, enabled = state.transport == Transport.Idle) { Text("Remove") }
             }
             VolumeRow(state.mix, Lane.Drums, actions::setVolume)
+            SoundRow(state, Lane.Drums, soundTitle(Lane.Drums), actions::setEffects, actions::resetEffects)
             Text("${chosen.style} · recorded at ${chosen.originalBpm} BPM", color = TextDim, fontSize = FontSizes.small)
         }
 
@@ -94,12 +108,7 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
             TextButton(onClick = actions::closeDrumFinder) { Text("Close") }
             return@Column
         }
-        Text(
-            if (drums.tapping) "Tap kick and snare along with the song. Matches update as you tap."
-            else "Tap a match to hear it with your guitar, then Use the one you like.",
-            color = TextDim,
-            fontSize = FontSizes.small,
-        )
+        val tappingNow = drums.tapping && state.transport != Transport.Idle
         Spacer(Modifier.height(Spacing.ml))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.l)) {
             TapPad("Kick", DrumPad.Kick, Beat, actions, Modifier.weight(1f))
@@ -113,14 +122,32 @@ fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = actions::onDrumTapPlayPressed) {
-                Text(if (drums.tapping && state.transport != Transport.Idle) "Stop" else "Tap again")
+                Text(if (tappingNow) "Stop" else if (drums.kickTaps + drums.snareTaps > 0) "Tap again" else "Tap along")
             }
             if (drums.kickTaps + drums.snareTaps > 0) TextButton(onClick = actions::clearDrumTaps) { Text("Clear") }
             TextButton(onClick = actions::closeDrumFinder) { Text("Close") }
         }
 
-        for (match in drums.matches) {
-            MatchRow(match, playing = drums.auditioningId == match.id && state.transport == Transport.Playing, actions)
+        fun playing(g: GrooveUi) = drums.auditioningId == g.id && state.transport == Transport.Playing
+        if (drums.matches.isNotEmpty()) {
+            Spacer(Modifier.height(Spacing.ml))
+            Text("Best matches", fontWeight = FontWeight.Bold)
+            for (match in drums.matches) GrooveRow(match, playing(match), actions)
+        }
+
+        if (drums.styles.isNotEmpty()) {
+            Spacer(Modifier.height(Spacing.ml))
+            Text("Browse by style", fontWeight = FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                for (style in drums.styles) {
+                    FilterChip(
+                        selected = drums.browseStyle == style,
+                        onClick = { actions.browseDrumStyle(style) },
+                        label = { Text(style) },
+                    )
+                }
+            }
+            for (g in drums.browse) GrooveRow(g, playing(g), actions)
         }
         Spacer(Modifier.height(Spacing.ml))
         Text(DRUM_CREDITS, color = TextDim, fontSize = FontSizes.tiny)
@@ -164,32 +191,46 @@ private fun TapPad(label: String, pad: DrumPad, color: Color, actions: RecorderA
     }
 }
 
+/** A groove to try: Preview plays it with the song (press again to stop), Add puts it on the drum track. */
 @Composable
-private fun MatchRow(match: GrooveUi, playing: Boolean, actions: RecorderActions) {
+private fun GrooveRow(groove: GrooveUi, playing: Boolean, actions: RecorderActions) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RiffleyShapes.panel)
             .background(if (playing) SurfaceHigh else Color.Transparent)
-            .clickable { actions.auditionGroove(match.id) }
+            .clickable { actions.auditionGroove(groove.id) }
             .padding(vertical = Spacing.s, horizontal = Spacing.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            "${match.percent ?: 0}%",
-            fontWeight = FontWeight.Black,
-            fontFamily = RiffleyFonts.display,
-            fontSize = FontSizes.title,
-            modifier = Modifier.width(Sizes.sliderLabelWidth),
-        )
+        Box(
+            Modifier
+                .size(Sizes.previewButton)
+                .clip(CircleShape)
+                .background(if (playing) Accent else Cream)
+                .semantics { contentDescription = if (playing) "Stop preview" else "Preview ${groove.style}" },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (playing) Box(Modifier.size(Sizes.previewGlyph * 0.7f).clip(RiffleyShapes.small).background(Background))
+            else Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Background, modifier = Modifier.size(Sizes.previewGlyph))
+        }
+        Spacer(Modifier.width(Spacing.m))
         Column(Modifier.weight(1f)) {
-            Text(match.style, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (groove.percent != null) {
+                    Text("${groove.percent}%  ", fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.numbers)
+                }
+                Text(groove.style, fontWeight = FontWeight.Bold)
+            }
             Text(
-                if (playing) "Playing with your song  ·  tap to stop" else "Played at ${match.originalBpm} BPM  ·  tap to hear",
+                if (playing) "Previewing with your song" else "Drummer ${groove.drummer}  ·  played at ${groove.originalBpm} BPM",
                 color = TextDim,
                 fontSize = FontSizes.caption,
+                // One line either way, so starting a preview doesn't change the row's height.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = { actions.useGroove(match.id) }) { Text("Use") }
+        TextButton(onClick = { actions.useGroove(groove.id) }) { Text("Add") }
     }
 }
