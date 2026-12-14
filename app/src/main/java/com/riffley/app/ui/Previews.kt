@@ -44,12 +44,14 @@ object NoOpActions : RecorderActions {
     override fun undoTrim() {}
     override fun undo() {}
     override fun arm(lane: com.riffley.app.data.Lane) {}
-    override fun updateHum(change: (HumSettings) -> HumSettings) {}
-    override fun guessKey() {}
-    override fun deleteHum() {}
-    override fun editNote(index: Int, note: com.riffley.app.data.PlayedNote) {}
-    override fun deleteNote(index: Int) {}
-    override fun quantizeNotes(beats: Double) {}
+    override fun addPart(sound: com.riffley.app.data.Sound): Int = -1
+    override fun removeEmptyPart(part: Int) {}
+    override fun updateHum(part: Int, change: (HumSettings) -> HumSettings) {}
+    override fun guessKey(part: Int) {}
+    override fun deleteHum(part: Int) {}
+    override fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote) {}
+    override fun deleteNote(part: Int, index: Int) {}
+    override fun quantizeNotes(part: Int, beats: Double) {}
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}

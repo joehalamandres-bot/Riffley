@@ -80,15 +80,24 @@ interface RecorderActions {
     fun closeDrumFinder()
     fun removeDrums()
 
-    // Hum test
-    fun updateHum(change: (HumSettings) -> HumSettings)
-    fun guessKey()
-    fun deleteHum()
-    /** Replace note [index] of the melody after a drag in the graph. */
-    fun editNote(index: Int, note: com.riffley.app.data.PlayedNote)
-    fun deleteNote(index: Int)
-    /** Line the melody's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
-    fun quantizeNotes(beats: Double)
+    // Instrument tracks (up to MAX_PARTS). [part] is HumUiState.index.
+    /**
+     * Adds an empty instrument track playing [sound] and record-arms it, so
+     * Record hums onto it. Returns its index, or -1 when there is no room
+     * (MAX_PARTS already) or no guitar take to hum over yet.
+     */
+    fun addPart(sound: com.riffley.app.data.Sound): Int
+    /** Drops an instrument track that has nothing in it yet (Cancel). Record goes back to the guitar. */
+    fun removeEmptyPart(part: Int)
+    fun updateHum(part: Int, change: (HumSettings) -> HumSettings)
+    fun guessKey(part: Int)
+    /** Deletes the track's hum and notes (Undo brings them back); the empty track stays to hum again or cancel. */
+    fun deleteHum(part: Int)
+    /** Replace note [index] of the track after a drag in the graph. */
+    fun editNote(part: Int, index: Int, note: com.riffley.app.data.PlayedNote)
+    fun deleteNote(part: Int, index: Int)
+    /** Line the track's notes up to a grid of [beats] (0 = back to the hummed timing, unedited notes only). */
+    fun quantizeNotes(part: Int, beats: Double)
 
     /** Guitar: Record adds bars at the end of the take (on) or records a new take (off). */
     fun setContinueTake(on: Boolean)
@@ -98,7 +107,7 @@ interface RecorderActions {
      */
     fun repeatBars(fromBar: Int, toBar: Int, times: Int)
 
-    /** Record-arm a track (Guitar or Melody; one at a time). Only when stopped. */
+    /** Record-arm a track (Guitar or an instrument track's Lane.Part; one at a time). Only when stopped. */
     fun arm(lane: Lane)
 
     // Ideas (songs). All only when stopped (transport Idle).

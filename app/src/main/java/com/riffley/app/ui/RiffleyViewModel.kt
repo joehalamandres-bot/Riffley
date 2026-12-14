@@ -22,6 +22,9 @@ import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
 import com.riffley.app.data.LiveHum
 import com.riffley.app.data.LivePitch
+import com.riffley.app.data.MAX_PARTS
+import com.riffley.app.data.Parts
+import com.riffley.app.data.Slots
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.HumStore
@@ -35,6 +38,7 @@ import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,15 +50,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-const val GUITAR_TRACK = 0
-/** Instrument track 1 (track 3 in the app): the cleaned hum and its notes. */
-const val HUM_TRACK = 2
-/** The hum as the mic heard it, guitar and all. A scratch slot for the test. */
-const val HUM_RAW_TRACK = 3
-/** Instrument track 3 (track 5 in the app): drums from the drum finder. */
-const val DRUM_TRACK = 4
-/** Track slots in the engine (kMaxTracks). */
-private const val TRACK_SLOTS = 6
+const val GUITAR_TRACK = Slots.GUITAR
+/** Drums from the drum finder. Instrument tracks' slots: see [Slots]. */
+const val DRUM_TRACK = Slots.DRUMS
 
 private fun ideasUi(store: IdeaStore, listOpen: Boolean): IdeasUiState {
     val list = store.list()
@@ -74,12 +72,13 @@ private const val MAX_RECORD_SECONDS = 600
 class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
     private val ideaStore = IdeaStore(app)
     private var store = SongStore(app, ideaStore.currentId())
-    private var humStore = HumStore(app, ideaStore.currentId())
+    /** Each instrument track's settings, hum analysis and notes, by part index. */
+    private var humStores = humStoresFor(ideaStore.currentId())
+    private fun humStoresFor(id: String) = List(MAX_PARTS) { HumStore(getApplication(), id, it) }
     private val engine = NativeEngine()
     private val _state = MutableStateFlow(
         RecorderUiState(
             settings = store.load(),
-            hum = HumUiState(settings = humStore.loadSettings()),
             mix = store.loadMix(),
             ideas = ideasUi(ideaStore, listOpen = false),
         )
@@ -90,7 +89,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var lastTransport = Transport.Idle
     private var recordingTrack = -1
     private var reachedRecording = false
-    private var notesDirty = false
+    /** Instrument tracks whose notes changed while the transport ran; sent to the engine once it stops. */
+    private val notesDirty = mutableSetOf<Int>()
     private var micPermission = false
     private var sampleRate = 48_000
     private var level = 0f
@@ -110,40 +110,67 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         viewModelScope.launch { loadDrums() }
     }
 
-    /** Loads the open idea's takes and hum into the engine. */
+    /** Loads the open idea's takes and instrument tracks into the engine. */
     private suspend fun loadSong() {
-        run {
-            val file = store.trackFile(GUITAR_TRACK)
-            if (file.exists()) {
-                withContext(Dispatchers.IO) { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }
-                refreshTake()
-            }
-            val analysis = withContext(Dispatchers.IO) {
-                for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
-                    val f = store.trackFile(t)
-                    if (f.exists()) engine.loadTrack(t, f.absolutePath)
-                }
-                val ref = store.referenceFile(HUM_RAW_TRACK)
-                if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-                humStore.loadAnalysis() to humStore.loadNotes()
-            }
-            setHumLoaded(analysis.first, analysis.second)
+        val file = store.trackFile(GUITAR_TRACK)
+        if (file.exists()) {
+            withContext(Dispatchers.IO) { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }
+            refreshTake()
+        }
+        for (part in Slots.parts) {
+            val loaded = withContext(Dispatchers.IO) { loadPartFiles(part) }
+            if (loaded != null) setHumLoaded(part, loaded.first, loaded.second, add = true)
         }
     }
 
-    /** Shows a melody part just loaded (or restored): its analysis and any hand-edited notes. */
-    private fun setHumLoaded(analysis: HumAnalysis?, edited: List<PlayedNote>?) {
-        _state.update {
-            it.copy(
-                hum = it.hum.copy(
-                    analysis = analysis,
-                    hasTake = engine.trackLengthFrames(HUM_RAW_TRACK) > 0,
-                    edited = edited != null,
-                    notes = edited ?: it.hum.notes,
-                ),
-            )
+    /** The files that make up an instrument track. */
+    private fun partFiles(part: Int) = listOf(
+        store.trackFile(Slots.notes(part)), store.trackFile(Slots.raw(part)), store.referenceFile(Slots.raw(part)),
+        humStores[part].analysisFile(), humStores[part].notesFile(),
+    )
+
+    /**
+     * Loads an instrument track's audio into the engine (clearing what isn't
+     * there) and returns its analysis and hand-edited notes, or null when the
+     * track has nothing saved. IO thread.
+     */
+    private fun loadPartFiles(part: Int): Pair<HumAnalysis?, List<PlayedNote>?>? {
+        for (t in listOf(Slots.notes(part), Slots.raw(part))) {
+            val f = store.trackFile(t)
+            if (f.exists()) engine.loadTrack(t, f.absolutePath) else engine.clearTrack(t)
         }
-        reshapeNotes()
+        val ref = store.referenceFile(Slots.raw(part))
+        if (ref.exists()) engine.loadReference(Slots.raw(part), ref.absolutePath)
+        if (partFiles(part).none { it.exists() }) return null
+        return humStores[part].loadAnalysis() to humStores[part].loadNotes()
+    }
+
+    /** Changes instrument track [part] in the state (if it is there). */
+    private fun updatePart(part: Int, change: (HumUiState) -> HumUiState) {
+        _state.update { s -> s.copy(parts = s.parts.map { if (it.index == part) change(it) else it }) }
+    }
+
+    private fun partState(part: Int): HumUiState? = _state.value.part(part)
+
+    /**
+     * Shows an instrument track just loaded (or restored): its analysis and any
+     * hand-edited notes. [add]: put it in the track list if it isn't there.
+     */
+    private fun setHumLoaded(part: Int, analysis: HumAnalysis?, edited: List<PlayedNote>?, add: Boolean) {
+        val hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0
+        _state.update { s ->
+            val old = s.part(part)
+            if (old == null && !add) return@update s
+            val base = old ?: HumUiState(index = part, settings = humStores[part].loadSettings())
+            val next = base.copy(
+                analysis = analysis,
+                hasTake = hasTake,
+                edited = edited != null,
+                notes = edited ?: if (analysis == null) emptyList() else base.notes,
+            )
+            s.copy(parts = (s.parts.filter { it.index != part } + next).sortedBy { it.index })
+        }
+        reshapeNotes(part)
         applyMutes()
     }
 
@@ -203,13 +230,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         tunerJob?.cancel()
         ideaStore.setCurrent(id)
         store = SongStore(getApplication(), id)
-        humStore = HumStore(getApplication(), id)
-        for (t in 0 until TRACK_SLOTS) engine.clearTrack(t)
-        engine.setNotes(HUM_TRACK, FloatArray(0), 0)
+        humStores = humStoresFor(id)
+        for (t in 0 until Slots.COUNT) engine.clearTrack(t)
+        for (part in Slots.parts) engine.setNotes(Slots.notes(part), FloatArray(0), 0)
         engine.setDrumHits(DRUM_TRACK, FloatArray(0))
         undoSteps.clear()
         drumTaps.clear()
-        notesDirty = false
+        notesDirty.clear()
         guitarBoost = 1f
         val drumsReady = _state.value.drums.ready
         _state.update {
@@ -217,7 +244,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 settings = store.load(),
                 engineReady = it.engineReady,
                 micReady = it.micReady,
-                hum = HumUiState(settings = humStore.loadSettings()),
                 mix = store.loadMix(),
                 drums = DrumUiState(
                     ready = drumsReady,
@@ -237,7 +263,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     fun startEngine(micPermission: Boolean) {
         this.micPermission = micPermission
-        val ok = engine.start(withInput = micPermission, phoneEchoCancel = _state.value.hum.settings.phoneEchoCancel)
+        val ok = engine.start(withInput = micPermission, phoneEchoCancel = phoneEchoCancel())
         val mic = ok && engine.hasInput
         _state.update {
             it.copy(
@@ -252,6 +278,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         startPolling()
     }
+
+    /** Voice-call mic mode (the phone's own echo canceller): one setting for the whole idea. */
+    private fun phoneEchoCancel(): Boolean =
+        _state.value.parts.firstOrNull()?.settings?.phoneEchoCancel ?: humStores[0].loadSettings().phoneEchoCancel
 
     fun stopEngine() {
         pollJob?.cancel()
@@ -279,8 +309,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     _state.update { it.copy(message = "Riffley needs the microphone to record.") }
                     return
                 }
-                if (s.armed == Lane.Melody) {
-                    startHumRecording()
+                val armed = s.armed
+                if (armed is Lane.Part) {
+                    startHumRecording(armed.index)
                     return
                 }
                 val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
@@ -371,8 +402,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /**
      * An edit in song time that every track follows (repeating or deleting
-     * bars): applies [editAudio] to each recorded track and [editAnalysis] to
-     * the melody's notes, moves the cut, and keeps the old idea for Undo.
+     * bars): applies [editAudio] to each recorded track and [editAnalysis] and
+     * [editNotes] to every instrument track's notes, moves the cut, and keeps
+     * the old idea for Undo.
      */
     private fun editAllTracks(
         undoLabel: String,
@@ -384,29 +416,33 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val s = _state.value
         val trim = store.trimEnd(GUITAR_TRACK)
         viewModelScope.launch {
-            val analysis = withContext(Dispatchers.IO) {
+            val edited = withContext(Dispatchers.IO) {
                 backUpGuitarTake()
-                backUpHum()
-                for (t in listOf(GUITAR_TRACK, HUM_TRACK, HUM_RAW_TRACK)) {
+                for (part in Slots.parts) backUpHum(part)
+                val slots = listOf(GUITAR_TRACK) + Slots.parts.flatMap { listOf(Slots.notes(it), Slots.raw(it)) }
+                for (t in slots) {
                     if (engine.fullLengthFrames(t) <= 0) continue
                     editAudio(t)
                     engine.saveTrack(t, store.trackFile(t).absolutePath)
                 }
-                if (engine.fullLengthFrames(HUM_RAW_TRACK) > 0) {
-                    engine.saveReference(HUM_RAW_TRACK, store.referenceFile(HUM_RAW_TRACK).absolutePath)
+                s.parts.associate { p ->
+                    val raw = Slots.raw(p.index)
+                    if (engine.fullLengthFrames(raw) > 0) {
+                        engine.saveReference(raw, store.referenceFile(raw).absolutePath)
+                    }
+                    val a = p.analysis?.let(editAnalysis)
+                    a?.let { humStores[p.index].saveAnalysis(it) }
+                    // Hand-edited (or written) notes follow the same edit.
+                    val notes = if (p.edited) editNotes(p.notes).also { humStores[p.index].saveNotes(it) } else null
+                    p.index to (a to notes)
                 }
-                val a = s.hum.analysis?.let(editAnalysis)
-                a?.let { humStore.saveAnalysis(it) }
-                // Hand-edited notes follow the same edit.
-                val edited = if (s.hum.edited) editNotes(s.hum.notes).also { humStore.saveNotes(it) } else null
-                a to edited
             }
             store.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
-            _state.update {
-                it.copy(hum = it.hum.copy(analysis = analysis.first, notes = analysis.second ?: it.hum.notes))
+            for ((part, e) in edited) {
+                updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes) }
             }
             refreshTake()
-            reshapeNotes()
+            for (part in edited.keys) reshapeNotes(part)
             applyDrumsToEngine()
             applyMutes()
             pushUndo(UndoStep.RestoreAll(undoLabel))
@@ -417,43 +453,57 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun arm(lane: Lane) {
         val s = _state.value
         if (s.transport != Transport.Idle || lane == Lane.Drums) return
-        if (lane == Lane.Melody && !s.take.hasAudio) {
-            _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
-            return
+        if (lane is Lane.Part) {
+            if (s.part(lane.index) == null) return
+            if (!s.take.hasAudio) {
+                _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
+                return
+            }
         }
         _state.update { it.copy(armed = lane) }
     }
 
-    /** Hum over the guitar playing out loud (headphone-free). Replaces the melody; Undo brings it back. */
-    private fun startHumRecording() {
+    /**
+     * Hum over the song playing out loud (headphone-free) onto instrument
+     * track [part]. Replaces that track's hum; Undo brings it back.
+     */
+    private fun startHumRecording(part: Int) {
         val s = _state.value
+        val p = s.part(part) ?: return
         if (!s.take.hasAudio) {
             _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
             return
         }
-        if (s.hum.analysing) return
-        // Only the guitar plays while humming: that's what gets removed later.
-        engine.setTrackMuted(GUITAR_TRACK, audioMuted = false, notesMuted = true)
-        engine.setTrackMuted(HUM_TRACK, audioMuted = true, notesMuted = true)
+        if (p.analysing) return
+        // The other tracks play as mixed (what plays is kept and removed from
+        // the hum afterwards); the track being hummed onto stays silent.
+        humRecordingPart = part
+        applyMutes()
         val ok = engine.startRecording(
-            HUM_RAW_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
+            Slots.raw(part), s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
         )
         if (ok) {
-            beginRecording(HUM_RAW_TRACK)
-            startLiveHum()
-        } else applyMutes()
+            beginRecording(Slots.raw(part))
+            startLiveHum(part)
+        } else {
+            humRecordingPart = -1
+            applyMutes()
+        }
     }
+
+    /** The instrument track a hum is being recorded onto (kept silent), -1 if none. */
+    private var humRecordingPart = -1
 
     private var liveHumJob: Job? = null
 
     /** Reads the pitch the mic hears while a hum is recorded, for the live piano roll. */
-    private fun startLiveHum() {
+    private fun startLiveHum(part: Int) {
         liveHumJob?.cancel()
-        _state.update { it.copy(hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
+        updatePart(part) { it.copy(livePitch = emptyList(), liveNotes = emptyList()) }
         liveHumJob = viewModelScope.launch {
             val points = ArrayList<LivePitch>()
             val recent = ArrayDeque<Float>()
-            while (isActive && recordingTrack == HUM_RAW_TRACK) {
+            while (isActive && recordingTrack == Slots.raw(part)) {
                 if (_state.value.transport == Transport.Recording) {
                     val (hz, heard) = withContext(Dispatchers.Default) { engine.tunerPitch() to engine.heardSongSeconds() }
                     recent.addLast(hz)
@@ -464,7 +514,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                         points += LivePitch(seconds, LiveHum.midiOf(Tuning.smooth(recent.toList())))
                         val snapshot = points.toList()
                         val notes = withContext(Dispatchers.Default) { LiveHum.notes(snapshot) }
-                        _state.update { it.copy(hum = it.hum.copy(livePitch = snapshot, liveNotes = notes)) }
+                        updatePart(part) { it.copy(livePitch = snapshot, liveNotes = notes) }
                     }
                 }
                 delay((LiveHum.STEP_SECONDS * 1000).toLong())
@@ -472,41 +522,33 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
     }
 
-    /** Files that make up the melody part, kept in hum_previous/ for Undo. */
-    private fun humFiles() = listOf(
-        store.trackFile(HUM_TRACK), store.trackFile(HUM_RAW_TRACK), store.referenceFile(HUM_RAW_TRACK), humStore.analysisFile(),
-        humStore.notesFile(),
-    )
+    /** Part 0 keeps the folder the single melody track used. */
+    private fun humBackupDir(part: Int) =
+        java.io.File(store.trackFile(GUITAR_TRACK).parentFile, if (part == 0) "hum_previous" else "hum_previous_p$part")
 
-    private fun humBackupDir() = java.io.File(store.trackFile(HUM_TRACK).parentFile, "hum_previous")
-
-    /** Keeps the current melody part so it can be brought back. IO thread. */
-    private fun backUpHum() {
-        val dir = humBackupDir()
+    /** Keeps instrument track [part] as it is now so it can be brought back. IO thread. */
+    private fun backUpHum(part: Int) {
+        val dir = humBackupDir(part)
         dir.deleteRecursively()
         dir.mkdirs()
-        for (f in humFiles()) if (f.exists()) f.copyTo(java.io.File(dir, f.name), overwrite = true)
+        for (f in partFiles(part)) if (f.exists()) f.copyTo(java.io.File(dir, f.name), overwrite = true)
     }
 
-    /** Puts the backed-up melody part back (or none, if there was none). */
-    private fun restoreHum() = viewModelScope.launch {
+    /** Puts the backed-up instrument track back (or none, if it was empty). */
+    private fun restoreHum(part: Int, dropIfEmpty: Boolean = false) = viewModelScope.launch {
         engine.stopTransport()
-        val analysis = withContext(Dispatchers.IO) {
-            val dir = humBackupDir()
-            for (f in humFiles()) {
+        val loaded = withContext(Dispatchers.IO) {
+            val dir = humBackupDir(part)
+            for (f in partFiles(part)) {
                 val b = java.io.File(dir, f.name)
                 if (b.exists()) b.copyTo(f, overwrite = true) else f.delete()
             }
             dir.deleteRecursively()
-            for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
-                val f = store.trackFile(t)
-                if (f.exists()) engine.loadTrack(t, f.absolutePath) else engine.clearTrack(t)
-            }
-            val ref = store.referenceFile(HUM_RAW_TRACK)
-            if (ref.exists()) engine.loadReference(HUM_RAW_TRACK, ref.absolutePath)
-            humStore.loadAnalysis() to humStore.loadNotes()
+            loadPartFiles(part)
         }
-        setHumLoaded(analysis.first, analysis.second)
+        // A track that comes back with something in it reappears even if it was cancelled since.
+        setHumLoaded(part, loaded?.first, loaded?.second, add = loaded != null)
+        if (loaded == null && dropIfEmpty && partState(part)?.hasContent == false) dropPart(part)
     }
 
     private fun beginRecording(track: Int) {
@@ -519,7 +561,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
-                if (notesDirty) applyNotesToEngine()
+                if (notesDirty.isNotEmpty()) applyDirtyNotes()
                 if (!engine.startPlayback()) {
                     _state.update { it.copy(message = "Record something first.") }
                 }
@@ -557,31 +599,44 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class Cut(val frames: Long) : UndoStep("Undo cut")
         /** Bring back the take kept in the backup file. */
         class RestoreTake(label: String) : UndoStep(label)
-        /** Bring back the melody part kept in hum_previous/. */
-        class RestoreHum(label: String) : UndoStep(label)
-        /** Both: after an edit to the whole idea (repeating bars). */
+        /**
+         * Bring back instrument track [part] as kept in its hum backup folder.
+         * [dropIfEmpty]: the track was made by the step being undone, so take it away.
+         */
+        class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false) : UndoStep(label)
+        /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String) : UndoStep(label)
-        /** Put the melody's notes back as they were before a drag, delete or quantize. */
+        /** Put instrument track [part]'s notes back as they were before a drag, delete, quantize or rewrite. */
         class Notes(
+            val part: Int,
             label: String,
             val notes: List<PlayedNote>,
             val edited: Boolean,
             val quantizeBeats: Double,
         ) : UndoStep(label)
+
+        /** Uses the one guitar take backup. */
+        val usesTakeBackup: Boolean get() = this is RestoreTake || this is RestoreAll
+        /** The instrument tracks whose hum backup this step uses (or whose notes it belongs to). */
+        val parts: Set<Int> get() = when (this) {
+            is RestoreHum -> setOf(part)
+            is Notes -> setOf(part)
+            is RestoreAll -> Slots.parts.toSet()
+            else -> emptySet()
+        }
     }
 
     private val undoSteps = ArrayDeque<UndoStep>()
     private var lastCutStepAt = 0L
 
     private fun pushUndo(step: UndoStep) {
-        // A take backup only holds one take, so older take steps can't be undone any more.
-        // Backups hold one version each, so steps that rely on an overwritten backup go.
-        val takeBackup = step is UndoStep.RestoreTake || step is UndoStep.RestoreAll
-        val humBackup = step is UndoStep.RestoreHum || step is UndoStep.RestoreAll
-        // Note edits belong to the melody they were made on, so a new melody backup ends them too.
+        // Backups hold one version each, so steps that rely on an overwritten
+        // backup go. Note edits belong to the hum they were made on, so a new
+        // backup of that track ends them too.
+        val humBackups = if (step is UndoStep.RestoreHum || step is UndoStep.RestoreAll) step.parts else emptySet()
         undoSteps.removeAll {
-            (takeBackup && (it is UndoStep.RestoreTake || it is UndoStep.RestoreAll)) ||
-                (humBackup && (it is UndoStep.RestoreHum || it is UndoStep.RestoreAll || it is UndoStep.Notes))
+            (step.usesTakeBackup && it.usesTakeBackup) ||
+                (it !is UndoStep.Cut && it !is UndoStep.RestoreTake && it.parts.any { p -> p in humBackups })
         }
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
@@ -602,20 +657,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
         when (step) {
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
-            is UndoStep.RestoreHum -> restoreHum()
+            is UndoStep.RestoreHum -> restoreHum(step.part, step.dropIfEmpty)
             is UndoStep.RestoreAll -> {
                 restoreGuitarTake()
-                restoreHum()
+                for (part in Slots.parts) restoreHum(part)
             }
             is UndoStep.RestoreTake -> restoreGuitarTake()
             is UndoStep.Notes -> {
-                val h = _state.value.hum
+                val h = partState(step.part) ?: return
                 if (h.settings.quantizeBeats != step.quantizeBeats) {
                     val next = h.settings.copy(quantizeBeats = step.quantizeBeats)
-                    _state.update { it.copy(hum = it.hum.copy(settings = next)) }
-                    humStore.saveSettings(next)
+                    updatePart(step.part) { it.copy(settings = next) }
+                    humStores[step.part].saveSettings(next)
                 }
-                setEditedNotes(if (step.edited) step.notes else null)
+                setEditedNotes(step.part, if (step.edited) step.notes else null)
             }
         }
     }
@@ -678,186 +733,301 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(settings = next) }
         applySettingsToEngine(next)
         store.save(next)
-        if (next.bpm != tempoBefore.bpm) reshapeNotes() // quantize grid moved
+        if (next.bpm != tempoBefore.bpm) reshapeAllNotes() // quantize grid moved
         if (next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar) applyDrumsToEngine()
     }
 
-    // ---- hum test ----
+    // ---- instrument tracks ----
 
-    override fun updateHum(change: (HumSettings) -> HumSettings) {
-        val before = _state.value.hum.settings
+    override fun addPart(sound: Sound): Int {
+        val s = _state.value
+        if (s.transport != Transport.Idle) return -1
+        if (!s.take.hasAudio) {
+            _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
+            return -1
+        }
+        val part = newPart(sound) ?: return -1
+        _state.update { it.copy(armed = Lane.Part(part)) }
+        return part
+    }
+
+    /**
+     * Makes an empty instrument track playing [sound], with the key, scale and
+     * timing of the tracks already there and a fresh mix lane. Returns its
+     * index, or null when all MAX_PARTS are in use.
+     */
+    private fun newPart(sound: Sound): Int? {
+        val s = _state.value
+        val part = Parts.freeIndex(s.parts.map { it.index })
+        if (part < 0) {
+            _state.update { it.copy(message = "That's the most instrument tracks an idea can have ($MAX_PARTS).") }
+            return null
+        }
+        val settings = Parts.newSettings(sound, s.parts.firstOrNull()?.settings)
+        humStores[part].saveSettings(settings)
+        val mix = s.mix.reset(Lane.Part(part))
+        store.saveMix(mix)
+        _state.update {
+            it.copy(
+                parts = (it.parts + HumUiState(index = part, settings = settings)).sortedBy { p -> p.index },
+                mix = mix,
+            )
+        }
+        applyGains()
+        applyMutes()
+        return part
+    }
+
+    override fun removeEmptyPart(part: Int) {
+        val p = partState(part) ?: return
+        if (p.hasContent || _state.value.transport != Transport.Idle) return
+        dropPart(part)
+    }
+
+    private fun dropPart(part: Int) {
+        val mix = _state.value.mix.reset(Lane.Part(part))
+        store.saveMix(mix)
+        _state.update {
+            it.copy(
+                parts = it.parts.filter { x -> x.index != part },
+                mix = mix,
+                armed = if (it.armed == Lane.Part(part)) Lane.Guitar else it.armed,
+            )
+        }
+        applyMutes()
+    }
+
+    /**
+     * For features that write a part rather than hum it (e.g. a bass line
+     * that follows the guitar's chords): a new instrument track playing
+     * [sound] with these [notes] (song time, like a hum's). They are saved as
+     * the track's hand-edited notes, so the note graph edits them like a hum's.
+     * Undo removes the track. Returns its index, or -1 when there is no room.
+     */
+    fun addNotePart(sound: Sound, notes: List<PlayedNote>, undoLabel: String = "Undo new ${sound.label.lowercase()}"): Int {
+        if (!idle()) return -1
+        val part = newPart(sound) ?: return -1
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { backUpHum(part) } // empty: Undo takes the track away again
+            pushUndo(UndoStep.RestoreHum(part, undoLabel, dropIfEmpty = true))
+            setEditedNotes(part, notes)
+            ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
+        }
+        return part
+    }
+
+    /** Replaces the notes of instrument track [part] (a hum's or written ones) with [notes]. Undo puts them back. */
+    fun setPartNotes(part: Int, notes: List<PlayedNote>, undoLabel: String) {
+        if (partState(part) == null) return
+        pushNotesUndo(part, undoLabel)
+        setEditedNotes(part, notes)
+    }
+
+    override fun updateHum(part: Int, change: (HumSettings) -> HumSettings) {
+        val p = partState(part) ?: return
+        val before = p.settings
         val next = change(before)
         if (next == before) return
-        _state.update { it.copy(hum = it.hum.copy(settings = next)) }
-        humStore.saveSettings(next)
-        if (_state.value.hum.edited) {
+        updatePart(part) { it.copy(settings = next) }
+        humStores[part].saveSettings(next)
+        if (p.edited) {
             // Hand-edited notes: move them into the new key or octave rather than
             // remaking them from the hum (which would lose the edits).
-            var notes = _state.value.hum.notes
+            var notes = p.notes
             if (next.octaveShift != before.octaveShift) {
                 notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
             }
             if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
                 notes = NoteShaper.snapToKey(notes, next.keyRoot, next.scale)
             }
-            if (notes != _state.value.hum.notes) setEditedNotes(notes)
+            if (notes != p.notes) setEditedNotes(part, notes)
         }
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
             next.octaveShift != before.octaveShift || next.sound != before.sound ||
             next.chords != before.chords || next.chordShape != before.chordShape
         ) {
-            reshapeNotes()
+            reshapeNotes(part)
         }
         applyMutes()
-        if (next.removeEcho != before.removeEcho && _state.value.hum.hasTake) analyseHum()
-        if (next.phoneEchoCancel != before.phoneEchoCancel && _state.value.transport == Transport.Idle) {
-            // Reopen the mic in (or out of) voice-call mode.
-            engine.stop()
-            startEngine(micPermission)
+        if (next.removeEcho != before.removeEcho && p.hasTake) analyseHum(part)
+        if (next.phoneEchoCancel != before.phoneEchoCancel) {
+            // One mic mode for the whole idea: every track follows.
+            for (other in _state.value.parts) {
+                if (other.index == part) continue
+                val o = other.settings.copy(phoneEchoCancel = next.phoneEchoCancel)
+                updatePart(other.index) { it.copy(settings = o) }
+                humStores[other.index].saveSettings(o)
+            }
+            if (_state.value.transport == Transport.Idle) {
+                // Reopen the mic in (or out of) voice-call mode.
+                engine.stop()
+                startEngine(micPermission)
+            }
         }
     }
 
-    override fun guessKey() {
-        val analysis = _state.value.hum.analysis ?: return
+    override fun guessKey(part: Int) {
+        val analysis = partState(part)?.analysis ?: return
         val (root, scale) = NoteShaper.guessKey(analysis.notes)
-        updateHum { it.copy(keyRoot = root, scale = scale) }
+        updateHum(part) { it.copy(keyRoot = root, scale = scale) }
     }
 
-    override fun deleteHum() {
+    override fun deleteHum(part: Int) {
+        val p = partState(part) ?: return
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                backUpHum()
-                for (t in listOf(HUM_TRACK, HUM_RAW_TRACK)) {
+                backUpHum(part)
+                for (t in listOf(Slots.notes(part), Slots.raw(part))) {
                     engine.clearTrack(t)
                     store.trackFile(t).delete()
                 }
-                store.referenceFile(HUM_RAW_TRACK).delete()
-                engine.setNotes(HUM_TRACK, FloatArray(0), 0)
-                humStore.clear()
+                store.referenceFile(Slots.raw(part)).delete()
+                engine.setNotes(Slots.notes(part), FloatArray(0), 0)
+                humStores[part].clear()
             }
-            _state.update { it.copy(hum = it.hum.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false)) }
-            pushUndo(UndoStep.RestoreHum("Undo delete melody"))
+            updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
+            pushUndo(UndoStep.RestoreHum(part, "Undo delete ${_state.value.partNames[part]?.lowercase() ?: p.settings.sound.label.lowercase()}"))
         }
     }
 
-    private fun analyseHum() {
-        if (_state.value.hum.analysing) return
-        _state.update { it.copy(hum = it.hum.copy(analysing = true)) }
-        val removeEcho = _state.value.hum.settings.removeEcho
+    private fun analyseHum(part: Int) {
+        val p = partState(part) ?: return
+        if (p.analysing) return
+        updatePart(part) { it.copy(analysing = true) }
+        val removeEcho = p.settings.removeEcho
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.Default) {
-                val a = engine.analyzeHum(HUM_RAW_TRACK, HUM_TRACK, cancelEcho = removeEcho)
+                val a = engine.analyzeHum(Slots.raw(part), Slots.notes(part), cancelEcho = removeEcho)
                 if (a != null) {
-                    engine.saveTrack(HUM_TRACK, store.trackFile(HUM_TRACK).absolutePath)
-                    humStore.saveAnalysis(a)
-                    humStore.saveNotes(null) // a new hum: notes come fresh from it
+                    engine.saveTrack(Slots.notes(part), store.trackFile(Slots.notes(part)).absolutePath)
+                    humStores[part].saveAnalysis(a)
+                    humStores[part].saveNotes(null) // a new hum: notes come fresh from it
                 }
                 a
             }
-            _state.update { it.copy(hum = it.hum.copy(analysing = false, analysis = analysis, hasTake = true, edited = false)) }
+            updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
-            reshapeNotes()
+            reshapeNotes(part)
             applyMutes()
         }
     }
 
-    /** Recomputes the playable notes from the hummed ones and the current settings. */
-    private fun reshapeNotes() {
+    /** Recomputes instrument track [part]'s playable notes from the hummed ones and its settings. */
+    private fun reshapeNotes(part: Int) {
         val s = _state.value
-        val analysis = s.hum.analysis
-        val notes = if (s.hum.edited) s.hum.notes else if (analysis == null) emptyList() else NoteShaper.shape(
-            analysis.notes, s.hum.settings.keyRoot, s.hum.settings.scale, s.hum.settings.quantizeBeats,
-            s.settings.bpm, s.hum.settings.octaveShift,
+        val p = s.part(part) ?: return
+        val analysis = p.analysis
+        val notes = if (p.edited) p.notes else if (analysis == null) emptyList() else NoteShaper.shape(
+            analysis.notes, p.settings.keyRoot, p.settings.scale, p.settings.quantizeBeats,
+            s.settings.bpm, p.settings.octaveShift,
         )
-        _state.update { it.copy(hum = it.hum.copy(notes = notes)) }
+        updatePart(part) { it.copy(notes = notes) }
         // Changing the notes stops the transport, so wait until it is idle.
-        if (s.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
+        if (s.transport == Transport.Idle) applyNotesToEngine(part) else notesDirty += part
     }
 
-    /** Hand-edited notes become the melody (null: back to the notes made from the hum). */
-    private fun setEditedNotes(notes: List<PlayedNote>?) {
-        _state.update { it.copy(hum = it.hum.copy(edited = notes != null, notes = notes ?: it.hum.notes)) }
-        viewModelScope.launch(Dispatchers.IO) { humStore.saveNotes(notes) }
-        reshapeNotes()
+    private fun reshapeAllNotes() {
+        for (p in _state.value.parts) reshapeNotes(p.index)
     }
 
-    private fun pushNotesUndo(label: String) {
-        val h = _state.value.hum
-        pushUndo(UndoStep.Notes(label, h.notes, h.edited, h.settings.quantizeBeats))
+    /** Hand-edited (or written) notes become the track's notes (null: back to the notes made from the hum). */
+    private fun setEditedNotes(part: Int, notes: List<PlayedNote>?) {
+        updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes) }
+        val hums = humStores[part]
+        viewModelScope.launch(Dispatchers.IO) { hums.saveNotes(notes) }
+        reshapeNotes(part)
     }
 
-    override fun editNote(index: Int, note: PlayedNote) {
-        val h = _state.value.hum
+    private fun pushNotesUndo(part: Int, label: String) {
+        val h = partState(part) ?: return
+        pushUndo(UndoStep.Notes(part, label, h.notes, h.edited, h.settings.quantizeBeats))
+    }
+
+    override fun editNote(part: Int, index: Int, note: PlayedNote) {
+        val h = partState(part) ?: return
         if (index !in h.notes.indices || h.notes[index] == note) return
-        pushNotesUndo("Undo note change")
-        setEditedNotes(NoteEdit.replace(h.notes, index, note))
+        pushNotesUndo(part, "Undo note change")
+        setEditedNotes(part, NoteEdit.replace(h.notes, index, note))
     }
 
-    override fun deleteNote(index: Int) {
-        val h = _state.value.hum
+    override fun deleteNote(part: Int, index: Int) {
+        val h = partState(part) ?: return
         if (index !in h.notes.indices) return
-        pushNotesUndo("Undo delete note")
-        setEditedNotes(NoteEdit.remove(h.notes, index))
+        pushNotesUndo(part, "Undo delete note")
+        setEditedNotes(part, NoteEdit.remove(h.notes, index))
     }
 
-    override fun quantizeNotes(beats: Double) {
-        val h = _state.value.hum
-        if (h.analysis == null) return
+    override fun quantizeNotes(part: Int, beats: Double) {
+        val h = partState(part) ?: return
+        if (h.analysis == null && !h.edited) return
         if (!h.edited) {
             // Untouched notes are remade from the hum's own timing, so any grid (or none) works.
             if (beats == h.settings.quantizeBeats) return
-            pushNotesUndo("Undo quantize")
-            updateHum { it.copy(quantizeBeats = beats) }
+            pushNotesUndo(part, "Undo quantize")
+            updateHum(part) { it.copy(quantizeBeats = beats) }
             return
         }
         val q = NoteShaper.quantize(h.notes, beats, _state.value.settings.bpm)
         if (q == h.notes) return
-        pushNotesUndo("Undo quantize")
-        setEditedNotes(q)
+        pushNotesUndo(part, "Undo quantize")
+        setEditedNotes(part, q)
         val next = h.settings.copy(quantizeBeats = beats)
-        _state.update { it.copy(hum = it.hum.copy(settings = next)) }
-        humStore.saveSettings(next)
+        updatePart(part) { it.copy(settings = next) }
+        humStores[part].saveSettings(next)
     }
 
-    private fun applyNotesToEngine() {
-        val s = _state.value
-        val sound = s.hum.settings.sound
-        notesDirty = false
-        val h = s.hum.settings
-        val played = if (sound.canChord && h.chords) Chords.build(s.hum.notes, h.keyRoot, h.scale, h.chordShape) else s.hum.notes
-        if (sound.folder != null && sound !in loadedSounds) {
-            // Load the samples once, then set the notes (the synth stands in meanwhile).
-            engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
-            viewModelScope.launch {
-                loadSound(sound)
-                if (_state.value.transport == Transport.Idle) applyNotesToEngine() else notesDirty = true
-            }
+    private fun applyNotesToEngine(part: Int) {
+        notesDirty -= part
+        val p = _state.value.part(part)
+        if (p == null) {
+            engine.setNotes(Slots.notes(part), FloatArray(0), 0)
             return
         }
-        engine.setNotes(HUM_TRACK, NoteShaper.toEngine(played), sound.engineIndex)
+        val h = p.settings
+        val sound = h.sound
+        val played = if (sound.canChord && h.chords) Chords.build(p.notes, h.keyRoot, h.scale, h.chordShape) else p.notes
+        engine.setNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
+        if (sound.folder != null && sound !in loadedSounds) {
+            // Load the samples once, then set the notes again (the synth stands in meanwhile).
+            viewModelScope.launch {
+                if (!loadSound(sound)) return@launch
+                if (_state.value.transport == Transport.Idle) applyNotesToEngine(part) else notesDirty += part
+            }
+        }
+    }
+
+    private fun applyDirtyNotes() {
+        for (part in notesDirty.toList()) applyNotesToEngine(part)
     }
 
     private val loadedSounds = mutableSetOf<Sound>()
-    private val loadingSounds = mutableSetOf<Sound>()
+    /** Loads in progress, shared by every track that waits for the same sound. */
+    private val soundLoads = mutableMapOf<Sound, kotlinx.coroutines.Deferred<Boolean>>()
 
-    /** Loads a sampled sound into the engine (a few MB, off the main thread). */
-    private suspend fun loadSound(sound: Sound) {
-        if (sound in loadedSounds || !loadingSounds.add(sound)) return
+    /** Loads a sampled sound into the engine once (a few MB, off the main thread). True when it is loaded. */
+    private suspend fun loadSound(sound: Sound): Boolean {
+        if (sound in loadedSounds) return true
         val assets = getApplication<Application>().assets
-        val ok = withContext(Dispatchers.IO) {
-            runCatching {
-                val zones = SoundLibrary.parseManifest(
-                    assets.open(SoundLibrary.manifestPath(sound)).use { it.readBytes().decodeToString() },
-                )
-                for (z in zones) {
-                    val wav = assets.open(SoundLibrary.samplePath(sound, z)).use { it.readBytes() }
-                    engine.loadInstrumentZone(sound.engineIndex, z.layer, z.root, SoundLibrary.SAMPLE_RATE, decodeWav16(wav))
-                }
-            }.isSuccess
+        val load = soundLoads.getOrPut(sound) {
+            viewModelScope.async(Dispatchers.IO) {
+                runCatching {
+                    val zones = SoundLibrary.parseManifest(
+                        assets.open(SoundLibrary.manifestPath(sound)).use { it.readBytes().decodeToString() },
+                    )
+                    for (z in zones) {
+                        val wav = assets.open(SoundLibrary.samplePath(sound, z)).use { it.readBytes() }
+                        engine.loadInstrumentZone(sound.engineIndex, z.layer, z.root, SoundLibrary.SAMPLE_RATE, decodeWav16(wav))
+                    }
+                }.isSuccess
+            }
         }
-        loadingSounds.remove(sound)
-        if (ok) loadedSounds.add(sound) else _state.update { it.copy(message = "Couldn't load the ${sound.label.lowercase()} sound.") }
+        val ok = load.await()
+        if (soundLoads[sound] === load) {
+            soundLoads.remove(sound)
+            if (ok) loadedSounds.add(sound) else _state.update { it.copy(message = "Couldn't load the ${sound.label.lowercase()} sound.") }
+        }
+        return ok
     }
 
     // ---- mix ----
@@ -871,37 +1041,43 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applyGains()
     }
 
-    /** Track levels: the guitar's automatic boost and the synth's level, times each fader. Live. */
+    /** Track levels: the guitar's automatic boost and each instrument's level, times each fader. Live. */
     private fun applyGains() {
         val mix = _state.value.mix
         val guitar = mix[Lane.Guitar].volume
-        val melody = mix[Lane.Melody].volume
         engine.setTrackGain(GUITAR_TRACK, guitarBoost * guitar, notesGain = 0f)
-        engine.setTrackGain(HUM_TRACK, melody, notesGain = Levels.NOTES_GAIN * melody)
-        engine.setTrackGain(HUM_RAW_TRACK, melody, notesGain = 0f)
+        for (part in Slots.parts) {
+            val v = mix[Lane.Part(part)].volume
+            engine.setTrackGain(Slots.notes(part), v, notesGain = Levels.NOTES_GAIN * v)
+            engine.setTrackGain(Slots.raw(part), v, notesGain = 0f)
+        }
         engine.setTrackGain(DRUM_TRACK, 1f, notesGain = mix[Lane.Drums].volume)
     }
 
     private fun changeMix(mix: Mix) {
         _state.update { it.copy(mix = mix) }
         store.saveMix(mix)
-        // Mutes are atomic in the engine, so this works while playing too. A hum
-        // recording plays only the guitar (that is what gets removed), so wait.
-        if (recordingTrack != HUM_RAW_TRACK) applyMutes()
+        // Mutes are atomic in the engine, so this works while playing (and humming) too.
+        applyMutes()
     }
 
-    /** Sends the mix to the engine: every lane plays unless muted or soloed out. */
+    /**
+     * Sends the mix to the engine: every lane plays unless muted or soloed
+     * out. The instrument track a hum is being recorded onto stays silent.
+     */
     private fun applyMutes() {
-        val mix = _state.value.mix
-        val h = _state.value.hum.settings
-        val guitar = mix.audible(Lane.Guitar)
-        val melody = mix.audible(Lane.Melody)
-        engine.setTrackMuted(GUITAR_TRACK, audioMuted = !guitar, notesMuted = true)
-        // The hum test's extra listening options only play with the melody lane.
-        engine.setTrackMuted(HUM_TRACK, audioMuted = !(melody && h.hearCleanHum), notesMuted = !melody)
-        engine.setTrackMuted(HUM_RAW_TRACK, audioMuted = !(melody && h.hearRawHum), notesMuted = true)
+        val s = _state.value
+        val mix = s.mix
+        engine.setTrackMuted(GUITAR_TRACK, audioMuted = !mix.audible(Lane.Guitar), notesMuted = true)
+        for (part in Slots.parts) {
+            val p = s.part(part)
+            val on = p != null && mix.audible(Lane.Part(part)) && part != humRecordingPart
+            // The hum test's extra listening options only play with their track.
+            engine.setTrackMuted(Slots.notes(part), audioMuted = !(on && p!!.settings.hearCleanHum), notesMuted = !on)
+            engine.setTrackMuted(Slots.raw(part), audioMuted = !(on && p!!.settings.hearRawHum), notesMuted = true)
+        }
         // While tapping a new beat, the old drums would only get in the way.
-        val d = _state.value.drums
+        val d = s.drums
         // A preview is always heard, even if the drum lane is muted or another lane is soloed.
         val drums = (mix.audible(Lane.Drums) || d.auditioningId != null) && !(d.tapping && d.auditioningId == null)
         engine.setTrackMuted(DRUM_TRACK, audioMuted = true, notesMuted = !drums)
@@ -947,7 +1123,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         level = max(st.inputPeak, level * 0.85f)
 
         if (st.transport == Transport.Recording) reachedRecording = true
-        if (st.transport == Transport.Idle && notesDirty) applyNotesToEngine()
+        if (st.transport == Transport.Idle && notesDirty.isNotEmpty()) applyDirtyNotes()
         if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
             if (st.transport != Transport.Recording && st.transport != Transport.CountIn) {
@@ -985,23 +1161,27 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         val track = recordingTrack
         val recorded = reachedRecording
+        val part = Slots.partOfRaw(track)
         recordingTrack = -1
+        humRecordingPart = -1
         liveHumJob?.cancel()
-        _state.update { it.copy(recordingTrack = -1, hum = it.hum.copy(livePitch = emptyList(), liveNotes = emptyList())) }
+        _state.update {
+            it.copy(recordingTrack = -1, parts = it.parts.map { p -> p.copy(livePitch = emptyList(), liveNotes = emptyList()) })
+        }
         if (track < 0) return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val file = store.trackFile(track)
                 if (track == GUITAR_TRACK && recorded) backUpGuitarTake()
-                // The old melody part, before the new hum replaces it.
-                if (track == HUM_RAW_TRACK && recorded) backUpHum()
+                // The track's old hum, before the new one replaces it.
+                if (part >= 0 && recorded) backUpHum(part)
                 var saved = engine.commitTake(track, file.absolutePath)
                 if (track == GUITAR_TRACK && recorded && continueFrom > 0) {
                     saved = engine.spliceTake(GUITAR_TRACK, store.backupFile(GUITAR_TRACK).absolutePath, continueFrom, file.absolutePath)
                 }
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
-                if (track == HUM_RAW_TRACK && recorded) {
+                if (part >= 0 && recorded) {
                     engine.saveReference(track, store.referenceFile(track).absolutePath)
                 }
                 saved
@@ -1015,9 +1195,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 refreshTake()
                 if (recorded) autoTrimGuitar()
             }
-            if (track == HUM_RAW_TRACK) {
-                if (recorded) pushUndo(UndoStep.RestoreHum("Undo new melody"))
-                if (recorded && engine.trackLengthFrames(track) > 0) analyseHum() else applyMutes()
+            if (part >= 0) {
+                if (recorded) {
+                    val name = _state.value.partNames[part]?.lowercase() ?: "melody"
+                    pushUndo(UndoStep.RestoreHum(part, "Undo new $name"))
+                }
+                if (recorded && engine.trackLengthFrames(track) > 0) analyseHum(part) else applyMutes()
             }
         }
     }

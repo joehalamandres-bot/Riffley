@@ -103,10 +103,10 @@ internal fun TrackHeading(
 }
 
 @Composable
-internal fun MelodyStrip(state: RecorderUiState) {
-    val notes = state.hum.notes
+internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState) {
+    val notes = hum.notes
     if (notes.isEmpty()) {
-        Text(if (state.hum.analysing) "Finding notes…" else "No notes", color = TextDim)
+        Text(if (hum.analysing) "Finding notes…" else "No notes", color = TextDim)
         return
     }
     val low = notes.minOf { it.midi }

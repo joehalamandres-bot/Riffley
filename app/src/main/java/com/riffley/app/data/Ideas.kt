@@ -53,7 +53,7 @@ class IdeaStore(private val context: Context) {
         prefs.edit().remove("name_$id").remove("updated_$id").apply()
         File(context.filesDir, "songs/$id").deleteRecursively()
         context.deleteSharedPreferences("song_$id")
-        context.deleteSharedPreferences("hum_$id")
+        for (part in 0 until MAX_PARTS) context.deleteSharedPreferences(HumStore.prefsName(id, part))
     }
 
     companion object {

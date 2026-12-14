@@ -45,8 +45,7 @@ private val BLACK_KEYS = setOf(1, 3, 6, 8, 10)
  * from the full analysis after Stop.
  */
 @Composable
-fun LiveHumRoll(state: RecorderUiState) {
-    val hum = state.hum
+fun LiveHumRoll(state: RecorderUiState, hum: HumUiState) {
     val points = hum.livePitch
     val notes = hum.liveNotes
     val beatSeconds = 60.0 / state.settings.bpm
