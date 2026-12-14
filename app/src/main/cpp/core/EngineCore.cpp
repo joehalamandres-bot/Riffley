@@ -20,6 +20,9 @@ EngineCore::EngineCore() {
     setup(Instrument::Strings, true, 0.35f);
     setup(Instrument::SampledBass, false, 0.08f);
     setup(Instrument::Guitar, false, 0.2f);
+    setup(Instrument::SoftBass, false, 0.1f);
+    setup(Instrument::UprightBass, false, 0.15f);
+    setup(Instrument::SynthBass, true, 0.08f);  // a steady tone: loops while held
 }
 
 void EngineCore::setSampleRate(int sampleRate) {
