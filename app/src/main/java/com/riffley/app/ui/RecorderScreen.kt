@@ -277,12 +277,11 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                             )
                         }
                     } }
-                    // A bass written from the chords sits right under the guitar it
-                    // follows, with the chords (and Rewrite) below it.
+                    // Workflow order: guitar, its chords, then the bass written from them.
+                    ChordCard(state, actions)
                     val bass = state.part(state.bassTrack)
                     if (bass != null) partTrack(bass)
                     BassCard(state, actions)
-                    ChordCard(state, actions)
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
                     for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
