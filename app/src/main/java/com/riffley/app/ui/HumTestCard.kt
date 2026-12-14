@@ -204,11 +204,21 @@ fun HumTestCard(
             if (editNotes) {
                 Label("Key")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    // The key heard in the guitar's chords; the default, until a key is picked by hand.
+                    val chart = state.chords.chart
+                    if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
+                        val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
+                        FilterChip(
+                            selected = s.keyFromChords,
+                            onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
+                            label = { Text("Song key: $songKey") },
+                        )
+                    }
                     if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
                     NOTE_NAMES.forEachIndexed { i, name ->
                         FilterChip(
                             selected = s.keyRoot == i,
-                            onClick = { onChange { it.copy(keyRoot = i) } },
+                            onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
                             label = { Text(name) },
                         )
                     }
@@ -217,7 +227,7 @@ fun HumTestCard(
                     Scale.entries.forEach { scale ->
                         FilterChip(
                             selected = s.scale == scale,
-                            onClick = { onChange { it.copy(scale = scale) } },
+                            onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
                             label = { Text(scale.label) },
                         )
                     }

@@ -925,6 +925,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         val part = newPart(sound) ?: return -1
         _state.update { it.copy(armed = Lane.Part(part)) }
+        followSongKey(only = part)
         return part
     }
 
@@ -1054,7 +1055,23 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun guessKey(part: Int) {
         val analysis = partState(part)?.analysis ?: return
         val (root, scale) = NoteShaper.guessKey(analysis.notes)
-        updateHum(part) { it.copy(keyRoot = root, scale = scale) }
+        updateHum(part) { it.copy(keyRoot = root, scale = scale, keyFromChords = false) }
+    }
+
+    /**
+     * Instrument tracks left on "Song key" take the key heard in the guitar's
+     * chords ([only]: just that track). The written bass is left alone: its
+     * notes are the chords' roots, not a melody to snap.
+     */
+    private fun followSongKey(only: Int = -1) {
+        val chart = _state.value.chords.chart ?: return
+        if (chart.isEmpty) return
+        val bass = _state.value.bassTrack
+        for (p in _state.value.parts) {
+            if (only >= 0 && p.index != only) continue
+            if (p.index == bass || !p.settings.keyFromChords) continue
+            updateHum(p.index) { it.copy(keyRoot = chart.keyRoot, scale = chart.scale) }
+        }
     }
 
     override fun deleteHum(part: Int) {
@@ -1546,6 +1563,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         setBassMeta(meta)
         if (meta != loaded.second.first) saveChords()
+        followSongKey()
         // A take from before chord detection existed: listen now.
         if (loaded.first.first == null && _state.value.take.hasAudio) findChordsNow(keepEdits = false)
     }
@@ -1633,6 +1651,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             setEditedNotes(_state.value.bassTrack, notes)
             setBassMeta(chordMeta.copy(written = notes))
         }
+        followSongKey()
     }
 
     /** A change by hand: Undo-able, saved, follows the bass, and teaches the detector. */
