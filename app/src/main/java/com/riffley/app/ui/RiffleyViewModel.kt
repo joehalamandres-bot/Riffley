@@ -1772,7 +1772,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun bassFor(chart: ChordChart): List<PlayedNote> {
         val beats = songBeats()
         val fitted = if (beats > 0) chart.fitTo(beats) else chart
-        return BassWriter.write(fitted, _state.value.settings.bpm, chordMeta.style)
+        return BassWriter.write(fitted, _state.value.settings.bpm, chordMeta.style, kicks = kickBeats())
+    }
+
+    /** The chosen groove's kick hits, as beats in its 2-bar cycle (no drums: a plain rock kick). */
+    private fun kickBeats(): List<Double> {
+        val groove = _state.value.drums.chosen?.id?.let { grooves.getOrNull(it) }
+        if (groove == null || _state.value.settings.beatsPerBar != 4) return BassWriter.DEFAULT_KICKS
+        return groove.hits.filter { it.piece == DrumPiece.Kick }.map { (it.step + it.offset) / 4.0 }
+            .ifEmpty { BassWriter.DEFAULT_KICKS }
     }
 
     override fun writeBass() = writeBass(chordMeta)
@@ -1959,6 +1967,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         applyDrumsToEngine()
         applyMutes()
+        bassFollowsKick()
+    }
+
+    /** A bass written to follow the kick (and left as written) moves with a new groove. */
+    private fun bassFollowsKick() {
+        if (chordMeta.style != BassStyle.FollowKick) return
+        val chart = _state.value.chords.chart ?: return
+        setChart(chart, followBass = true)
+        saveChords()
     }
 
     override fun closeDrumFinder() {
@@ -1973,6 +1990,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         store.saveGrooveId(-1)
         updateDrums { it.copy(chosen = null, auditioningId = null) }
         applyDrumsToEngine()
+        bassFollowsKick()
     }
 
     /** The song stopped: tapping ends there (a preview stays selected so it can be used). */

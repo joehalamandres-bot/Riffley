@@ -48,8 +48,8 @@ import com.riffley.app.ui.theme.TextDim
 /**
  * The chords Riffley heard in the guitar take, as a chart of bars. Tap a
  * chord to change it (or split the bar); every fix also teaches Riffley how
- * your guitar sounds, on this phone only. Below it, one button writes a bass
- * line that follows the chart onto its own Bass track.
+ * your guitar sounds, on this phone only. The bass that follows the chart is
+ * written from [BassCard], in the bass track's place.
  */
 @Composable
 fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
@@ -60,7 +60,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
     var picked by rememberSaveable { mutableIntStateOf(-1) }
     var confirmFind by rememberSaveable { mutableStateOf(false) }
     var confirmForget by rememberSaveable { mutableStateOf(false) }
-    var confirmRewrite by rememberSaveable { mutableStateOf(false) }
     var confirmDeleteCopies by rememberSaveable { mutableStateOf(false) }
     val openPref = rememberOpenPref("chords_open")
     var open by rememberSaveable { mutableStateOf(openPref.value) }
@@ -160,32 +159,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             )
         }
 
-        // Bass that follows the chart.
-        Spacer(Modifier.height(Spacing.m))
-        Text("Bass that follows these chords", fontWeight = FontWeight.Bold)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            for (style in BassStyle.entries) {
-                FilterChip(
-                    selected = chords.bassStyle == style,
-                    onClick = { actions.setBassStyle(style) },
-                    // Switchable while playing: the bass changes on the spot.
-                    enabled = idle || state.transport == Transport.Playing,
-                    label = { Text(style.label) },
-                )
-            }
-        }
-        val hasBass = state.bassTrack >= 0
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                // A bass changed by hand is only replaced after asking.
-                onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
-                enabled = (idle || (hasBass && state.transport == Transport.Playing)) && !chart.isEmpty,
-            ) {
-                Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
-            }
-            Spacer(Modifier.weight(1f))
-        }
-
         // What Riffley has learned on this phone.
         Spacer(Modifier.height(Spacing.s))
         if (chords.learnedBeats > 0) {
@@ -213,15 +186,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         }
     }
 
-    if (confirmRewrite) {
-        AlertDialog(
-            onDismissRequest = { confirmRewrite = false },
-            title = { Text("Replace your bass changes?") },
-            text = { Text("You changed the bass by hand. Rewriting it follows the chords again and replaces those changes. Undo brings them back.") },
-            confirmButton = { TextButton(onClick = { confirmRewrite = false; actions.writeBass() }) { Text("Replace") } },
-            dismissButton = { TextButton(onClick = { confirmRewrite = false }) { Text("Keep mine") } },
-        )
-    }
     if (confirmDeleteCopies) {
         AlertDialog(
             onDismissRequest = { confirmDeleteCopies = false },
@@ -270,6 +234,55 @@ private class OpenPref(private val prefs: android.content.SharedPreferences, pri
 private fun rememberOpenPref(key: String): OpenPref {
     val context = LocalContext.current
     return remember(key) { OpenPref(context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE), key) }
+}
+
+/**
+ * Writing the bass that follows the chords: the style (switchable while
+ * playing) and Write / Rewrite. Sits under the bass track, or where it will
+ * go when there is none yet.
+ */
+@Composable
+fun BassCard(state: RecorderUiState, actions: RecorderActions) {
+    val chords = state.chords
+    val chart = chords.chart ?: return
+    if (!state.take.hasAudio || chart.isEmpty) return
+    val idle = state.transport == Transport.Idle
+    val playing = state.transport == Transport.Playing
+    val hasBass = state.bassTrack >= 0
+    var confirmRewrite by rememberSaveable { mutableStateOf(false) }
+    RCard {
+        Text(if (hasBass) "Bass style" else "Bass that follows the chords", fontWeight = FontWeight.Bold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            for (style in BassStyle.entries) {
+                FilterChip(
+                    selected = chords.bassStyle == style,
+                    onClick = { actions.setBassStyle(style) },
+                    // Switchable while playing: the bass changes on the spot.
+                    enabled = idle || playing,
+                    label = { Text(style.label) },
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                // A bass changed by hand is only replaced after asking.
+                onClick = { if (hasBass && !state.bassFollowsChords) confirmRewrite = true else actions.writeBass() },
+                enabled = idle || (hasBass && playing),
+            ) {
+                Text(if (hasBass) "Rewrite the bass" else "Write a bass line")
+            }
+            Spacer(Modifier.weight(1f))
+        }
+    }
+    if (confirmRewrite) {
+        AlertDialog(
+            onDismissRequest = { confirmRewrite = false },
+            title = { Text("Replace your bass changes?") },
+            text = { Text("You changed the bass by hand. Rewriting it follows the chords again and replaces those changes. Undo brings them back.") },
+            confirmButton = { TextButton(onClick = { confirmRewrite = false; actions.writeBass() }) { Text("Replace") } },
+            dismissButton = { TextButton(onClick = { confirmRewrite = false }) { Text("Keep mine") } },
+        )
+    }
 }
 
 /** Pick a root and a type for one chord, or split / join it. */
