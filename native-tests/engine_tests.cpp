@@ -118,6 +118,86 @@ static void testCancelDuringCountInKeepsOldTake() {
     CHECK(h.core.track(0).sampleAt(10) == 0.25f);
 }
 
+// The app learns that a take was replaced by asking the engine, not by seeing
+// the Recording state in a 16 ms poll: a Stop right after the count-in must
+// still count as a recording (so the old take is backed up and Undo works).
+static void testEngineReportsWhetherTakeWasReplaced() {
+    {
+        Harness h;  // cancelled during the count-in: the old take stays, nothing replaced
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(10);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(!h.core.track(0).replacedByRecording());
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+    }
+    {
+        Harness h;  // stopped one block into the recording: the take is replaced
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);  // 96000 frames at 120 bpm, 4/4
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 2);
+        CHECK(h.core.status().state == TransportState::Recording);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(h.core.track(0).replacedByRecording());
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() != 1000);
+        // A new recording starts with the answer reset.
+        CHECK(h.core.startRecording(0, 0, 10));
+        CHECK(!h.core.track(0).replacedByRecording());
+    }
+}
+
+// What played while a hum was recorded is kept with it. A new recording that is
+// cancelled during the count-in must leave that reference alone.
+static void testCancelledRecordingKeepsOldReference() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(1000, 0.7f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(2).compact();
+    const std::vector<float> ref = h.core.track(2).referenceCopy();
+    CHECK(ref.size() == 1000);
+    CHECK(!ref.empty() && std::fabs(ref[0] - 0.7f) < 1e-6f);
+    CHECK(h.core.track(2).lengthFrames() == 1000);
+
+    // Asking twice in a row (a second Record before the first finished) still keeps the old one.
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.stop();
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).referenceCopy().size() == 1000);
+}
+
+// A recording that does get going replaces the reference with its own.
+static void testFinishedRecordingReplacesReference() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(1000, 0.7f));
+    h.core.setCountInBars(0);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).referenceCopy().size() == static_cast<size_t>(10 * kBlock));
+}
+
 static void testPlaybackPlaysTakeAndStopsAtEnd() {
     Harness h;
     h.core.setClickWhilePlaying(false);
@@ -1153,6 +1233,9 @@ int main() {
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();
     testCancelDuringCountInKeepsOldTake();
+    testEngineReportsWhetherTakeWasReplaced();
+    testCancelledRecordingKeepsOldReference();
+    testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
     testWavRoundTrip();

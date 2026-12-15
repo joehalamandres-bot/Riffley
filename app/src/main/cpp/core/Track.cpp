@@ -7,6 +7,16 @@
 namespace riffley {
 
 void Track::prepareRecording(int64_t capacityFrames, bool withReference) {
+    // A recording cancelled during the count-in must leave the old reference
+    // (what played while the old take was recorded) as it was.
+    // (Asked again before the last one finished: the first stash is the real old one.)
+    if (!mRefBeforeKept || mReplaced.load(std::memory_order_acquire)) {
+        mRefBefore = std::move(mRef);
+        mRefBefore.resize(static_cast<size_t>(mRefLength.load()));
+        mRefBeforeKept = true;
+    }
+    mRef = std::vector<float>();
+    mReplaced.store(false, std::memory_order_release);
     if (withReference) {
         mRef.assign(static_cast<size_t>(capacityFrames), 0.0f);
     } else {
@@ -23,6 +33,15 @@ void Track::prepareRecording(int64_t capacityFrames, bool withReference) {
 }
 
 void Track::compact() {
+    if (mRefBeforeKept) {
+        if (!mReplaced.load(std::memory_order_acquire)) {
+            // Cancelled before it began: the old take stays, and so does its reference.
+            mRef = std::move(mRefBefore);
+            mRefLength.store(static_cast<int64_t>(mRef.size()));
+        }
+        mRefBefore = std::vector<float>();
+        mRefBeforeKept = false;
+    }
     const int active = mActive.load();
     Buffer& take = mBuffers[active];
     const int64_t len = take.length.load();
@@ -55,6 +74,8 @@ void Track::setTake(std::vector<float>&& samples) {
 }
 
 void Track::clear() {
+    mRefBefore = std::vector<float>();
+    mRefBeforeKept = false;
     mPlayEnd.store(-1);
     mRef.clear();
     mRef.shrink_to_fit();
@@ -80,6 +101,8 @@ std::vector<float> Track::referenceCopy() const {
 }
 
 void Track::setReference(std::vector<float>&& samples) {
+    mRefBefore = std::vector<float>();
+    mRefBeforeKept = false;
     mRef = std::move(samples);
     mRefLength.store(static_cast<int64_t>(mRef.size()));
 }
@@ -107,6 +130,7 @@ void Track::finishRecording() {
     if (!mRecording.load(std::memory_order_relaxed)) return;
     mPlayEnd.store(-1, std::memory_order_relaxed);
     mActive.store(1 - mActive.load(std::memory_order_relaxed), std::memory_order_release);
+    mReplaced.store(true, std::memory_order_release);
     mRecording.store(false, std::memory_order_release);
 }
 
