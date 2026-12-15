@@ -35,6 +35,7 @@ import com.riffley.app.audio.Transport
 import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.NoteGrab
 import com.riffley.app.data.PlayedNote
+import com.riffley.app.data.Timeline
 import com.riffley.app.data.noteName
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.Beat
@@ -51,8 +52,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** How far the graph can be zoomed in, across (time) and up (pitch). */
-private const val MAX_ZOOM_X = 12f
+/** Vertical magnification is local to the pitch axis. */
 private const val MAX_ZOOM_Y = 4f
 
 /**
@@ -62,12 +62,14 @@ private const val MAX_ZOOM_Y = 4f
  *  - drag either end of a note to make it shorter or longer,
  *  - tap a note to pick it (then it can be deleted), tap empty space to let go,
  *  - pinch to zoom (sideways zooms time, up-down zooms pitch), drag empty
- *    space sideways to scroll when zoomed in.
+ *    space sideways to scroll into the spare editing bar, even at 1×.
  * Times snap to [snapSeconds] (0 = free). Edits are reported when the finger lifts.
  */
 @Composable
-fun NoteGraph(
+internal fun NoteGraph(
     state: RecorderUiState,
+    window: LaneWindow,
+    onWindow: (LaneWindow) -> Unit,
     /** The instrument track whose notes are drawn and edited. */
     hum: HumUiState,
     snapSeconds: Double,
@@ -82,14 +84,14 @@ fun NoteGraph(
     val track = analysis?.pitchTrack ?: FloatArray(0)
     val frameSeconds = analysis?.frameSeconds ?: 0.01
     val octave = 12 * hum.settings.octaveShift
-    val barSeconds = state.settings.beatsPerBar * 60.0 / state.settings.bpm
-    val beatSeconds = 60.0 / state.settings.bpm
+    val barSeconds = barSecondsOf(state)
+    val beatSeconds = Timeline.beatSeconds(state.settings.bpm)
 
-    // The view: how much is zoomed in and where it is scrolled to (pixels of the zoomed content).
+    // Horizontal zoom and scroll belong to the song. Pitch zoom stays local.
+    val currentWindow by rememberUpdatedState(window)
+    val changeWindow by rememberUpdatedState(onWindow)
     var area by remember { mutableStateOf(IntSize.Zero) }
-    var zoomX by remember { mutableFloatStateOf(1f) }
     var zoomY by remember { mutableFloatStateOf(1f) }
-    var scrollX by remember { mutableFloatStateOf(0f) }
     var scrollY by remember { mutableFloatStateOf(0f) }
     // The note being dragged, drawn in place of the real one until the finger lifts.
     var dragging by remember { mutableStateOf<Pair<Int, PlayedNote>?>(null) }
@@ -106,8 +108,6 @@ fun NoteGraph(
     }
     val low = frozenRange[0]
     val high = frozenRange[1]
-    // One spare bar after the last note so notes can be stretched past the end.
-    val seconds = max(track.size * frameSeconds, notes.maxOfOrNull { it.end } ?: 1.0) + barSeconds
 
     val density = LocalDensity.current
     val edgePx = with(density) { Sizes.noteEdgeGrab.toPx() }
@@ -116,18 +116,14 @@ fun NoteGraph(
 
     val w = area.width.toFloat()
     val h = area.height.toFloat()
-    val pxPerSecond = if (w > 0) w * zoomX / seconds.toFloat() else 1f
+    val pxPerSecond = if (w > 0) (w / window.span).toFloat() else 1f
     val pxPerSemitone = if (h > 0) h * zoomY / (high - low) else 1f
-    fun clampScroll() {
-        scrollX = scrollX.coerceIn(0f, max(0f, w * zoomX - w))
-        scrollY = scrollY.coerceIn(0f, max(0f, h * zoomY - h))
-    }
-    fun x(t: Double) = (t * pxPerSecond).toFloat() - scrollX
+    fun x(t: Double) = window.x(t, w)
     fun y(midi: Float) = h * zoomY - (midi - low) * pxPerSemitone - scrollY
 
     // Gesture code runs in a long-lived coroutine: read the latest values through these.
     val latest by rememberUpdatedState(
-        GraphView(notes, octave, pxPerSecond, pxPerSemitone, scrollX, scrollY, h * zoomY, low, snapSeconds, edgePx, touchPx),
+        GraphView(notes, octave, window, w, pxPerSecond, pxPerSemitone, scrollY, h * zoomY, low, snapSeconds, edgePx, touchPx),
     )
     val select by rememberUpdatedState(onSelect)
     val edit by rememberUpdatedState(onEdit)
@@ -166,6 +162,8 @@ fun NoteGraph(
                     } else {
                         // Empty space: tap lets go of the picked note; two fingers zoom;
                         // a sideways drag scrolls. An up-down drag is left to the page.
+                        var horizontal = currentWindow
+                        val width = size.width.toFloat().coerceAtLeast(1f)
                         var total = Offset.Zero
                         var panning = false
                         var pinching = false
@@ -177,13 +175,14 @@ fun NoteGraph(
                             if (pressed.size >= 2) {
                                 pinching = true
                                 pinch(pressed[0], pressed[1]) { zx, zy, centroid, pan ->
-                                    val nzx = (zoomX * zx).coerceIn(1f, MAX_ZOOM_X)
+                                    horizontal = horizontal.transform(
+                                        horizontal.zoom * zx, (centroid.x - pan.x) / width, pan.x / width,
+                                    )
+                                    changeWindow(horizontal)
                                     val nzy = (zoomY * zy).coerceIn(1f, MAX_ZOOM_Y)
-                                    scrollX = (scrollX + centroid.x) * (nzx / zoomX) - centroid.x - pan.x
-                                    scrollY = (scrollY + centroid.y) * (nzy / zoomY) - centroid.y - pan.y
-                                    zoomX = nzx
+                                    val y = (scrollY + centroid.y - pan.y) * (nzy / zoomY) - centroid.y
+                                    scrollY = y.coerceIn(0f, size.height * (nzy - 1f))
                                     zoomY = nzy
-                                    clampScroll()
                                 }
                                 ev.changes.forEach { it.consume() }
                                 continue
@@ -199,9 +198,11 @@ fun NoteGraph(
                             }
                             if (panning) {
                                 c.consume()
-                                scrollX -= d.x
-                                if (zoomY > 1.01f) scrollY -= d.y
-                                clampScroll()
+                                horizontal = horizontal.movedTo(horizontal.start - d.x * horizontal.span / width)
+                                changeWindow(horizontal)
+                                if (zoomY > 1.01f) {
+                                    scrollY = (scrollY - d.y).coerceIn(0f, size.height * (zoomY - 1f))
+                                }
                             }
                         }
                         if (!panning && !pinching && !gaveUp) select(-1)
@@ -210,13 +211,14 @@ fun NoteGraph(
             },
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            if (w <= 0 || h <= 0) return@Canvas
             // Beat and bar lines; beats only once zoomed in far enough to see them.
             val beatPx = beatSeconds * pxPerSecond
             val step = if (beatPx >= 14) beatSeconds else barSeconds
             val beatsPerStep = (step / beatSeconds).roundToInt().coerceAtLeast(1)
-            var i = max(0, floor(scrollX / pxPerSecond / step).toInt())
+            var i = max(0, floor(window.start / step).toInt())
             while (true) {
-                val t = i * step
+                val t = if (step == barSeconds) Timeline.barStart(i + 1, barSeconds) else i * step
                 val xx = x(t)
                 if (xx > size.width.toFloat()) break
                 val beat = i * beatsPerStep
@@ -282,12 +284,11 @@ fun NoteGraph(
                 modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.s),
             )
         }
-        if (zoomX > 1.01f || zoomY > 1.01f) {
+        if (window.zoom > 1.01f || window.start > 0.0 || zoomY > 1.01f) {
             TextButton(
                 onClick = {
-                    zoomX = 1f
+                    onWindow(window.fitted())
                     zoomY = 1f
-                    scrollX = 0f
                     scrollY = 0f
                 },
                 modifier = Modifier.align(Alignment.TopStart),
@@ -304,9 +305,10 @@ private fun velocityAlpha(velocity: Float): Float =
 private class GraphView(
     val notes: List<PlayedNote>,
     val octave: Int,
+    val window: LaneWindow,
+    val width: Float,
     val pxPerSecond: Float,
     val pxPerSemitone: Float,
-    val scrollX: Float,
     val scrollY: Float,
     val contentHeight: Float,
     val low: Float,
@@ -320,8 +322,8 @@ private class GraphView(
         var bestDist = Float.MAX_VALUE
         val half = max(touchPx, pxPerSemitone) / 2
         notes.forEachIndexed { i, n ->
-            val x0 = (n.start * pxPerSecond).toFloat() - scrollX
-            val x1 = (n.end * pxPerSecond).toFloat() - scrollX
+            val x0 = window.x(n.start, width)
+            val x1 = window.x(n.end, width)
             val cy = contentHeight - ((n.midi - octave) - low) * pxPerSemitone - scrollY
             val dy = abs(p.y - cy)
             if (dy > half) return@forEachIndexed

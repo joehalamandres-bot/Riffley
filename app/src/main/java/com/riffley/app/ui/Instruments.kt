@@ -103,7 +103,7 @@ internal fun TrackHeading(
 }
 
 @Composable
-internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState) {
+internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState, duration: Double) {
     val notes = hum.notes
     if (notes.isEmpty()) {
         Text(if (hum.analysing) "Finding notes…" else "No notes", color = TextDim)
@@ -111,7 +111,6 @@ internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState) {
     }
     val low = notes.minOf { it.midi }
     val range = (notes.maxOf { it.midi } - low).coerceAtLeast(1)
-    val duration = maxOf(state.take.trimSeconds ?: state.take.seconds, notes.maxOf { it.end }, 0.001)
     Canvas(Modifier.fillMaxWidth().height(Sizes.noteStrip)) {
         val unit = size.width / duration
         val h = Sizes.noteStroke.toPx()
