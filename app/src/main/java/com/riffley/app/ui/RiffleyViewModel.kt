@@ -1442,7 +1442,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun commitTake() {
         ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         val track = recordingTrack
-        val recorded = reachedRecording
+        // Ask the engine, not the 16 ms status poll: a Stop in the first poll after the
+        // count-in has already replaced the take, and it still needs its backup and Undo.
+        val recorded = reachedRecording || (track >= 0 && engine.takeReplaced(track))
         val part = Slots.partOfRaw(track)
         recordingTrack = -1
         humRecordingPart = -1

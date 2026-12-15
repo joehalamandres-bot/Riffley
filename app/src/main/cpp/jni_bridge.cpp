@@ -114,6 +114,13 @@ JNI_FN(void, nativeGetStatus)(JNIEnv* env, jobject, jlong h, jdoubleArray out) {
     env->SetDoubleArrayRegion(out, 0, n, values);
 }
 
+// True once the last recording on `track` really replaced its take (it got past
+// the count-in); false when it was cancelled during the count-in.
+JNI_FN(jboolean, nativeTakeReplaced)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return false;
+    return engine(h)->core().track(track).replacedByRecording();
+}
+
 JNI_FN(jlong, nativeTrackLength)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return 0;
     return engine(h)->core().track(track).lengthFrames();

@@ -97,6 +97,13 @@ class NativeEngine {
 
     /** Length as it plays, after any trim. */
     fun trackLengthFrames(track: Int): Long = nativeTrackLength(handle, track)
+
+    /**
+     * Whether the last recording on [track] really replaced its take: it got past the
+     * count-in, however briefly. Asked of the engine itself, so it is right even if the
+     * app never saw the Recording state between two status polls.
+     */
+    fun takeReplaced(track: Int): Boolean = nativeTakeReplaced(handle, track)
     /** Length of the whole recording, ignoring the trim. */
     fun fullLengthFrames(track: Int): Long = nativeFullLength(handle, track)
     /** Trim: play the take only up to [frames]; -1 plays all of it. */
@@ -224,6 +231,7 @@ class NativeEngine {
     private external fun nativeStopTransport(h: Long)
     private external fun nativeGetStatus(h: Long, out: DoubleArray)
     private external fun nativeTrackLength(h: Long, track: Int): Long
+    private external fun nativeTakeReplaced(h: Long, track: Int): Boolean
     private external fun nativeGetPeaks(h: Long, track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int
     private external fun nativeCommitTake(h: Long, track: Int, path: String): Boolean
     private external fun nativeLoadTrack(h: Long, track: Int, path: String): Boolean
