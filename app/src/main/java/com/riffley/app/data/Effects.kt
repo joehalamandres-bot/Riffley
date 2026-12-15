@@ -66,6 +66,13 @@ data class TrackFx(
             else -> TrackFx(treble = 1f, evenOut = 0.15f, room = 0.3f, echo = 0.1f, lowCut = 50f)
         }
 
+        /**
+         * A newly written bass track: centred and dry (no reverb or delay), with the
+         * ordinary compression and EQ. Stored explicitly, so changing it never touches
+         * the saved settings of bass tracks that already exist.
+         */
+        fun newBass(): TrackFx = defaultFor(Lane.Part(0)).copy(pan = 0f, room = 0f, echo = 0f)
+
         fun decode(s: String): TrackFx? {
             val v = s.split(",").map { it.toFloatOrNull() ?: return null }
             if (v.size < 8) return null

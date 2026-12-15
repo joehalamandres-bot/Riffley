@@ -9,6 +9,7 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Arrange
+import com.riffley.app.data.RecordArm
 import com.riffley.app.data.BassStyle
 import com.riffley.app.data.BassWriter
 import com.riffley.app.data.Chord
@@ -26,10 +27,13 @@ import com.riffley.app.data.DrumTap
 import com.riffley.app.data.Groove
 import com.riffley.app.data.GrooveLibrary
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.KeyBase
+import com.riffley.app.data.followingKey
 import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
+import com.riffley.app.data.Scale
 import com.riffley.app.data.LiveHum
 import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
@@ -150,7 +154,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** The files that make up an instrument track. */
     private fun partFiles(part: Int) = listOf(
         store.trackFile(Slots.notes(part)), store.trackFile(Slots.raw(part)), store.referenceFile(Slots.raw(part)),
-        humStores[part].analysisFile(), humStores[part].notesFile(),
+        humStores[part].analysisFile(), humStores[part].notesFile(), humStores[part].keyBaseFile(),
     )
 
     /**
@@ -190,6 +194,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 analysis = analysis,
                 hasTake = hasTake,
                 edited = edited != null,
+                keyBase = null, // read again from its file when a key change needs it
                 notes = edited ?: if (analysis == null) emptyList() else base.notes,
             )
             s.copy(parts = (s.parts.filter { it.index != part } + next).sortedBy { it.index })
@@ -321,8 +326,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     fun startEngine(micPermission: Boolean) {
         this.micPermission = micPermission
-        val ok = engine.start(withInput = micPermission)
-        val mic = ok && engine.hasInput
+        micOpen = wantMic(_state.value)
+        val ok = engine.start(withInput = micOpen)
+        val mic = ok && micPermission && (!micOpen || engine.hasInput)
         _state.update {
             it.copy(
                 engineReady = ok,
@@ -335,6 +341,37 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             )
         }
         startPolling()
+    }
+
+    /** Whether the input stream is open (asked for); see [syncMic]. */
+    private var micOpen = false
+
+    /** The mic is only open while something needs it: an armed track or the tuner. */
+    private fun wantMic(s: RecorderUiState) = RecordArm.micNeeded(micPermission, s.armed, s.tuner.open)
+
+    /**
+     * Open or close the mic to match [wantMic]. Reopening the streams stops the
+     * transport, so this only runs while nothing is playing or recording.
+     */
+    private fun syncMic() {
+        val s = _state.value
+        if (!s.engineReady || s.transport != Transport.Idle) return
+        val want = wantMic(s)
+        if (want == micOpen) return
+        micOpen = want
+        val ok = engine.start(withInput = want)
+        val mic = ok && micPermission && (!want || engine.hasInput)
+        _state.update {
+            it.copy(
+                engineReady = ok,
+                micReady = mic,
+                message = when {
+                    !ok -> "Couldn't start audio. Close other music apps and try again."
+                    want && !mic -> "Couldn't open the microphone."
+                    else -> it.message
+                },
+            )
+        }
     }
 
     fun stopEngine() {
@@ -365,6 +402,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     return
                 }
                 val armed = s.armed
+                if (armed == null) {
+                    _state.update { it.copy(message = "Nothing is armed. Tap a track's red dot to record onto it.") }
+                    return
+                }
                 if (armed is Lane.Part) {
                     startHumRecording(armed.index)
                     return
@@ -502,7 +543,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             store.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
             for ((part, e) in edited) {
-                updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes) }
+                updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes, keyBase = null) }
             }
             refreshTake()
             for (part in edited.keys) reshapeNotes(part)
@@ -533,7 +574,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 return
             }
         }
-        _state.update { it.copy(armed = lane) }
+        // Tapping the armed track's dot again disarms it (and closes the mic).
+        _state.update { it.copy(armed = RecordArm.tap(it.armed, lane)) }
     }
 
     /**
@@ -649,10 +691,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val st = _state.value
         if (st.transport == Transport.Recording || st.transport == Transport.CountIn) return
         // Snap to the nearest beat so playback starts in time with the click.
-        val beatSeconds = 60.0 / st.settings.bpm
-        val length = st.take.seconds
-        var snapped = (Math.round(seconds / beatSeconds) * beatSeconds).coerceAtLeast(0.0)
-        if (length > 0 && snapped >= length) snapped = 0.0
+        val snapped = com.riffley.app.data.Timeline.snapToBeat(seconds, st.settings.bpm, st.take.seconds)
         _state.update { it.copy(playFromSeconds = snapped) }
         // Tapping while playing jumps there, like a DAW.
         if (st.transport == Transport.Playing) {
@@ -698,6 +737,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false, val bass: ChordMeta? = null) : UndoStep(label)
         /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
+        /** Put the groove back on the drum track after "Remove drums" ([grooveId] in the library). */
+        class RestoreDrums(val grooveId: Int) : UndoStep("Undo remove drums")
         /** Put the chord chart back as it was before a change by hand. */
         class ChartEdit(label: String, val chart: ChordChart) : UndoStep(label)
         /** Put instrument track [part]'s notes back as they were before a drag, delete, quantize or rewrite. */
@@ -766,6 +807,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 restoreGuitarTake()
                 step.chords?.let(::restoreChords)
             }
+            is UndoStep.RestoreDrums -> restoreDrums(step.grooveId)
             is UndoStep.ChartEdit -> {
                 changeChart(step.chart, undoLabel = null)
             }
@@ -1015,17 +1057,24 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (p.edited) {
             // Hand-edited notes: move them into the new key or octave rather than
             // remaking them from the hum (which would lose the edits).
+            //
+            // Always from the notes as they were last edited (the key base), never
+            // from the notes as they are now: otherwise each key change nudges the
+            // hand-placed notes a little further (E to F to ... and back).
             var notes = p.notes
-            if (next.octaveShift != before.octaveShift) {
-                notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
+            var keyBase = p.keyBase
+            if (next.octaveShift != before.octaveShift || next.keyRoot != before.keyRoot || next.scale != before.scale) {
+                val base = keyBase ?: humStores[part].loadKeyBase()
+                    ?: KeyBase(p.notes, before.keyRoot, before.scale, before.octaveShift)
+                keyBase = base
+                notes = NoteShaper.rekeyFromBase(base, p.analysis?.notes, next.keyRoot, next.scale, next.octaveShift)
             }
-            if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
-                notes = NoteShaper.rekey(
-                    notes, p.analysis?.notes, next.octaveShift,
-                    before.keyRoot, before.scale, next.keyRoot, next.scale,
-                )
+            if (notes != p.notes) setEditedNotes(part, notes, keyBase)
+            else if (keyBase != p.keyBase) {
+                updatePart(part) { it.copy(keyBase = keyBase) }
+                val hums = humStores[part]
+                viewModelScope.launch(Dispatchers.IO) { hums.saveKeyBase(keyBase) }
             }
-            if (notes != p.notes) setEditedNotes(part, notes)
         }
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
             next.octaveShift != before.octaveShift || next.sound != before.sound ||
@@ -1055,8 +1104,27 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         for (p in _state.value.parts) {
             if (only >= 0 && p.index != only) continue
             if (p.index == bass || !p.settings.keyFromChords) continue
-            updateHum(p.index) { it.copy(keyRoot = chart.keyRoot, scale = chart.scale) }
+            updateHum(p.index) { it.followingKey(chart.key) }
         }
+    }
+
+    /**
+     * The song key picked by hand in the Chords card. It goes in the chart, and every
+     * instrument track (bar the written bass) moves to it and follows it from here on,
+     * as the per-track key pickers that used to set it are gone.
+     */
+    override fun setSongKey(root: Int, scale: Scale) {
+        val chart = _state.value.chords.chart ?: return
+        if (chart.keyRoot == root && chart.scale == scale) return
+        if (scale == Scale.Chromatic) return
+        _state.update { it.copy(chords = it.chords.copy(chart = chart.copy(keyRoot = root, scale = scale))) }
+        saveChords()
+        val bass = _state.value.bassTrack
+        for (p in _state.value.parts) {
+            if (p.index == bass || p.settings.keyFromChords) continue
+            updateHum(p.index) { it.copy(keyFromChords = true) }
+        }
+        followSongKey()
     }
 
     override fun deleteHum(part: Int) {
@@ -1072,7 +1140,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 engine.setNotes(Slots.notes(part), FloatArray(0), 0)
                 humStores[part].clear()
             }
-            updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
+            updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false, keyBase = null) }
             pushUndo(UndoStep.RestoreHum(part, "Undo delete ${_state.value.partNames[part]?.lowercase() ?: p.settings.sound.label.lowercase()}"))
         }
     }
@@ -1097,7 +1165,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 a
             }
             if (ideaStore.currentId() != ideaId) return@launch
-            updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false) }
+            updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false, keyBase = null) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
             reshapeNotes(part)
@@ -1129,10 +1197,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** Hand-edited (or written) notes become the track's notes (null: back to the notes made from the hum). */
-    private fun setEditedNotes(part: Int, notes: List<PlayedNote>?) {
-        updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes) }
+    private fun setEditedNotes(part: Int, notes: List<PlayedNote>?, keyBase: KeyBase? = null) {
+        updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes, keyBase = keyBase) }
         val hums = humStores[part]
-        viewModelScope.launch(Dispatchers.IO) { hums.saveNotes(notes) }
+        viewModelScope.launch(Dispatchers.IO) {
+            hums.saveNotes(notes)
+            // Notes moved by a key change keep the base they came from; any other change makes them their own base.
+            if (notes != null && keyBase != null) hums.saveKeyBase(keyBase)
+        }
         reshapeNotes(part)
     }
 
@@ -1194,7 +1266,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val h = p.settings
         val sound = h.sound
         val played = if (sound.canChord && h.chords) Chords.build(p.notes, h.keyRoot, h.scale, h.chordShape) else p.notes
-        if (live) {
+        if (live && sound.folder != null && sound !in loadedSounds) {
+            // The new sound's samples are still loading: swapping to it now would play the
+            // few zones loaded so far, pitched far from where they were recorded (rumble and
+            // wrong notes). Keep the old sound going and swap once it is complete (below).
+            notesDirty += part
+        } else if (live) {
             engine.queueNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
             // Set them once more after the stop, so the song's length fits the new notes exactly.
             notesDirty += part
@@ -1388,6 +1465,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (st.transport == Transport.Recording && refreshLive && recordingTrack == GUITAR_TRACK) {
             refreshLiveTake(st.recordedFrames)
         }
+        // Catches every way the arm or the tuner can change, once playback has stopped.
+        if (st.transport == Transport.Idle) syncMic()
     }
 
     private fun refreshLiveTake(recordedFrames: Long) {
@@ -1632,15 +1711,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (d == null) return@launch
             val found = ChordChart.fromDetected(d, st.beatsPerBar)
             val old = _state.value.chords.chart
-            val chart = if (keepEdits && old != null && old.edited) {
-                // Keep the fixed bars, take the new ones from the detector.
-                val oldBeats = old.chordPerBeat()
-                val merged = found.chordPerBeat().mapIndexed { i, c -> if (i < oldBeats.size) oldBeats[i] else c }
-                // New bars come from the detector, so the chart is no longer all confirmed.
-                old.copy(spans = ChordChart.spansFrom(merged, st.beatsPerBar, old.spans.map { it.startBeat }.toSet()), confirmed = false)
-            } else {
-                found
-            }
+            // Keep the fixed bars, take the rest from the detector; the key follows the chords now on show.
+            val chart = if (keepEdits && old != null && old.edited) old.keepingEditsOver(found) else found
             detectedChart = found
             chordChroma = d.chroma
             chordMeta = chordMeta.copy(detectedAt = System.currentTimeMillis())
@@ -1808,8 +1880,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             setPartNotes(existing, notes, "Undo bass", undoMeta)
             existing
         } else {
-            // New bass tracks start on Soft bass (no string rattle); any sound can be picked on the track.
-            addNotePart(Sound.SoftBass, notes, "Undo bass track", undoMeta)
+            // New bass tracks start on the original Bass; Bass, Soft, Upright or Synth can be picked on the track.
+            addNotePart(Sound.Bass, notes, "Undo bass track", undoMeta).also {
+                // A new bass starts centred and dry (the existing bass tracks keep their own settings).
+                if (it >= 0) changeEffects(_state.value.fx.with(Lane.Part(it), TrackFx.newBass()))
+            }
         }
         if (part < 0) {
             _state.update { it.copy(message = "There's no room for another track. Remove one to add the bass.") }
@@ -1971,6 +2046,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         bassFollowsKick()
     }
 
+    /** Undo of "Remove drums": the same groove again, and a bass that follows the kick follows it back. */
+    private fun restoreDrums(id: Int) {
+        val g = grooves.getOrNull(id) ?: return
+        engine.stopTransport()
+        store.saveGrooveId(id)
+        updateDrums { it.copy(chosen = grooveUi(g, null), auditioningId = null) }
+        applyDrumsToEngine()
+        applyMutes()
+        bassFollowsKick()
+    }
+
     /** A bass written to follow the kick (and left as written) moves with a new groove. */
     private fun bassFollowsKick() {
         if (chordMeta.style != BassStyle.FollowKick) return
@@ -1988,6 +2074,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun removeDrums() {
         engine.stopTransport()
+        // The drum track is just its groove (volume, mute, effects live in the mix), so Undo puts the groove back.
+        _state.value.drums.chosen?.let { pushUndo(UndoStep.RestoreDrums(it.id)) }
         store.saveGrooveId(-1)
         updateDrums { it.copy(chosen = null, auditioningId = null) }
         applyDrumsToEngine()

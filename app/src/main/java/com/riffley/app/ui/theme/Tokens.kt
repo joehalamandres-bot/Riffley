@@ -49,9 +49,9 @@ object Sizes {
     val previewGlyph = 24.dp
     val waveformHeight = 96.dp
     /** The bar-number ruler over the guitar waveform. */
-    val barRuler = 18.dp
-    /** Bar numbers on the ruler are at least this far apart (else it labels every 2nd, 4th... bar). */
-    val barLabelGap = 28.dp
+    val barRuler = 48.dp
+    val rulerTick = 10.dp
+    val chordTouchHeight = 48.dp
     val pianoRollHeight = 220.dp
     /** How close to a note's end a touch stretches it instead of moving it. */
     val noteEdgeGrab = 14.dp

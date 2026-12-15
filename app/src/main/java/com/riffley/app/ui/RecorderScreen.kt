@@ -131,6 +131,33 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         }
     }
 
+    // Both expanded lanes sit directly inside the same full-width track column.
+    // Keep horizontal position in song seconds, independent of density or screen size.
+    val bar = barSecondsOf(state)
+    val take = state.take
+    val range = remember(take.seconds, bar, state.parts) {
+        val lastNote = state.parts.maxOfOrNull { part ->
+            part.notes.maxOfOrNull { it.end } ?: 0.0
+        } ?: 0.0
+        val lastPitch = state.parts.maxOfOrNull { part ->
+            part.analysis?.let { it.pitchTrack.size * it.frameSeconds } ?: 0.0
+        } ?: 0.0
+        LaneWindow.forSong(take.seconds, lastNote, lastPitch, bar)
+    }
+    var zoom by rememberSaveable(state.ideas.currentId, take.seconds) { mutableFloatStateOf(1f) }
+    var start by rememberSaveable(state.ideas.currentId, take.seconds) { mutableDoubleStateOf(0.0) }
+    val window = LaneWindow(range.fit, range.extent, zoom, start)
+    val setWindow: (LaneWindow) -> Unit = { zoom = it.zoom; start = it.start }
+    LaunchedEffect(state.positionSeconds, state.transport, zoom) {
+        if (state.transport == Transport.Playing && (zoom > 1f || window.start > 0.0)) {
+            val p = state.positionSeconds
+            if (p < window.start || p > window.start + window.span * 0.95) {
+                // Following playback must never page into the spare editing bar.
+                setWindow(window.movedTo(minOf(p - window.span * 0.05, window.fit - window.span)))
+            }
+        }
+    }
+
     // The finder owns playback and its own Stop button while the pads are open.
     if (state.drums.finderOpen) {
         androidx.activity.compose.BackHandler(onBack = actions::closeDrumFinder)
@@ -217,7 +244,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 if (!pinMetronome) MetronomeCard(state, onClick = actions::onMetronomePressed)
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                     TrackLane(
-                        state,
+                        state, window, setWindow,
                         onMute = actions::toggleMute,
                         onSolo = actions::toggleSolo,
                         onVolume = actions::setVolume,
@@ -250,7 +277,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                             onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
                             armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },
                         ) {
-                            if (hasContent) MelodyStrip(state, hum)
+                            if (hasContent) MelodyStrip(state, hum, window.fit)
                             else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
                         }
                         // Shown whether or not the card is open: you see your hum as you go.
@@ -261,9 +288,10 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         if (open) {
                             HumTestCard(
                                 state = state,
+                                window = window,
+                                onWindow = setWindow,
                                 hum = hum,
                                 onChange = { change -> actions.updateHum(i, change) },
-                                onGuessKey = { actions.guessKey(i) },
                                 onDelete = { actions.deleteHum(i) },
                                 onCancel = {
                                     openPart = -1
@@ -276,15 +304,15 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                                 onDeleteNote = { n -> actions.deleteNote(i, n) },
                                 onEvenVelocities = { actions.evenNoteVelocities(i) },
                                 onQuantize = { beats -> actions.quantizeNotes(i, beats) },
+                                onPlayFrom = actions::setPlayFrom,
                             )
                         }
                     } }
-                    // A bass written from the chords sits right under the guitar it
-                    // follows, with the chords (and Rewrite) below it.
+                    // Workflow order: guitar, its chords, then the bass written from them.
+                    ChordCard(state, actions)
                     val bass = state.part(state.bassTrack)
                     if (bass != null) partTrack(bass)
                     BassCard(state, actions)
-                    ChordCard(state, actions)
                     BarsCard(state, actions)
                     if (state.drums.chosen != null) DrumCard(state, actions)
                     for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
@@ -532,6 +560,8 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 @Composable
 private fun TrackLane(
     state: RecorderUiState,
+    window: LaneWindow,
+    onWindow: (LaneWindow) -> Unit,
     onMute: (Lane) -> Unit,
     onSolo: (Lane) -> Unit,
     onVolume: (Lane, Float) -> Unit,
@@ -545,11 +575,6 @@ private fun TrackLane(
     onArm: (Lane) -> Unit,
     onPlayFrom: (Double) -> Unit,
 ) {
-    // How far the waveform is zoomed in, and where to.
-    var viewZoom by rememberSaveable { mutableFloatStateOf(1f) }
-    var viewStart by rememberSaveable { mutableDoubleStateOf(0.0) }
-    val view = WaveView(viewZoom, viewStart)
-    val setView: (WaveView) -> Unit = { v -> viewZoom = v.zoom; viewStart = v.start }
     val take = state.take
     val recording = state.recordingGuitar && state.transport == Transport.Recording
     var details by rememberSaveable { mutableStateOf(false) }
@@ -562,10 +587,10 @@ private fun TrackLane(
         TrackHeading(
             state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
             onMute = onMute, onSolo = onSolo, mixButtons = take.hasAudio,
-            armed = if (take.hasAudio) state.armed == Lane.Guitar else null, onArm = { onArm(Lane.Guitar) },
+            armed = state.armed == Lane.Guitar, onArm = { onArm(Lane.Guitar) },
         ) {
             if (take.hasAudio && !details && !recording) {
-                GuitarWaveform(state, onTrimAt, compact = true)
+                GuitarWaveform(state, onTrimAt, compact = true, window = window)
             } else {
                 Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
             }
@@ -573,17 +598,24 @@ private fun TrackLane(
         if (details || recording || !take.hasAudio) {
             GuitarWaveform(
                 state, onTrimAt, picked = picked, onPick = onPick,
-                view = view, onView = setView, onPlayFrom = onPlayFrom,
+                window = window, onWindow = onWindow, onPlayFrom = onPlayFrom,
             )
         }
-        if (details || recording || state.inputLevel >= 0.98f) {
+        // The mic meter (with its "Too loud" warning) shows whenever the guitar is
+        // armed, as its mic is live then, and never pops in and out on its own: a
+        // clip used to add the row for a moment and shove the page up and down on
+        // every click or drum hit the mic heard from the speaker.
+        val micLive = state.armed == Lane.Guitar && state.micReady
+        if (details || recording || micLive) {
             Spacer(Modifier.height(Spacing.ml))
             InputMeter(state.inputLevel, state.micReady)
         }
         if (details) {
             if (take.hasAudio) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZoomButtons(view.zoom, onZoom = { z -> setView(view.zoomedTo(z, take.seconds)) })
+                    ZoomButtons(window.zoom, onZoom = { z ->
+                        onWindow(if (z <= 1f) window.fitted() else window.transform(z))
+                    })
                     Spacer(Modifier.weight(1f))
                     // Greyed out while playing rather than hidden, so the row keeps its size.
                     val idle = state.transport == Transport.Idle
@@ -690,12 +722,13 @@ private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: (
         RoundButton(
             label = when {
                 recordingOrCounting -> "Stop"
+                state.armed == null -> "Nothing armed"
                 state.armed is Lane.Part -> "Record " + (state.partNames[(state.armed as Lane.Part).index] ?: "melody").lowercase()
                 state.take.hasAudio -> "Record guitar"
                 else -> "Record"
             },
             color = RecordRed,
-            enabled = !playing,
+            enabled = !playing && (recordingOrCounting || state.armed != null),
             onClick = onRecord,
         ) {
             if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Cream))
@@ -849,7 +882,8 @@ private fun AddTrackButton(
                 )
             }
             if (canMelody) {
-                for (sound in Sound.entries) {
+                // Bass sounds are not melody instruments: the bass is written from the chords.
+                for (sound in Sound.entries.filter { !it.isBass }) {
                     DropdownMenuItem(
                         text = {
                             Column {

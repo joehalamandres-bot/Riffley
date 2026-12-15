@@ -40,4 +40,15 @@ class SoundsTest {
         assertEquals(Sound.entries.size, Sound.entries.map { it.engineIndex }.toSet().size)
         assertTrue(Sound.entries.all { it.engineIndex in 0..9 })
     }
+
+    @Test
+    fun bassDropdownOffersAllFourBassVoicesWithTheOriginalFirst() {
+        assertEquals(listOf("Bass", "Soft", "Upright", "Synth"), Sound.BASS_CHOICES.map { it.bassChoiceLabel })
+        assertEquals(Sound.Bass, Sound.BASS_CHOICES.first())
+        // Saved sounds are stored by position and the original Bass keeps its place and engine index.
+        assertEquals(Sound.Bass, Sound.entries[2])
+        assertEquals(Sound.Bass, Sound.fromEngineIndex(5))
+        assertTrue(Sound.BASS_CHOICES.all { it.isBass })
+        assertTrue(listOf(Sound.Piano, Sound.Strings, Sound.Guitar, Sound.Synth).none { it.isBass })
+    }
 }
