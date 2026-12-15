@@ -122,7 +122,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private val humStores: List<HumStore> get() = files.hums
     private val chordStore: ChordStore get() = files.chords
     private val engine = NativeEngine()
-    private val trackOps = TrackOps(engine::loadTrack, engine::loadReference, engine::clearTrack)
+    // Restoring must be complete: these load what a damaged file holds, but say it wasn't all there.
+    private val trackOps = TrackOps(engine::loadTrackChecked, engine::loadReferenceChecked, engine::clearTrack)
 
     /** Every write to the idea's files, in order and one at a time (see [save]). */
     private val saves = SaveQueue(viewModelScope, Dispatchers.IO)
@@ -876,6 +877,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         f.song.saveBackupTrimEnd(GUITAR_TRACK, f.song.trimEnd(GUITAR_TRACK))
     }
 
+    /** The guitar as the saved file holds it (see [Restoration.showSaved]); true only if it was all there. Save queue. */
+    private fun showSavedGuitar(file: java.io.File): Boolean =
+        runCatching { Restoration.showSaved(trackOps, GUITAR_TRACK, file) }.getOrDefault(false)
+
     /** What [rollBack] put back, and what it couldn't. */
     private class Rollback(val failed: List<String>, val loaded: Map<Int, Pair<HumAnalysis?, List<PlayedNote>?>?>)
 
@@ -957,7 +962,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 for (part in parts) humBackupDir(f, part).deleteRecursively()
                 trim to loaded
             },
-            failMessage = "Couldn't undo that. Is the phone's storage full?",
+            failMessage = "Couldn't fully put that back (storage full, or a saved recording is damaged). " +
+                "Nothing was deleted: tap Undo to try again.",
             onError = {
                 // Nothing was lost: the backups are still there, so the step can be tried again.
                 undoSteps.addLast(step)
@@ -1600,41 +1606,45 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         save(
             work = { f ->
                 val file = f.song.trackFile(track)
-                // The take before this one is backed up first: if that fails, nothing is written over it.
-                if (track == GUITAR_TRACK && recorded) backUpGuitarTake(f)
-                // The track's old hum, before the new one replaces it.
-                if (part >= 0 && recorded) backUpHum(f, part)
                 val continuing = track == GUITAR_TRACK && recorded && from > 0
                 // Continuing: the new bars alone go to a side file, so the whole take before them stays in
                 // place until the joined take is complete (writes replace a file only once finished).
                 val added = if (continuing) java.io.File(file.path + ".new") else file
-                var saved = engine.commitTake(track, added.absolutePath)
-                if (continuing) {
-                    // The joined take is only made if the new bars were taken over properly, and the splice
-                    // only writes if the take before them can be read completely.
-                    if (saved) {
-                        saved = engine.spliceTake(GUITAR_TRACK, f.song.backupFile(GUITAR_TRACK).absolutePath, from, file.absolutePath)
+                try {
+                    // The take before this one is backed up first: if that fails, nothing is written over it.
+                    if (track == GUITAR_TRACK && recorded) backUpGuitarTake(f)
+                    // The track's old hum, before the new one replaces it.
+                    if (part >= 0 && recorded) backUpHum(f, part)
+                    var saved = engine.commitTake(track, added.absolutePath)
+                    if (continuing) {
+                        // The joined take is only made if the new bars were taken over properly, and the splice
+                        // only writes if the take before them can be read completely.
+                        if (saved) {
+                            saved = engine.spliceTake(GUITAR_TRACK, f.song.backupFile(GUITAR_TRACK).absolutePath, from, file.absolutePath)
+                        }
+                        added.delete()
                     }
-                    added.delete()
-                    if (!saved) {
-                        // The engine holds only the new bars, which belong to no take: show what is saved instead.
-                        // (An unreadable take loads as far as it goes, or not at all, as when the idea is opened.)
+                    // The file on disk is still the take before (WAV writes replace a file only once complete).
+                    if (recorded && !saved) throw IOException("Couldn't save the recording")
+                    // A recording cancelled during the count-in leaves no take behind.
+                    if (engine.trackLengthFrames(track) == 0L) file.delete()
+                    if (part >= 0 && recorded && engine.trackLengthFrames(track) > 0) {
+                        if (!engine.saveReference(track, f.song.referenceFile(track).absolutePath)) {
+                            // The new hum is saved but what played under it is still the old one's: the hum is kept
+                            // and can be undone, but the problem is reported.
+                            referenceNotSaved = true
+                            throw IOException("Couldn't save what played while the hum was recorded")
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (continuing) {
+                        // However it failed (even before anything was written), the engine holds only the new
+                        // bars, which belong to no take: show the saved take instead. The new bars are dropped.
+                        added.delete()
                         continueFailed = true
-                        engineKeptTake = runCatching { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }.getOrDefault(false)
-                        if (!engineKeptTake) engine.clearTrack(GUITAR_TRACK)
+                        engineKeptTake = showSavedGuitar(file)
                     }
-                }
-                // The file on disk is still the take before (WAV writes replace a file only once complete).
-                if (recorded && !saved) throw IOException("Couldn't save the recording")
-                // A recording cancelled during the count-in leaves no take behind.
-                if (engine.trackLengthFrames(track) == 0L) file.delete()
-                if (part >= 0 && recorded && engine.trackLengthFrames(track) > 0) {
-                    if (!engine.saveReference(track, f.song.referenceFile(track).absolutePath)) {
-                        // The new hum is saved but what played under it is still the old one's: the hum is kept
-                        // and can be undone, but the problem is reported.
-                        referenceNotSaved = true
-                        throw IOException("Couldn't save what played while the hum was recorded")
-                    }
+                    throw e
                 }
             },
             failMessage = "Couldn't save the new take. Is the phone's storage full? The take before it is still saved.",

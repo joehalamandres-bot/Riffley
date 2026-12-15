@@ -313,10 +313,13 @@ class SaveQueueTest {
         val slots = HashMap<Int, String>()
         val references = HashMap<Int, String>()
         var failLoadOf: String? = null
+        /** A file that is cut short: it loads as far as it goes, but isn't all there. */
+        var partialLoadOf: String? = null
         var failReferenceLoad = false
         val ops = TrackOps(
             load = { slot, path ->
                 if (failLoadOf != null && path.endsWith(failLoadOf!!)) false
+                else if (partialLoadOf != null && path.endsWith(partialLoadOf!!)) { slots[slot] = "partial audio"; false }
                 else { slots[slot] = File(path).readText(); true }
             },
             loadReference = { slot, path ->
@@ -447,5 +450,72 @@ class SaveQueueTest {
         val stuck = File(root, "track1.wav").apply { mkdirs() }.also { File(it, "x").writeText("x") }
         val failed = runCatching { Restoration.restoreGuitar(engine.ops, 0, stuck, File(root, "track1_previous.wav")) }
         assertTrue(failed.exceptionOrNull() is IOException)
+    }
+
+    // ---- review round 3: partial reads, and a failed backup before a continuation ----
+
+    @Test
+    fun aPartialReadIsNotACompleteRestoreButShowsWhatIsThere() {
+        val idea = ideaWithBackup()
+        val engine = FakeEngine().apply { partialLoadOf = "track4.wav" }
+        val failed = runCatching { Restoration.restorePart(engine.ops, idea.part, idea.backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("partial audio", engine.slots[4]) // the engine shows what the file holds, as on reopening
+        assertEquals(4, idea.backup.list()!!.size)    // and the backup is kept for another try
+        engine.partialLoadOf = null
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertEquals("hum before", engine.slots[4])
+    }
+
+    @Test
+    fun aPartialGuitarRestoreIsReportedAndKeepsItsBackup() {
+        val root = tmp()
+        val file = File(root, "track1.wav").apply { writeText("edited take") }
+        val backup = File(root, "track1_previous.wav").apply { writeText("take before") }
+        val engine = FakeEngine().apply { partialLoadOf = "track1.wav" }
+        val failed = runCatching { Restoration.restoreGuitar(engine.ops, 0, file, backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertTrue(backup.exists())
+        assertEquals("partial audio", engine.slots[0])
+    }
+
+    @Test
+    fun showSavedSaysWhetherTheWholeSavedTakeIsThere() {
+        val root = tmp()
+        val file = File(root, "track1.wav").apply { writeText("saved take") }
+        val engine = FakeEngine().apply { slots[0] = "new bars only" }
+        assertTrue(Restoration.showSaved(engine.ops, 0, file))
+        assertEquals("saved take", engine.slots[0])
+        // Cut short: shown as far as it goes, reported as not whole.
+        engine.partialLoadOf = "track1.wav"
+        assertFalse(Restoration.showSaved(engine.ops, 0, file))
+        assertEquals("partial audio", engine.slots[0])
+        // Unreadable: nothing is shown, and the new bars are gone from the engine too.
+        engine.partialLoadOf = null
+        engine.failLoadOf = "track1.wav"
+        engine.slots[0] = "new bars only"
+        assertFalse(Restoration.showSaved(engine.ops, 0, file))
+        assertEquals(null, engine.slots[0])
+        // Missing: same.
+        file.delete()
+        engine.failLoadOf = null
+        engine.slots[0] = "new bars only"
+        assertFalse(Restoration.showSaved(engine.ops, 0, file))
+        assertEquals(null, engine.slots[0])
+    }
+
+    @Test
+    fun aBackupThatFailsBeforeAContinuationLeavesTheSavedTakeAndTheEngineShowsIt() {
+        val root = tmp()
+        val file = File(root, "track1.wav").apply { writeText("the saved take") }
+        // The backup can't be made (here: a non-empty folder is in its place).
+        val backup = File(root, "track1_previous.wav").apply { mkdirs() }.also { File(it, "x").writeText("x") }
+        val engine = FakeEngine().apply { slots[0] = "new bars only" } // what a finished recording leaves
+        val failed = runCatching { SafeFiles.copyReplacing(file, backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("the saved take", file.readText())
+        // The recovery the commit runs next: the engine shows the saved take, whole.
+        assertTrue(Restoration.showSaved(engine.ops, 0, file))
+        assertEquals("the saved take", engine.slots[0])
     }
 }

@@ -3,7 +3,10 @@ package com.riffley.app.data
 import java.io.File
 import java.io.IOException
 
-/** What restoring a track needs from the audio engine (so recovery can be tested without it). */
+/**
+ * What restoring a track needs from the audio engine (so recovery can be tested without it).
+ * [load] and [loadReference] load a file as far as it is readable and return true only if all of it was there.
+ */
 class TrackOps(
     val load: (slot: Int, path: String) -> Boolean,
     val loadReference: (slot: Int, path: String) -> Boolean,
@@ -27,10 +30,19 @@ class PartFiles(
  * so, keeps the backups, and can try again. Nothing here deletes a backup.
  */
 object Restoration {
-    /** The engine slot holds exactly what [file] holds (nothing left of what was there). */
-    fun loadSlot(ops: TrackOps, slot: Int, file: File) {
+    /**
+     * The engine slot holds what [file] holds, and nothing of what was there before. True only if
+     * [file] was read completely: a damaged file shows as far as it goes (as when an idea is opened),
+     * and a missing or unreadable one leaves the slot empty. [ops].load must say whether it was all there.
+     */
+    fun showSaved(ops: TrackOps, slot: Int, file: File): Boolean {
         ops.clear(slot)
-        if (file.exists() && !ops.load(slot, file.absolutePath)) throw IOException("Couldn't load ${file.name}")
+        return file.exists() && ops.load(slot, file.absolutePath)
+    }
+
+    /** As [showSaved], for a file that must be there whole: a partial read throws (the engine shows what was read). */
+    fun loadSlot(ops: TrackOps, slot: Int, file: File) {
+        if (!file.exists()) ops.clear(slot) else if (!showSaved(ops, slot, file)) throw IOException("Couldn't load ${file.name} completely")
     }
 
     /** Deletes [file]; throws if it is still there. */
@@ -61,7 +73,7 @@ object Restoration {
         loadSlot(ops, part.notesSlot, part.notesAudio)
         loadSlot(ops, part.rawSlot, part.rawAudio)
         if (part.reference.exists() && !ops.loadReference(part.rawSlot, part.reference.absolutePath)) {
-            throw IOException("Couldn't load ${part.reference.name}")
+            throw IOException("Couldn't load ${part.reference.name} completely")
         }
     }
 }

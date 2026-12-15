@@ -232,6 +232,20 @@ JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jst
     return true;
 }
 
+// Like nativeLoadTrack, but true only if the file held all the audio its header
+// promises. A damaged file is still loaded as far as it goes, as when opening.
+JNI_FN(jboolean, nativeLoadTrackChecked)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> samples;
+    bool complete = false;
+    if (!riffley::readWavMono(toString(env, path), core.sampleRate(), samples, &complete)) return false;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setTake(std::move(samples));
+    return complete;
+}
+
 JNI_FN(void, nativeClearTrack)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return;
     EngineCore& core = engine(h)->core();
@@ -459,6 +473,19 @@ JNI_FN(jboolean, nativeLoadReference)(JNIEnv* env, jobject, jlong h, jint track,
     core.stopAndWait();
     core.track(track).setReference(std::move(samples));
     return true;
+}
+
+// As nativeLoadTrackChecked, for the reference (what played while recording).
+JNI_FN(jboolean, nativeLoadReferenceChecked)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> samples;
+    bool complete = false;
+    if (!riffley::readWavMono(toString(env, path), core.sampleRate(), samples, &complete)) return false;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setReference(std::move(samples));
+    return complete;
 }
 
 // Trim: the take plays up to `frames` (-1 for all of it).
