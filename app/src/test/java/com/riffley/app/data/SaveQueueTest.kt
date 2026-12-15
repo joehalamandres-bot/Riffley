@@ -210,4 +210,99 @@ class SaveQueueTest {
         assertEquals("new hum", File(backup, "track3.wav").readText())
         assertFalse(File(dir, "hum_previous.tmp").exists())
     }
+
+    // ---- backup replacement (review item 3) ----
+
+    private fun backupWith(root: File, text: String): File =
+        File(root, "hum_previous").apply { mkdirs() }.also { File(it, "track3.wav").writeText(text) }
+
+    @Test
+    fun aFailedSwapOfTheBackupFolderKeepsTheLastGoodBackup() {
+        val root = tmp()
+        val backup = backupWith(root, "last good hum")
+        val live = File(root, "track3.wav").apply { writeText("current hum") }
+        // The complete new copy is made, then putting it in place fails.
+        var renames = 0
+        val failed = runCatching {
+            SafeFiles.copyIntoDir(listOf(live), backup) { a, b -> if (++renames == 2) false else a.renameTo(b) }
+        }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("last good hum", File(backup, "track3.wav").readText())
+        assertFalse(File(root, "hum_previous.old").exists())
+        assertFalse(File(root, "hum_previous.tmp").exists())
+        // And nothing is stuck: the next try works.
+        SafeFiles.copyIntoDir(listOf(live), backup)
+        assertEquals("current hum", File(backup, "track3.wav").readText())
+    }
+
+    @Test
+    fun aSwapCutShortByTheAppDyingStillHasTheLastGoodBackup() {
+        val root = tmp()
+        val backup = backupWith(root, "last good hum")
+        val live = File(root, "track3.wav").apply { writeText("current hum") }
+        // The app dies right after the old folder was moved aside.
+        assertTrue(backup.renameTo(File(root, "hum_previous.old")))
+        assertFalse(backup.exists())
+        File(root, "hum_previous.tmp").apply { mkdirs() }.also { File(it, "track3.wav").writeText("half") }
+        // The next backup recovers it first, and only then replaces it.
+        var recoveredBeforeSwap = false
+        SafeFiles.copyIntoDir(listOf(live), backup) { a, b ->
+            if (a.name == "hum_previous.old") recoveredBeforeSwap = File(a, "track3.wav").readText() == "last good hum"
+            a.renameTo(b)
+        }
+        assertTrue(recoveredBeforeSwap)
+        assertEquals("current hum", File(backup, "track3.wav").readText())
+        assertFalse(File(root, "hum_previous.old").exists())
+    }
+
+    // ---- restoring (review items 1 and 3: failed restoration, retry, reopening) ----
+
+    @Test
+    fun aFailedRestoreKeepsTheBackupSoItCanBeTriedAgain() {
+        val root = tmp()
+        val backup = backupWith(root, "hum before the edit")
+        File(backup, "notes.txt").writeText("notes before the edit")
+        val hum = File(root, "track3.wav").apply { writeText("edited hum") }
+        // The notes file can't be put back (something is in its way).
+        val notes = File(root, "notes.txt").apply { mkdirs() }.also { File(it, "in-the-way").writeText("x") }
+        val failed = runCatching { SafeFiles.restoreFromDir(listOf(hum, notes), backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("hum before the edit", hum.readText()) // what could be put back was
+        assertEquals("hum before the edit", File(backup, "track3.wav").readText())
+        assertEquals("notes before the edit", File(backup, "notes.txt").readText())
+        // Once the problem is gone, the same backup restores everything.
+        notes.deleteRecursively()
+        SafeFiles.restoreFromDir(listOf(hum, notes), backup)
+        assertEquals("notes before the edit", notes.readText())
+        assertTrue(File(backup, "track3.wav").exists())
+    }
+
+    @Test
+    fun aMissingBackupFolderNeverDeletesTheTrack() {
+        val root = tmp()
+        val hum = File(root, "track3.wav").apply { writeText("the hum") }
+        val notes = File(root, "notes.txt").apply { writeText("the notes") }
+        val failed = runCatching { SafeFiles.restoreFromDir(listOf(hum, notes), File(root, "hum_previous")) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("the hum", hum.readText())
+        assertEquals("the notes", notes.readText())
+    }
+
+    @Test
+    fun anEmptyBackupFolderMeansTheTrackWasEmpty() {
+        val root = tmp()
+        val empty = File(root, "hum_previous").apply { mkdirs() }
+        val hum = File(root, "track3.wav").apply { writeText("a hum recorded since") }
+        SafeFiles.restoreFromDir(listOf(hum), empty)
+        assertFalse(hum.exists())
+    }
+
+    @Test
+    fun theMessageNeverSaysLeftAsItWasUnlessEverythingWasPutBack() {
+        assertTrue(EditRecovery.message(emptyList()).contains("left as it was"))
+        val partial = EditRecovery.message(listOf("the guitar", "track 2"))
+        assertFalse(partial.contains("left as it was"))
+        assertTrue(partial.contains("the guitar, track 2"))
+        assertTrue(partial.contains("Undo"))
+    }
 }

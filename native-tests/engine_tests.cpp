@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -175,6 +176,34 @@ static void testWavRoundTrip() {
     CHECK(readWavMono(path, kRate / 2, half));
     CHECK(half.size() == 3);
     std::remove(path.c_str());
+}
+
+// A write that can't finish (storage full, no room for the temp file) leaves
+// the file that was there before untouched: a take is replaced only once its
+// replacement is complete. "Continue recording" relies on this: the joined
+// take is written over the whole take only at the very end.
+static void testFailedWavWriteKeepsTheOldFile() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_wal_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "track1.wav").string();
+    const std::vector<float> oldTake(4800, 0.25f);
+    CHECK(writeWavMono(path, oldTake, kRate));
+    // The temp file can't be created: something that isn't a file is in its place.
+    fs::create_directories(path + ".tmp");
+    CHECK(!writeWavMono(path, std::vector<float>(9600, 0.5f), kRate));
+    std::vector<float> back;
+    CHECK(readWavMono(path, kRate, back));
+    CHECK(back == oldTake);
+    fs::remove_all(path + ".tmp");
+    // Once the way is clear the new take replaces it whole.
+    const std::vector<float> newTake(9600, 0.5f);
+    CHECK(writeWavMono(path, newTake, kRate));
+    CHECK(readWavMono(path, kRate, back));
+    CHECK(back == newTake);
+    CHECK(!fs::exists(path + ".tmp"));
+    fs::remove_all(dir);
 }
 
 // A hum over guitar playback, as the phone mic would hear it without
@@ -1183,6 +1212,7 @@ int main() {
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
     testWavRoundTrip();
+    testFailedWavWriteKeepsTheOldFile();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

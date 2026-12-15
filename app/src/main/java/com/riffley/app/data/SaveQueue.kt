@@ -103,19 +103,61 @@ object SafeFiles {
 
     /**
      * Makes [dir] hold copies of those [files] that exist, and nothing else.
-     * What [dir] held before is replaced only once every copy is complete.
+     * What [dir] held before is only given up once the new copy is complete
+     * and in place: a failure at any step leaves the previous [dir] as it was
+     * (if the app is killed mid-swap it is kept beside it as `<dir>.old` and
+     * put back by the next call).
      */
-    fun copyIntoDir(files: List<File>, dir: File) {
+    fun copyIntoDir(files: List<File>, dir: File, rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) }) {
         val tmp = File(dir.path + ".tmp")
+        val old = File(dir.path + ".old")
+        // A swap that was cut short: the complete new copy is `dir`, or the last good one is `old`.
+        if (old.exists()) {
+            if (dir.exists()) old.deleteRecursively() else if (!rename(old, dir)) throw IOException("Couldn't recover ${dir.name}")
+        }
         tmp.deleteRecursively()
         try {
             if (!tmp.mkdirs()) throw IOException("Couldn't make ${tmp.name}")
             for (f in files) if (f.exists()) f.copyTo(File(tmp, f.name))
-            dir.deleteRecursively()
-            if (!tmp.renameTo(dir)) throw IOException("Couldn't replace ${dir.name}")
+            if (dir.exists()) {
+                if (!rename(dir, old)) throw IOException("Couldn't replace ${dir.name}")
+                if (!rename(tmp, dir)) {
+                    rename(old, dir) // put the last good copy back
+                    throw IOException("Couldn't replace ${dir.name}")
+                }
+                old.deleteRecursively()
+            } else if (!rename(tmp, dir)) {
+                throw IOException("Couldn't make ${dir.name}")
+            }
         } catch (e: IOException) {
             tmp.deleteRecursively()
             throw e
         }
     }
+
+    /**
+     * Puts [files] back from the copies in [dir] (a file with no copy is
+     * deleted: it didn't exist then). [dir] is never changed, so a failed
+     * restore can be tried again. Throws without touching anything when [dir]
+     * is missing, which is never the same as "there was nothing".
+     */
+    fun restoreFromDir(files: List<File>, dir: File) {
+        if (!dir.isDirectory) throw IOException("No backup ${dir.name}")
+        for (file in files) {
+            val b = File(dir, file.name)
+            if (b.exists()) copyReplacing(b, file) else file.delete()
+        }
+    }
+}
+
+/** What to tell the user after an edit that couldn't be saved was undone again. */
+object EditRecovery {
+    /** [couldntRestore]: the pieces that could not be put back (empty = everything was). */
+    fun message(couldntRestore: List<String>): String =
+        if (couldntRestore.isEmpty()) {
+            "Couldn't save that change, so the idea was left as it was. Is the phone's storage full?"
+        } else {
+            "Couldn't save that change, and couldn't put back ${couldntRestore.joinToString(", ")}. " +
+                "Your earlier recordings are kept: tap Undo to try again."
+        }
 }
