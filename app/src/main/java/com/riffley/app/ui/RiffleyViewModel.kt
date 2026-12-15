@@ -26,6 +26,8 @@ import com.riffley.app.data.DrumTap
 import com.riffley.app.data.Groove
 import com.riffley.app.data.GrooveLibrary
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.KeyBase
+import com.riffley.app.data.followingKey
 import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
@@ -150,7 +152,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** The files that make up an instrument track. */
     private fun partFiles(part: Int) = listOf(
         store.trackFile(Slots.notes(part)), store.trackFile(Slots.raw(part)), store.referenceFile(Slots.raw(part)),
-        humStores[part].analysisFile(), humStores[part].notesFile(),
+        humStores[part].analysisFile(), humStores[part].notesFile(), humStores[part].keyBaseFile(),
     )
 
     /**
@@ -190,6 +192,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 analysis = analysis,
                 hasTake = hasTake,
                 edited = edited != null,
+                keyBase = null, // read again from its file when a key change needs it
                 notes = edited ?: if (analysis == null) emptyList() else base.notes,
             )
             s.copy(parts = (s.parts.filter { it.index != part } + next).sortedBy { it.index })
@@ -502,7 +505,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             store.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
             for ((part, e) in edited) {
-                updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes) }
+                updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes, keyBase = null) }
             }
             refreshTake()
             for (part in edited.keys) reshapeNotes(part)
@@ -1012,17 +1015,24 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (p.edited) {
             // Hand-edited notes: move them into the new key or octave rather than
             // remaking them from the hum (which would lose the edits).
+            //
+            // Always from the notes as they were last edited (the key base), never
+            // from the notes as they are now: otherwise each key change nudges the
+            // hand-placed notes a little further (E to F to ... and back).
             var notes = p.notes
-            if (next.octaveShift != before.octaveShift) {
-                notes = notes.map { it.copy(midi = (it.midi + 12 * (next.octaveShift - before.octaveShift)).coerceIn(0, 127)) }
+            var keyBase = p.keyBase
+            if (next.octaveShift != before.octaveShift || next.keyRoot != before.keyRoot || next.scale != before.scale) {
+                val base = keyBase ?: humStores[part].loadKeyBase()
+                    ?: KeyBase(p.notes, before.keyRoot, before.scale, before.octaveShift)
+                keyBase = base
+                notes = NoteShaper.rekeyFromBase(base, p.analysis?.notes, next.keyRoot, next.scale, next.octaveShift)
             }
-            if (next.keyRoot != before.keyRoot || next.scale != before.scale) {
-                notes = NoteShaper.rekey(
-                    notes, p.analysis?.notes, next.octaveShift,
-                    before.keyRoot, before.scale, next.keyRoot, next.scale,
-                )
+            if (notes != p.notes) setEditedNotes(part, notes, keyBase)
+            else if (keyBase != p.keyBase) {
+                updatePart(part) { it.copy(keyBase = keyBase) }
+                val hums = humStores[part]
+                viewModelScope.launch(Dispatchers.IO) { hums.saveKeyBase(keyBase) }
             }
-            if (notes != p.notes) setEditedNotes(part, notes)
         }
         if (next.keyRoot != before.keyRoot || next.scale != before.scale || next.quantizeBeats != before.quantizeBeats ||
             next.octaveShift != before.octaveShift || next.sound != before.sound ||
@@ -1052,7 +1062,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         for (p in _state.value.parts) {
             if (only >= 0 && p.index != only) continue
             if (p.index == bass || !p.settings.keyFromChords) continue
-            updateHum(p.index) { it.copy(keyRoot = chart.keyRoot, scale = chart.scale) }
+            updateHum(p.index) { it.followingKey(chart.key) }
         }
     }
 
@@ -1069,7 +1079,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 engine.setNotes(Slots.notes(part), FloatArray(0), 0)
                 humStores[part].clear()
             }
-            updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
+            updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false, keyBase = null) }
             pushUndo(UndoStep.RestoreHum(part, "Undo delete ${_state.value.partNames[part]?.lowercase() ?: p.settings.sound.label.lowercase()}"))
         }
     }
@@ -1094,7 +1104,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 a
             }
             if (ideaStore.currentId() != ideaId) return@launch
-            updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false) }
+            updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false, keyBase = null) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
             reshapeNotes(part)
@@ -1126,10 +1136,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** Hand-edited (or written) notes become the track's notes (null: back to the notes made from the hum). */
-    private fun setEditedNotes(part: Int, notes: List<PlayedNote>?) {
-        updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes) }
+    private fun setEditedNotes(part: Int, notes: List<PlayedNote>?, keyBase: KeyBase? = null) {
+        updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes, keyBase = keyBase) }
         val hums = humStores[part]
-        viewModelScope.launch(Dispatchers.IO) { hums.saveNotes(notes) }
+        viewModelScope.launch(Dispatchers.IO) {
+            hums.saveNotes(notes)
+            // Notes moved by a key change keep the base they came from; any other change makes them their own base.
+            if (notes != null && keyBase != null) hums.saveKeyBase(keyBase)
+        }
         reshapeNotes(part)
     }
 
@@ -1629,15 +1643,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (d == null) return@launch
             val found = ChordChart.fromDetected(d, st.beatsPerBar)
             val old = _state.value.chords.chart
-            val chart = if (keepEdits && old != null && old.edited) {
-                // Keep the fixed bars, take the new ones from the detector.
-                val oldBeats = old.chordPerBeat()
-                val merged = found.chordPerBeat().mapIndexed { i, c -> if (i < oldBeats.size) oldBeats[i] else c }
-                // New bars come from the detector, so the chart is no longer all confirmed.
-                old.copy(spans = ChordChart.spansFrom(merged, st.beatsPerBar, old.spans.map { it.startBeat }.toSet()), confirmed = false)
-            } else {
-                found
-            }
+            // Keep the fixed bars, take the rest from the detector; the key follows the chords now on show.
+            val chart = if (keepEdits && old != null && old.edited) old.keepingEditsOver(found) else found
             detectedChart = found
             chordChroma = d.chroma
             chordMeta = chordMeta.copy(detectedAt = System.currentTimeMillis())
