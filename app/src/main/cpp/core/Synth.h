@@ -16,6 +16,13 @@ struct Note {
     float velocity = 0.8f;  // 0..1
 };
 
+// Floats per note in the arrays the app hands the engine: start s, end s, MIDI pitch, velocity.
+constexpr int kNoteStride = 4;
+
+// Decodes such an array (count floats) into notes at [rate]; empty or inverted notes are dropped.
+// Shared by setting and by live-queueing notes, so the two can never disagree on the layout.
+std::vector<Note> notesFromFloats(const float* raw, size_t count, double rate);
+
 // Level of a note played at [velocity] (0..1): soft notes are quieter, never silent.
 float velocityAmp(float velocity);
 

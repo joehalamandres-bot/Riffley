@@ -336,6 +336,32 @@ static void testNoteTrackPlaysNotes() {
     CHECK(gap < inSecond * 0.1f);  // released between the notes
 }
 
+// The app's note arrays are 4 floats a note (start, end, pitch, velocity); decoding must
+// keep every note whole, for setting and live-queueing alike (live changes once read 3 a note).
+static void testNotesFromFloatsKeepsLayout() {
+    const float raw[] = {0.0f, 0.5f, 40.0f, 0.9f,  0.5f, 1.0f, 43.0f, 0.4f,  1.0f, 1.5f, 47.0f, 0.7f};
+    const auto notes = notesFromFloats(raw, 12, kRate);
+    CHECK(notes.size() == 3);
+    CHECK(notes[1].start == kRate / 2 && notes[1].end == kRate && notes[1].pitch == 43);
+    CHECK(std::fabs(notes[1].velocity - 0.4f) < 1e-6f);
+    CHECK(notes[2].pitch == 47 && std::fabs(notes[2].velocity - 0.7f) < 1e-6f);
+    // A queued line of those notes plays the second note's pitch, not a misread one.
+    NoteTrack t;
+    t.setNotes({{0, kRate, 40}}, Instrument::Lead, kRate);
+    t.render(0);
+    t.queueNotes(notes, Instrument::Lead, nullptr);
+    int crossings = 0;
+    t.render(kRate / 2 - 1);
+    float prev = t.render(kRate / 2 + 2000);
+    for (int64_t f = kRate / 2 + 2001; f < kRate / 2 + 2000 + kRate / 4; ++f) {
+        const float s = t.render(f);
+        if ((s >= 0) != (prev >= 0)) ++crossings;
+        prev = s;
+    }
+    // G2 (43) = 98 Hz: ~49 cycles per 0.25 s = ~49 sign changes pair... 2 per cycle ~ 49
+    CHECK(crossings > 40 && crossings < 60);
+}
+
 // A new line queued while playing takes over at once, without a stop or reset.
 static void testNoteTrackSwapsNotesWhilePlaying() {
     NoteTrack t;
@@ -1169,6 +1195,7 @@ int main() {
     testGuitarThatCreptInIsRemoved();
     testGuitarCreptInGuess();
     testNoteTrackPlaysNotes();
+    testNotesFromFloatsKeepsLayout();
     testNoteTrackSwapsNotesWhilePlaying();
     testSynthNotesFollowVelocity();
     testSampledToSampledSwitchReleasesOldVoices();
