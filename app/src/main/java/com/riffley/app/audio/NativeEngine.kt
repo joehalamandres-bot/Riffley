@@ -120,6 +120,14 @@ class NativeEngine {
     fun saveTrack(track: Int, path: String): Boolean = nativeSaveTrack(handle, track, path)
     fun saveReference(track: Int, path: String): Boolean = nativeSaveReference(handle, track, path)
     fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
+
+    /**
+     * Like [loadTrack] (a damaged file is loaded as far as it goes, so it can still be opened), but true only
+     * if the whole file was there. For putting a saved take back, where a part is not good enough.
+     */
+    fun loadTrackChecked(track: Int, path: String): Boolean = nativeLoadTrackChecked(handle, track, path)
+    /** As [loadTrackChecked], for what played while a hum was recorded. */
+    fun loadReferenceChecked(track: Int, path: String): Boolean = nativeLoadReferenceChecked(handle, track, path)
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
@@ -231,6 +239,8 @@ class NativeEngine {
     private external fun nativeSaveTrack(h: Long, track: Int, path: String): Boolean
     private external fun nativeSaveReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadTrackChecked(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadReferenceChecked(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
     private external fun nativeSetTrackFx(h: Long, track: Int, values: FloatArray)
