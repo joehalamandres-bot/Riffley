@@ -9,6 +9,7 @@ import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Arrange
+import com.riffley.app.data.RecordArm
 import com.riffley.app.data.BassStyle
 import com.riffley.app.data.BassWriter
 import com.riffley.app.data.Chord
@@ -321,8 +322,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     fun startEngine(micPermission: Boolean) {
         this.micPermission = micPermission
-        val ok = engine.start(withInput = micPermission)
-        val mic = ok && engine.hasInput
+        micOpen = wantMic(_state.value)
+        val ok = engine.start(withInput = micOpen)
+        val mic = ok && micPermission && (!micOpen || engine.hasInput)
         _state.update {
             it.copy(
                 engineReady = ok,
@@ -335,6 +337,37 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             )
         }
         startPolling()
+    }
+
+    /** Whether the input stream is open (asked for); see [syncMic]. */
+    private var micOpen = false
+
+    /** The mic is only open while something needs it: an armed track or the tuner. */
+    private fun wantMic(s: RecorderUiState) = RecordArm.micNeeded(micPermission, s.armed, s.tuner.open)
+
+    /**
+     * Open or close the mic to match [wantMic]. Reopening the streams stops the
+     * transport, so this only runs while nothing is playing or recording.
+     */
+    private fun syncMic() {
+        val s = _state.value
+        if (!s.engineReady || s.transport != Transport.Idle) return
+        val want = wantMic(s)
+        if (want == micOpen) return
+        micOpen = want
+        val ok = engine.start(withInput = want)
+        val mic = ok && micPermission && (!want || engine.hasInput)
+        _state.update {
+            it.copy(
+                engineReady = ok,
+                micReady = mic,
+                message = when {
+                    !ok -> "Couldn't start audio. Close other music apps and try again."
+                    want && !mic -> "Couldn't open the microphone."
+                    else -> it.message
+                },
+            )
+        }
     }
 
     fun stopEngine() {
@@ -365,6 +398,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     return
                 }
                 val armed = s.armed
+                if (armed == null) {
+                    _state.update { it.copy(message = "Nothing is armed. Tap a track's red dot to record onto it.") }
+                    return
+                }
                 if (armed is Lane.Part) {
                     startHumRecording(armed.index)
                     return
@@ -533,7 +570,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 return
             }
         }
-        _state.update { it.copy(armed = lane) }
+        // Tapping the armed track's dot again disarms it (and closes the mic).
+        _state.update { it.copy(armed = RecordArm.tap(it.armed, lane)) }
     }
 
     /**
@@ -1388,6 +1426,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (st.transport == Transport.Recording && refreshLive && recordingTrack == GUITAR_TRACK) {
             refreshLiveTake(st.recordedFrames)
         }
+        // Catches every way the arm or the tuner can change, once playback has stopped.
+        if (st.transport == Transport.Idle) syncMic()
     }
 
     private fun refreshLiveTake(recordedFrames: Long) {
