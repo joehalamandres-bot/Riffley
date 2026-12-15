@@ -57,4 +57,27 @@ class MixTest {
         assertEquals(4f, Levels.takeGain(floatArrayOf(0.01f)), 0f)
         assertEquals(1f, Levels.takeGain(floatArrayOf(0f)), 0f) // silence stays as it is
     }
+
+    @Test
+    fun removedDrumsDoNotLeaveAHiddenSoloSilencingTheRest() {
+        val soloed = Mix().toggleSolo(Lane.Drums)
+        assertFalse(soloed.audible(Lane.Guitar))
+        val removed = soloed.reset(Lane.Drums)
+        assertTrue(removed.audible(Lane.Guitar))
+        assertTrue(removed.audible(Lane.Melody))
+    }
+
+    @Test
+    fun undoOfRemoveDrumsRestoresVolumeMuteAndSolo() {
+        val before = Mix().setVolume(Lane.Drums, 0.4f).toggleMute(Lane.Drums).toggleSolo(Lane.Drums)
+        val saved = before[Lane.Drums]
+        val removed = before.reset(Lane.Drums)
+        assertEquals(LaneMix(), removed[Lane.Drums])
+        // Removing again (nothing there) and restoring is exact, and other lanes are untouched.
+        val other = removed.toggleMute(Lane.Guitar)
+        val back = other.restore(Lane.Drums, saved)
+        assertEquals(saved, back[Lane.Drums])
+        assertTrue(back[Lane.Guitar].muted)
+        assertEquals(before.restore(Lane.Drums, saved), before)
+    }
 }

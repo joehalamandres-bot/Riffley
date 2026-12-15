@@ -115,7 +115,7 @@ class DrumFinderTest {
         val g = library.first()
         val before = DrumFinder.hits(g, bpm, 8)
         assertTrue(before.isNotEmpty())
-        val after = DrumFinder.hits(library[g.let { library.indexOf(it) }], bpm, 8)
+        val after = DrumFinder.hits(library[library.indexOf(g)], bpm, 8)
         assertTrue(before.contentEquals(after))
     }
 }
