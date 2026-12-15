@@ -132,6 +132,7 @@ internal fun NoteGraph(
     val select by rememberUpdatedState(onSelect)
     val edit by rememberUpdatedState(onEdit)
     val playFrom by rememberUpdatedState(onPlayFrom)
+    val takeSeconds by rememberUpdatedState(state.take.seconds)
 
     Box(
         Modifier.fillMaxWidth().height(Sizes.pianoRollHeight).clip(RiffleyShapes.panel).background(SurfaceHigh)
@@ -212,7 +213,9 @@ internal fun NoteGraph(
                         }
                         if (!panning && !pinching && !gaveUp) {
                             select(-1)
-                            playFrom(((down.position.x + view.scrollX) / view.pxPerSecond).toDouble().coerceAtLeast(0.0))
+                            // Only seek inside the recording: the spare editing bar past it must
+                            // not turn a stray tap into a jump to the start.
+                            view.window.audioTap(down.position.x, view.width, takeSeconds)?.let(playFrom)
                         }
                     }
                 }
