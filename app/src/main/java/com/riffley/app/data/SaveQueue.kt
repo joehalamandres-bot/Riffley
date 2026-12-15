@@ -4,14 +4,14 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -28,7 +28,8 @@ import kotlinx.coroutines.withContext
  * dropped then.
  */
 class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDispatcher) {
-    private val lock = Mutex() // fair: work runs in the order it was asked for
+    /** Finished once the latest piece of work asked for has run: each waits for the one before. */
+    private var tail = CompletableDeferred<Unit>().apply { complete(Unit) }
     private val pending = AtomicInteger(0)
 
     /** Some work is queued or running, or its follow-up hasn't finished yet. */
@@ -56,9 +57,21 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
         after: suspend (T) -> Unit = {},
     ): Job {
         pending.incrementAndGet()
-        val job = scope.launch {
+        // ATOMIC: once asked for, the write starts even if the scope is cancelled
+        // before it got its turn (the app closing right after a save was queued).
+        val before: CompletableDeferred<Unit>
+        val mine = CompletableDeferred<Unit>()
+        synchronized(this) { before = tail; tail = mine } // the order is fixed here, by the caller
+        val job = scope.launch(start = CoroutineStart.ATOMIC) {
             val result = try {
-                withContext(NonCancellable) { lock.withLock { withContext(io) { work() } } }
+                withContext(NonCancellable) {
+                    before.await()
+                    try {
+                        withContext(io) { work() }
+                    } finally {
+                        mine.complete(Unit)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -69,7 +82,6 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
             // Cleared meanwhile (the app closed): the work is done, nothing left to show.
             if (isActive && stillOpen()) after(result)
         }
-        // Also when the job never got to start.
         job.invokeOnCompletion { pending.decrementAndGet() }
         return job
     }
@@ -80,7 +92,11 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
      * uses (the audio engine) only once nothing needs it any more.
      */
     fun whenIdle(block: () -> Unit) {
-        CoroutineScope(io).launch { lock.withLock { block() } }
+        val last = synchronized(this) { tail }
+        CoroutineScope(io).launch {
+            last.await()
+            block()
+        }
     }
 }
 
