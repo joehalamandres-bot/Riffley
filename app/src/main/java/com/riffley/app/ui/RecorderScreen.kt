@@ -58,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.riffley.app.data.Parts
 import com.riffley.app.data.Sound
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
@@ -268,9 +269,10 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                         TrackHeading(
                             state, hum.lane, names[i] ?: hum.settings.sound.label, Instrument.Melody, open,
                             {
-                                openPart = if (open) -1 else i
-                                // Closing an empty track drops it: record goes back to guitar.
-                                if (open && !hasContent) actions.removeEmptyPart(i)
+                                // Tapping anywhere on the heading (the "Hum it" hint included) only
+                                // folds or opens the card. An empty track stays, and stays armed;
+                                // Cancel in its card is what drops it.
+                                openPart = Parts.openAfterTap(openPart, i)
                             },
                             onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
                             armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },

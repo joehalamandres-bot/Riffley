@@ -10,6 +10,17 @@ constexpr double kTwoPi = 6.283185307179586;
 double midiToHz(int pitch) { return 440.0 * std::pow(2.0, (pitch - 69) / 12.0); }
 }  // namespace
 
+std::vector<Note> notesFromFloats(const float* raw, size_t count, double rate) {
+    std::vector<Note> out;
+    for (size_t i = 0; i + kNoteStride <= count; i += kNoteStride) {
+        const float* f = raw + i;
+        const int64_t start = std::llround(f[0] * rate);
+        const int64_t end = std::llround(f[1] * rate);
+        if (end > start) out.push_back({start, end, static_cast<int>(std::lround(f[2])), std::clamp(f[3], 0.0f, 1.0f)});
+    }
+    return out;
+}
+
 float velocityAmp(float velocity) { return 0.45f + 0.55f * std::clamp(velocity, 0.0f, 1.0f); }
 
 void NoteTrack::setNotes(std::vector<Note> notes, Instrument instrument, int sampleRate,
