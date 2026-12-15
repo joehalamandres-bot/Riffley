@@ -206,6 +206,73 @@ static void testFailedWavWriteKeepsTheOldFile() {
     fs::remove_all(dir);
 }
 
+// Continuing a take from a later bar: the take before is read completely or
+// not at all. A damaged take is never replaced by silence plus the new bars.
+static void testJoinTakeNeedsTheWholePreviousTake() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_join_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "previous.wav").string();
+    std::vector<float> oldTake(1000);
+    for (size_t i = 0; i < oldTake.size(); ++i) oldTake[i] = 0.001f * static_cast<float>(i);
+    const std::vector<float> added(300, 0.9f);
+    CHECK(writeWavMono(path, oldTake, kRate));
+    std::vector<float> joined;
+
+    // Whole take, continuing exactly at its end.
+    CHECK(joinTake(path, kRate, 1000, added, joined));
+    CHECK(joined.size() == 1300 && joined[999] == oldTake[999] && joined[1000] == 0.9f);
+    // The next bar starts after the take ends: the gap is silence, not a failure.
+    CHECK(joinTake(path, kRate, 1200, added, joined));
+    CHECK(joined.size() == 1500 && joined[999] == oldTake[999] && joined[1000] == 0.0f && joined[1199] == 0.0f &&
+          joined[1200] == 0.9f);
+    // The take was cut before its end: the part past the cut is replaced.
+    CHECK(joinTake(path, kRate, 400, added, joined));
+    CHECK(joined.size() == 700 && joined[399] == oldTake[399] && joined[400] == 0.9f);
+
+    // Every way the previous take can be unreadable: nothing is produced, `joined` is untouched.
+    const std::vector<float> keep = {1.0f, 2.0f};
+    auto fails = [&](const std::string& p) {
+        std::vector<float> j = keep;
+        const bool ok = joinTake(p, kRate, 1000, added, j);
+        return !ok && j == keep;
+    };
+    CHECK(fails((dir / "missing.wav").string()));
+    // Cut short in the audio (the app died, the storage filled up).
+    const std::string cut = (dir / "cut.wav").string();
+    fs::copy_file(path, cut);
+    fs::resize_file(cut, fs::file_size(cut) - 400);
+    CHECK(fails(cut));
+    // Cut in the middle of a sample.
+    const std::string odd = (dir / "odd.wav").string();
+    fs::copy_file(path, odd);
+    fs::resize_file(odd, fs::file_size(odd) - 2);
+    CHECK(fails(odd));
+    // Header only, no audio at all.
+    const std::string header = (dir / "header.wav").string();
+    fs::copy_file(path, header);
+    fs::resize_file(header, 36);
+    CHECK(fails(header));
+    // Not a WAV file.
+    const std::string junk = (dir / "junk.wav").string();
+    { FILE* f = std::fopen(junk.c_str(), "wb"); const char junkText[] = "not a recording at all, just text"; std::fwrite(junkText, 1, sizeof(junkText), f); std::fclose(f); }
+    CHECK(fails(junk));
+    // A damaged file can still be opened as far as it goes (loading a take is more forgiving).
+    std::vector<float> partial;
+    bool complete = true;
+    CHECK(readWavMono(cut, kRate, partial, &complete));
+    CHECK(!complete && partial.size() == oldTake.size() - 100);
+    CHECK(readWavMono(path, kRate, partial, &complete) && complete && partial == oldTake);
+    // A header that promises far more audio than the file has can't make a huge allocation.
+    const std::string huge = (dir / "huge.wav").string();
+    fs::copy_file(path, huge);
+    { FILE* f = std::fopen(huge.c_str(), "r+b"); std::fseek(f, 40, SEEK_SET); const unsigned char big[4] = {0xff, 0xff, 0xff, 0x7f}; std::fwrite(big, 1, 4, f); std::fclose(f); }
+    CHECK(readWavMono(huge, kRate, partial, &complete) && !complete && partial.size() == oldTake.size());
+    CHECK(fails(huge));
+    fs::remove_all(dir);
+}
+
 // A hum over guitar playback, as the phone mic would hear it without
 // headphones: the playback comes back delayed and coloured by the room.
 static void testHumOverPlaybackGivesRightNotes() {
@@ -1213,6 +1280,7 @@ int main() {
     testPlaybackRefusedWithoutAudio();
     testWavRoundTrip();
     testFailedWavWriteKeepsTheOldFile();
+    testJoinTakeNeedsTheWholePreviousTake();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

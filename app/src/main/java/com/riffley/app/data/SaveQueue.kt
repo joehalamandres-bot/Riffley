@@ -137,15 +137,15 @@ object SafeFiles {
 
     /**
      * Puts [files] back from the copies in [dir] (a file with no copy is
-     * deleted: it didn't exist then). [dir] is never changed, so a failed
-     * restore can be tried again. Throws without touching anything when [dir]
+     * deleted, and it is an error if it can't be: it didn't exist then). [dir]
+     * is never changed, so a failed restore can be tried again. Throws without touching anything when [dir]
      * is missing, which is never the same as "there was nothing".
      */
     fun restoreFromDir(files: List<File>, dir: File) {
         if (!dir.isDirectory) throw IOException("No backup ${dir.name}")
         for (file in files) {
             val b = File(dir, file.name)
-            if (b.exists()) copyReplacing(b, file) else file.delete()
+            if (b.exists()) copyReplacing(b, file) else Restoration.remove(file)
         }
     }
 }

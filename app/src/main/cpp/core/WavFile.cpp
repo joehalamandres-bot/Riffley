@@ -1,5 +1,6 @@
 #include "core/WavFile.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -50,7 +51,8 @@ bool writeWavMono(const std::string& path, const std::vector<float>& samples, in
     return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
-bool readWavMono(const std::string& path, int targetRate, std::vector<float>& out) {
+bool readWavMono(const std::string& path, int targetRate, std::vector<float>& out, bool* complete) {
+    if (complete) *complete = false;
     File f(std::fopen(path.c_str(), "rb"));
     if (!f) return false;
     uint8_t riff[12];
@@ -60,6 +62,7 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
     }
     int format = 0, channels = 0, rate = 0, bits = 0;
     std::vector<uint8_t> data;
+    bool sawData = false, dataComplete = false;
     uint8_t ch[8];
     while (std::fread(ch, 1, 8, f.get()) == 8) {
         const uint32_t size = get32(ch + 4);
@@ -74,8 +77,16 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
             bits = get16(fmt + 14);
             if (format == 0xFFFE && size >= 26) format = get16(fmt + 24);  // extensible
         } else if (std::memcmp(ch, "data", 4) == 0) {
-            data.resize(size);
-            data.resize(std::fread(data.data(), 1, size, f.get()));
+            // Never trust the size in the header further than the file goes.
+            const long here = std::ftell(f.get());
+            std::fseek(f.get(), 0, SEEK_END);
+            const long end = std::ftell(f.get());
+            std::fseek(f.get(), here, SEEK_SET);
+            const size_t have = here >= 0 && end >= here ? std::min<size_t>(size, static_cast<size_t>(end - here)) : 0;
+            data.resize(have);
+            data.resize(std::fread(data.data(), 1, have, f.get()));
+            dataComplete = data.size() == size;
+            sawData = true;
             break;
         } else {
             std::fseek(f.get(), static_cast<long>(size + (size & 1)), SEEK_CUR);
@@ -88,6 +99,8 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
 
     const size_t bytesPerFrame = static_cast<size_t>(channels) * (bits / 8);
     const size_t frames = data.size() / bytesPerFrame;
+    // All of it only if the header's promise was kept, down to the last whole frame.
+    if (complete) *complete = sawData && dataComplete && data.size() % bytesPerFrame == 0;
     std::vector<float> mono(frames);
     for (size_t i = 0; i < frames; ++i) {
         float sum = 0.0f;
@@ -119,6 +132,18 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
         const float b = j + 1 < frames ? mono[j + 1] : a;
         out[i] = static_cast<float>(a + (b - a) * frac);
     }
+    return true;
+}
+
+bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
+              const std::vector<float>& added, std::vector<float>& joined) {
+    if (startFrame < 0) return false;
+    std::vector<float> take;
+    bool complete = false;
+    if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return false;
+    take.resize(static_cast<size_t>(startFrame), 0.0f);  // cut, or padded with silence to the bar
+    take.insert(take.end(), added.begin(), added.end());
+    joined = std::move(take);
     return true;
 }
 

@@ -305,4 +305,147 @@ class SaveQueueTest {
         assertTrue(partial.contains("the guitar, track 2"))
         assertTrue(partial.contains("Undo"))
     }
+
+    // ---- restoration (review round 2): every step checked, backups kept, retry works ----
+
+    /** An engine stand-in: remembers what each slot holds, and can be made to fail. */
+    private class FakeEngine {
+        val slots = HashMap<Int, String>()
+        val references = HashMap<Int, String>()
+        var failLoadOf: String? = null
+        var failReferenceLoad = false
+        val ops = TrackOps(
+            load = { slot, path ->
+                if (failLoadOf != null && path.endsWith(failLoadOf!!)) false
+                else { slots[slot] = File(path).readText(); true }
+            },
+            loadReference = { slot, path ->
+                if (failReferenceLoad) false else { references[slot] = File(path).readText(); true }
+            },
+            clear = { slot -> slots.remove(slot); references.remove(slot) },
+        )
+    }
+
+    private class Idea(root: File) {
+        val notes = File(root, "track3.wav")
+        val raw = File(root, "track4.wav")
+        val reference = File(root, "track4_playback.wav")
+        val text = File(root, "hum.txt")
+        val backup = File(root, "hum_previous")
+        val part = PartFiles(3, notes, 4, raw, reference, listOf(notes, raw, reference, text))
+    }
+
+    private fun ideaWithBackup(): Idea {
+        val idea = Idea(tmp())
+        idea.backup.mkdirs()
+        File(idea.backup, "track3.wav").writeText("notes before")
+        File(idea.backup, "track4.wav").writeText("hum before")
+        File(idea.backup, "track4_playback.wav").writeText("playback before")
+        File(idea.backup, "hum.txt").writeText("analysis before")
+        idea.notes.writeText("notes after the edit")
+        idea.raw.writeText("hum after the edit")
+        idea.reference.writeText("playback after the edit")
+        idea.text.writeText("analysis after the edit")
+        return idea
+    }
+
+    @Test
+    fun aSuccessfulRestorePutsBackFilesAndEngineAndKeepsTheBackup() {
+        val idea = ideaWithBackup()
+        val engine = FakeEngine()
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertEquals("notes before", idea.notes.readText())
+        assertEquals("analysis before", idea.text.readText())
+        assertEquals("notes before", engine.slots[3])
+        assertEquals("hum before", engine.slots[4])
+        assertEquals("playback before", engine.references[4])
+        assertTrue("the caller deletes the backup only after everything worked", File(idea.backup, "track3.wav").exists())
+    }
+
+    @Test
+    fun aFailedTrackLoadIsAFailedRestoreThatCanBeRetried() {
+        val idea = ideaWithBackup()
+        val engine = FakeEngine().apply { failLoadOf = "track4.wav" }
+        val failed = runCatching { Restoration.restorePart(engine.ops, idea.part, idea.backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        // All of the backup is still there, so nothing is lost.
+        assertEquals(4, idea.backup.list()!!.size)
+        // The engine does not pretend to hold the old audio of the track that didn't load.
+        assertEquals(null, engine.slots[4])
+        // The problem goes away: the same backup restores everything.
+        engine.failLoadOf = null
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertEquals("hum before", engine.slots[4])
+    }
+
+    @Test
+    fun aFailedReferenceLoadIsAFailedRestore() {
+        val idea = ideaWithBackup()
+        val engine = FakeEngine().apply { failReferenceLoad = true }
+        val failed = runCatching { Restoration.restorePart(engine.ops, idea.part, idea.backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(4, idea.backup.list()!!.size)
+        engine.failReferenceLoad = false
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertEquals("playback before", engine.references[4])
+    }
+
+    @Test
+    fun aStaleReferenceNeverLingersInTheEngine() {
+        // The backup has no reference (an idea from before they were kept); the engine still holds a newer one.
+        val idea = ideaWithBackup()
+        File(idea.backup, "track4_playback.wav").delete()
+        val engine = FakeEngine().apply { references[4] = "newer playback" }
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertFalse(idea.reference.exists())
+        assertEquals(null, engine.references[4])
+    }
+
+    @Test
+    fun aFileThatMustBeAbsentButCantBeDeletedIsAFailedRestore() {
+        val idea = ideaWithBackup()
+        File(idea.backup, "hum.txt").delete() // no analysis at that time
+        // Something is in the way of deleting it (here: a non-empty folder where the file was).
+        idea.text.delete()
+        idea.text.mkdirs()
+        File(idea.text, "x").writeText("x")
+        val engine = FakeEngine()
+        val failed = runCatching { Restoration.restorePart(engine.ops, idea.part, idea.backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(3, idea.backup.list()!!.size)
+        // Cleared: the retry succeeds and the file is absent.
+        idea.text.deleteRecursively()
+        Restoration.restorePart(engine.ops, idea.part, idea.backup)
+        assertFalse(idea.text.exists())
+    }
+
+    @Test
+    fun restoringTheGuitarChecksTheLoadAndKeepsItsBackup() {
+        val root = tmp()
+        val file = File(root, "track1.wav").apply { writeText("edited take") }
+        val backup = File(root, "track1_previous.wav").apply { writeText("take before") }
+        val engine = FakeEngine().apply { failLoadOf = "track1.wav" }
+        val failed = runCatching { Restoration.restoreGuitar(engine.ops, 0, file, backup) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals("take before", file.readText()) // the file is back; the engine isn't, and says so
+        assertEquals(null, engine.slots[0])
+        assertTrue(backup.exists())
+        engine.failLoadOf = null
+        Restoration.restoreGuitar(engine.ops, 0, file, backup)
+        assertEquals("take before", engine.slots[0])
+    }
+
+    @Test
+    fun undoingTheFirstTakeLeavesNoneAndFailsIfTheFileCantBeRemoved() {
+        val root = tmp()
+        val engine = FakeEngine().apply { slots[0] = "the only take" }
+        val file = File(root, "track1.wav").apply { writeText("the only take") }
+        Restoration.restoreGuitar(engine.ops, 0, file, File(root, "track1_previous.wav"))
+        assertFalse(file.exists())
+        assertEquals(null, engine.slots[0])
+        // A take that can't be removed is not reported as undone.
+        val stuck = File(root, "track1.wav").apply { mkdirs() }.also { File(it, "x").writeText("x") }
+        val failed = runCatching { Restoration.restoreGuitar(engine.ops, 0, stuck, File(root, "track1_previous.wav")) }
+        assertTrue(failed.exceptionOrNull() is IOException)
+    }
 }

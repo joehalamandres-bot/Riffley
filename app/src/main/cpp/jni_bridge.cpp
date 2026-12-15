@@ -202,22 +202,23 @@ JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
 
 // After a recording that continued the song from startFrame: puts the old
 // take (read from oldPath) before it, cut or padded with silence to
-// startFrame, and saves the joined take to outPath.
+// startFrame, and saves the joined take to outPath. False, with the engine
+// and the file at outPath left as they were, if the old take can't be read
+// completely or the joined take can't be written.
 JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, jstring oldPath, jlong startFrame,
                                    jstring outPath) {
     if (!validTrack(track) || startFrame < 0) return false;
     EngineCore& core = engine(h)->core();
-    std::vector<float> joined;
-    if (!riffley::readWavMono(toString(env, oldPath), core.sampleRate(), joined)) joined.clear();
-    joined.resize(static_cast<size_t>(startFrame), 0.0f);
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();
     riffley::Track& t = core.track(track);
-    const std::vector<float> added = t.takeCopy();
-    joined.insert(joined.end(), added.begin(), added.end());
-    const bool ok = riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate());
+    // The take before must be read completely: if not, nothing is written and the engine is left as it was.
+    std::vector<float> joined;
+    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined)) return false;
+    // Replaces the file only once the joined take is complete; the engine follows only if it was saved.
+    if (!riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate())) return false;
     t.setTake(std::move(joined));
-    return ok;
+    return true;
 }
 
 JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
