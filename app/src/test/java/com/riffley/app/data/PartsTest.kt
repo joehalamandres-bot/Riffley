@@ -20,6 +20,14 @@ class PartsTest {
     }
 
     @Test
+    fun tappingATrackHeadingOnlyOpensOrFoldsIt() {
+        // Strings just added (open); a tap on its heading, the "Hum it" hint included, folds it.
+        assertEquals(-1, Parts.openAfterTap(open = 1, tapped = 1))
+        assertEquals(1, Parts.openAfterTap(open = -1, tapped = 1))
+        assertEquals(2, Parts.openAfterTap(open = 1, tapped = 2))
+    }
+
+    @Test
     fun freeIndexFillsGaps() {
         assertEquals(0, Parts.freeIndex(emptyList()))
         assertEquals(1, Parts.freeIndex(listOf(0, 2)))
