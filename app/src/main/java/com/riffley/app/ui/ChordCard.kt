@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
@@ -42,6 +43,7 @@ import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Spacing
+import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 
@@ -135,30 +137,41 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 for ((k, spans) in group.withIndex()) {
                     val barIndex = row * 4 + k
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .border(
-                                width = if (barIndex == playingBar) 2.dp else 1.dp,
-                                color = if (barIndex == playingBar) Accent else SurfaceHigh,
-                                shape = RiffleyShapes.panel,
-                            )
-                            .padding(Spacing.xxs),
-                    ) {
-                        for (i in spans) {
-                            val span = chart.spans[i]
-                            val name = span.chord?.name ?: "–"
-                            Column(
-                                Modifier
-                                    .weight(span.beats.toFloat())
-                                    .background(if (i == picked) SurfaceHigh else androidx.compose.ui.graphics.Color.Transparent, RiffleyShapes.small)
-                                    .clickable(enabled = idle) { picked = if (picked == i) -1 else i }
-                                    .padding(vertical = Spacing.s),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(name, fontWeight = FontWeight.Bold, fontSize = FontSizes.body, maxLines = 1)
-                                val shape = span.chord?.let { GuitarSetup.shapeName(it, state.settings.tuning, state.settings.detune, state.settings.capo) }
-                                if (shape != null) Text("$shape shape", color = TextDim, fontSize = FontSizes.caption, maxLines = 1)
+                    // Number the bar, not the row or its individual chord spans.
+                    Column(Modifier.weight(1f).padding(bottom = Spacing.s)) {
+                        Text(
+                            (barIndex + 1).toString(),
+                            color = if (barIndex == playingBar) Accent else TextDim,
+                            fontSize = FontSizes.caption,
+                            modifier = Modifier.padding(bottom = Spacing.xxs),
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (barIndex == playingBar) 2.dp else 1.dp,
+                                    color = if (barIndex == playingBar) Accent else SurfaceHigh,
+                                    shape = RiffleyShapes.panel,
+                                )
+                                .padding(Spacing.xxs),
+                        ) {
+                            for (i in spans) {
+                                val span = chart.spans[i]
+                                val name = span.chord?.name ?: "–"
+                                Column(
+                                    Modifier
+                                        .weight(span.beats.toFloat())
+                                        .background(if (i == picked) SurfaceHigh else androidx.compose.ui.graphics.Color.Transparent, RiffleyShapes.small)
+                                        .clickable(enabled = idle) { picked = if (picked == i) -1 else i }
+                                        .heightIn(min = Sizes.chordTouchHeight)
+                                        .padding(vertical = Spacing.s),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(name, fontWeight = FontWeight.Bold, fontSize = FontSizes.body, maxLines = 1)
+                                    val shape = span.chord?.let { GuitarSetup.shapeName(it, state.settings.tuning, state.settings.detune, state.settings.capo) }
+                                    if (shape != null) Text("$shape shape", color = TextDim, fontSize = FontSizes.caption, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -166,7 +179,6 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
                 // Keep bar widths even on the last row.
                 repeat(4 - group.size) { Spacer(Modifier.weight(1f)) }
             }
-            Text("${row * 4 + 1}", color = TextDim, fontSize = FontSizes.caption)
         }
 
         if (picked in chart.spans.indices && idle) {
