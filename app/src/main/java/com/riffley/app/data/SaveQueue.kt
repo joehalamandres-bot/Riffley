@@ -49,11 +49,19 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
      * Runs [work] on the queue, then [after] in [scope] with its result. Each
      * follow-up runs only while [stillOpen] says the idea the work was for is
      * still the open one. If [work] throws, [onError] runs instead of [after].
+     *
+     * [after] is for what the screen shows, and is dropped if the app closes
+     * first. Whatever must reach the disk because [work] succeeded (a cut, a
+     * chord chart that follows an edit) goes in [persist]: it runs right after
+     * [work] on the queue with the same guarantee as [work]. If it throws,
+     * [onPersistError] runs (the work itself is done, so [after] still runs).
      */
     fun <T> launch(
         stillOpen: () -> Boolean,
         work: () -> T,
         onError: suspend (Exception) -> Unit = {},
+        persist: (T) -> Unit = {},
+        onPersistError: suspend (Exception) -> Unit = {},
         after: suspend (T) -> Unit = {},
     ): Job {
         pending.incrementAndGet()
@@ -63,11 +71,20 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
         val mine = CompletableDeferred<Unit>()
         synchronized(this) { before = tail; tail = mine } // the order is fixed here, by the caller
         val job = scope.launch(start = CoroutineStart.ATOMIC) {
+            var persistFailure: Exception? = null
             val result = try {
                 withContext(NonCancellable) {
                     before.await()
                     try {
-                        withContext(io) { work() }
+                        withContext(io) {
+                            val r = work()
+                            try {
+                                persist(r)
+                            } catch (e: Exception) {
+                                persistFailure = e
+                            }
+                            r
+                        }
                     } finally {
                         mine.complete(Unit)
                     }
@@ -80,6 +97,10 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
                 return@launch
             }
             // Cleared meanwhile (the app closed): the work is done, nothing left to show.
+            persistFailure?.let { e ->
+                failed = true
+                if (isActive && stillOpen()) onPersistError(e)
+            }
             if (isActive && stillOpen()) after(result)
         }
         job.invokeOnCompletion { pending.decrementAndGet() }
