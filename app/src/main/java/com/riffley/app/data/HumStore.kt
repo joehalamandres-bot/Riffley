@@ -37,6 +37,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
     private val prefs = context.getSharedPreferences(prefsName(songId, part), Context.MODE_PRIVATE)
     private val file = File(context.filesDir, "songs/$songId/hum$suffix.txt")
     private val notesFile = File(context.filesDir, "songs/$songId/notes$suffix.txt")
+    private val baseFile = File(context.filesDir, "songs/$songId/notes_base$suffix.txt")
 
     companion object {
         fun prefsName(songId: String, part: Int) = if (part == 0) "hum_$songId" else "hum_${songId}_p$part"
@@ -113,6 +114,7 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
      * when it was set by hand; null forgets them.
      */
     fun saveNotes(notes: List<PlayedNote>?) {
+        baseFile.delete() // new notes are their own base until the key next changes
         if (notes == null) {
             notesFile.delete()
             return
@@ -125,6 +127,21 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
             },
         )
     }
+
+    /** Where the notes' key base is saved (for backups). Absent until a key change has moved edited notes. */
+    fun keyBaseFile(): File = baseFile
+
+    /** The notes as last edited and their key, so key changes never drift; saved after [saveNotes]. */
+    fun saveKeyBase(base: KeyBase?) {
+        if (base == null) {
+            baseFile.delete()
+            return
+        }
+        baseFile.parentFile?.mkdirs()
+        baseFile.writeText(base.encode())
+    }
+
+    fun loadKeyBase(): KeyBase? = if (baseFile.exists()) runCatching { KeyBase.decode(baseFile.readText()) }.getOrNull() else null
 
     /** Hand-edited notes, or null when there are none (use the notes made from the hum). */
     fun loadNotes(): List<PlayedNote>? = runCatching {
@@ -141,5 +158,6 @@ class HumStore(context: Context, songId: String = "current", part: Int = 0) {
     fun clear() {
         file.delete()
         notesFile.delete()
+        baseFile.delete()
     }
 }

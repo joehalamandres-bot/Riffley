@@ -98,6 +98,8 @@ interface RecorderActions {
     fun removeEmptyPart(part: Int)
     fun updateHum(part: Int, change: (HumSettings) -> HumSettings)
     fun guessKey(part: Int)
+    /** Sets the song's key by hand (the Key row in the Chords card). Instrument tracks follow it; Undo is not offered. */
+    fun setSongKey(root: Int, scale: com.riffley.app.data.Scale)
     /** Deletes the track's hum and notes (Undo brings them back); the empty track stays to hum again or cancel. */
     fun deleteHum(part: Int)
     /** Replace note [index] of the track after a drag in the graph. */

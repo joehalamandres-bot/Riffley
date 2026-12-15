@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.KeyBase
 import com.riffley.app.data.Lane
 import com.riffley.app.data.LiveNote
 import com.riffley.app.data.LivePitch
@@ -55,8 +56,11 @@ data class RecorderUiState(
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
-    /** The track Record records onto (DAW-style record arm): Guitar or an instrument track ([Lane.Part]). */
-    val armed: Lane = Lane.Guitar,
+    /**
+     * The track Record records onto (DAW-style record arm): Guitar or an instrument
+     * track ([Lane.Part]). Null = nothing armed: the mic is closed and Record is greyed out.
+     */
+    val armed: Lane? = Lane.Guitar,
     /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
     val continueTake: Boolean = false,
     /** The bar (from 1) a continued take starts at: the first bar after the take. */
@@ -166,6 +170,8 @@ data class HumUiState(
     val notes: List<PlayedNote> = emptyList(),
     /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
     val edited: Boolean = false,
+    /** Edited notes as last edited, with the key they were edited in (set once a key change has moved them; see NoteShaper.rekeyFromBase). */
+    val keyBase: KeyBase? = null,
     /** While a hum is recorded: the pitch heard so far (song time), for the live piano roll. */
     val livePitch: List<LivePitch> = emptyList(),
     /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
