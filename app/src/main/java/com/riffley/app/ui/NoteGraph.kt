@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -60,7 +61,8 @@ private const val MAX_ZOOM_Y = 4f
  * against the bar grid. Editable like a DAW piano roll:
  *  - drag a note to move it in time and pitch,
  *  - drag either end of a note to make it shorter or longer,
- *  - tap a note to pick it (then it can be deleted), tap empty space to let go,
+ *  - tap a note to pick it (then it can be deleted), tap empty space to let go
+ *    and to play from there (like the guitar waveform: snaps to a beat),
  *  - pinch to zoom (sideways zooms time, up-down zooms pitch), drag empty
  *    space sideways to scroll into the spare editing bar, even at 1×.
  * Times snap to [snapSeconds] (0 = free). Edits are reported when the finger lifts.
@@ -76,6 +78,8 @@ internal fun NoteGraph(
     selected: Int,
     onSelect: (Int) -> Unit,
     onEdit: (Int, PlayedNote) -> Unit,
+    /** Tapped empty space: Play starts here (song seconds). */
+    onPlayFrom: (Double) -> Unit = {},
 ) {
     // Written notes (no hum) have no pitch line to draw under them.
     val analysis = hum.analysis
@@ -127,6 +131,8 @@ internal fun NoteGraph(
     )
     val select by rememberUpdatedState(onSelect)
     val edit by rememberUpdatedState(onEdit)
+    val playFrom by rememberUpdatedState(onPlayFrom)
+    val takeSeconds by rememberUpdatedState(state.take.seconds)
 
     Box(
         Modifier.fillMaxWidth().height(Sizes.pianoRollHeight).clip(RiffleyShapes.panel).background(SurfaceHigh)
@@ -205,7 +211,12 @@ internal fun NoteGraph(
                                 }
                             }
                         }
-                        if (!panning && !pinching && !gaveUp) select(-1)
+                        if (!panning && !pinching && !gaveUp) {
+                            select(-1)
+                            // Only seek inside the recording: the spare editing bar past it must
+                            // not turn a stray tap into a jump to the start.
+                            view.window.audioTap(down.position.x, view.width, takeSeconds)?.let(playFrom)
+                        }
                     }
                 }
             },
@@ -265,6 +276,15 @@ internal fun NoteGraph(
                 if (p > 0f) {
                     val xx = x(f * frameSeconds)
                     if (xx >= 0 && xx <= size.width) drawCircle(Beat, radius = 2.2f, center = Offset(xx, y(p)))
+                }
+            }
+            // Where Play starts, marked as on the guitar waveform.
+            if (state.transport != Transport.Playing && state.playFromSeconds > 0.0) {
+                val xx = x(state.playFromSeconds)
+                if (xx in 0f..size.width) {
+                    drawLine(Accent.copy(alpha = 0.6f), Offset(xx, 0f), Offset(xx, size.height), strokeWidth = 2f)
+                    val s = 9f
+                    drawPath(Path().apply { moveTo(xx - s, 0f); lineTo(xx + s, 0f); lineTo(xx, s * 1.4f); close() }, Accent)
                 }
             }
             if (state.transport == Transport.Playing) {
