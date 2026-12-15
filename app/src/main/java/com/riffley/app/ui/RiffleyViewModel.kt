@@ -47,11 +47,14 @@ import com.riffley.app.data.NoteEdit
 import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
+import com.riffley.app.data.SaveQueue
+import com.riffley.app.data.SafeFiles
 import com.riffley.app.data.SongStore
 import com.riffley.app.data.Sound
 import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -86,16 +89,38 @@ private fun ideasUi(store: IdeaStore, listOpen: Boolean): IdeasUiState {
 private const val TOUCH_LATENCY_SECONDS = 0.03
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
+private const val SAVE_FAILED = "Couldn't save the last change. Is the phone's storage full?"
 
 class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
     private val ideaStore = IdeaStore(app)
-    private var store = SongStore(app, ideaStore.currentId())
-    /** Each instrument track's settings, hum analysis and notes, by part index. */
-    private var humStores = humStoresFor(ideaStore.currentId())
-    private fun humStoresFor(id: String) = List(MAX_PARTS) { HumStore(getApplication(), id, it) }
+
+    /**
+     * The open idea's stores. Opening another idea replaces the whole set, so
+     * work started for one idea keeps writing to that idea's files (and its
+     * follow-up is skipped once another idea is open).
+     */
+    private class IdeaFiles(
+        val song: SongStore,
+        /** Each instrument track's settings, hum analysis and notes, by part index. */
+        val hums: List<HumStore>,
+        /** The idea's chord chart and written bass; the learning is shared by every idea. */
+        val chords: ChordStore,
+    )
+
+    private fun ideaFiles(id: String) = IdeaFiles(
+        SongStore(getApplication(), id),
+        List(MAX_PARTS) { HumStore(getApplication(), id, it) },
+        ChordStore(getApplication(), id),
+    )
+
+    private var files = ideaFiles(ideaStore.currentId())
+    private val store: SongStore get() = files.song
+    private val humStores: List<HumStore> get() = files.hums
+    private val chordStore: ChordStore get() = files.chords
     private val engine = NativeEngine()
-    /** The open idea's chord chart and written bass; the learning is shared by every idea. */
-    private var chordStore = ChordStore(app, ideaStore.currentId())
+
+    /** Every write to the idea's files, in order and one at a time (see [save]). */
+    private val saves = SaveQueue(viewModelScope, Dispatchers.IO)
     private val learning = ChordLearningStore(app)
     private val _state = MutableStateFlow(
         RecorderUiState(
@@ -129,44 +154,90 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applySettingsToEngine(_state.value.settings)
         applyGains()
         applyEffects()
-        viewModelScope.launch { loadSong() }
+        loadSong()
         viewModelScope.launch { loadDrums() }
     }
 
-    /** Loads the open idea's takes and instrument tracks into the engine. */
-    private suspend fun loadSong() {
-        val file = store.trackFile(GUITAR_TRACK)
-        if (file.exists()) {
-            withContext(Dispatchers.IO) { engine.loadTrack(GUITAR_TRACK, file.absolutePath) }
-            refreshTake()
+    /**
+     * Loads the open idea's takes and instrument tracks into the engine. On the
+     * save queue, so a load still running for an idea left a moment ago always
+     * finishes before this one starts (and can't leave its audio behind).
+     */
+    private fun loadSong() {
+        save(
+            work = { f ->
+                val file = f.song.trackFile(GUITAR_TRACK)
+                val hasGuitar = file.exists()
+                if (hasGuitar) engine.loadTrack(GUITAR_TRACK, file.absolutePath) else engine.clearTrack(GUITAR_TRACK)
+                hasGuitar to Slots.parts.map { loadPartFiles(f, it) }
+            },
+            failMessage = "Couldn't open this idea's recordings.",
+        ) { (hasGuitar, parts) ->
+            if (hasGuitar) refreshTake()
+            for (part in Slots.parts) {
+                val loaded = parts[part] ?: continue
+                setHumLoaded(part, loaded.first, loaded.second, add = true)
+            }
+            loadChords()
         }
-        for (part in Slots.parts) {
-            val loaded = withContext(Dispatchers.IO) { loadPartFiles(part) }
-            if (loaded != null) setHumLoaded(part, loaded.first, loaded.second, add = true)
-        }
-        loadChords()
     }
 
     /** The files that make up an instrument track. */
-    private fun partFiles(part: Int) = listOf(
-        store.trackFile(Slots.notes(part)), store.trackFile(Slots.raw(part)), store.referenceFile(Slots.raw(part)),
-        humStores[part].analysisFile(), humStores[part].notesFile(),
+    private fun partFiles(f: IdeaFiles, part: Int) = listOf(
+        f.song.trackFile(Slots.notes(part)), f.song.trackFile(Slots.raw(part)), f.song.referenceFile(Slots.raw(part)),
+        f.hums[part].analysisFile(), f.hums[part].notesFile(),
     )
 
     /**
      * Loads an instrument track's audio into the engine (clearing what isn't
      * there) and returns its analysis and hand-edited notes, or null when the
-     * track has nothing saved. IO thread.
+     * track has nothing saved. Save queue.
      */
-    private fun loadPartFiles(part: Int): Pair<HumAnalysis?, List<PlayedNote>?>? {
+    private fun loadPartFiles(f: IdeaFiles, part: Int): Pair<HumAnalysis?, List<PlayedNote>?>? {
         for (t in listOf(Slots.notes(part), Slots.raw(part))) {
-            val f = store.trackFile(t)
-            if (f.exists()) engine.loadTrack(t, f.absolutePath) else engine.clearTrack(t)
+            val file = f.song.trackFile(t)
+            if (file.exists()) engine.loadTrack(t, file.absolutePath) else engine.clearTrack(t)
         }
-        val ref = store.referenceFile(Slots.raw(part))
+        val ref = f.song.referenceFile(Slots.raw(part))
         if (ref.exists()) engine.loadReference(Slots.raw(part), ref.absolutePath)
-        if (partFiles(part).none { it.exists() }) return null
-        return humStores[part].loadAnalysis() to humStores[part].loadNotes()
+        if (partFiles(f, part).none { it.exists() }) return null
+        return f.hums[part].loadAnalysis() to f.hums[part].loadNotes()
+    }
+
+    // ---- saving ----
+
+    /**
+     * Runs [work] on the save queue with the open idea's files, then [after]
+     * on the main thread, but only if that idea is still open. A failed write
+     * shows [failMessage], runs [onError] and never crashes the app.
+     */
+    private fun <T> save(
+        work: (IdeaFiles) -> T,
+        failMessage: String = SAVE_FAILED,
+        onError: suspend () -> Unit = {},
+        after: suspend (T) -> Unit = {},
+    ): Job {
+        val f = files
+        return saves.launch(
+            stillOpen = { f === files },
+            work = { work(f) },
+            onError = {
+                onError()
+                _state.update { it.copy(message = failMessage) }
+            },
+            after = after,
+        )
+    }
+
+    /**
+     * Something is still being saved (or a hum analysed): wait before anything
+     * that reads or replaces the idea's files, so it can't race that work.
+     */
+    private fun stillSaving(alsoAnalysing: Boolean = true): Boolean {
+        val s = _state.value
+        if (!saves.busy && !(alsoAnalysing && s.parts.any { it.analysing })) return false
+        _state.update { it.copy(message = "One moment, Riffley is still saving.") }
+        return true
     }
 
     /** Changes instrument track [part] in the state (if it is there). */
@@ -219,13 +290,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /**
      * Another idea may be opened (or this one deleted): stopped, and nothing
-     * still working on this idea in the background (a hum being analysed, an
-     * export), which would otherwise land in the other idea's files.
+     * still working on this idea in the background (a save, a hum being
+     * analysed, an export), which would otherwise land in the other idea's files.
      */
     private fun canLeaveIdea(): Boolean {
         if (!idle()) return false
         val s = _state.value
-        if (s.parts.any { it.analysing } || s.exporting) {
+        if (saves.busy || s.parts.any { it.analysing } || s.exporting) {
             _state.update { it.copy(message = "One moment, Riffley is still working on this idea.") }
             return false
         }
@@ -237,7 +308,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (name != null) ideaStore.rename(id, name)
         ideaStore.touch(id, System.currentTimeMillis())
         refreshIdeas()
-        _state.update { it.copy(message = "Saved “${it.ideas.currentName}”") }
+        // Everything saves as it happens: only say so once it has, and never after a failed write.
+        val message = when {
+            saves.failed -> "Some changes couldn't be saved. Is the phone's storage full?"
+            saves.busy -> "Still saving “${_state.value.ideas.currentName}”…"
+            else -> "Saved “${_state.value.ideas.currentName}”"
+        }
+        _state.update { it.copy(message = message) }
     }
 
     override fun newIdea() {
@@ -280,9 +357,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun switchTo(id: String) {
         tunerJob?.cancel()
         ideaStore.setCurrent(id)
-        store = SongStore(getApplication(), id)
-        humStores = humStoresFor(id)
-        chordStore = ChordStore(getApplication(), id)
+        files = ideaFiles(id)
+        saves.clearFailure()
         chordJob?.cancel()
         chordChroma = emptyList()
         detectedChart = null
@@ -314,7 +390,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applyGains()
         applyEffects()
         applyMutes()
-        viewModelScope.launch { loadSong() }
+        loadSong()
     }
 
     // ---- lifecycle, called by the activity ----
@@ -349,7 +425,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun onCleared() {
         pollJob?.cancel()
         engine.stop()
-        engine.release()
+        // A take still being written as the app closes needs the engine: free it once that's done.
+        saves.whenIdle { engine.release() }
     }
 
     // ---- transport ----
@@ -360,6 +437,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         when (s.transport) {
             Transport.CountIn, Transport.Recording -> engine.stopTransport()
             else -> {
+                // The last take may still be on its way to disk: a new recording would cut it short.
+                if (stillSaving(alsoAnalysing = false)) return
                 if (!s.micReady) {
                     _state.update { it.copy(message = "Riffley needs the microphone to record.") }
                     return
@@ -391,7 +470,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {
         val s = _state.value
-        if (!idle() || !s.take.hasAudio || times < 2) return
+        if (!idle() || !s.take.hasAudio || times < 2 || stillSaving()) return
         val from = fromBar.coerceIn(1, s.songBars)
         val to = toBar.coerceIn(from, s.songBars)
         val bar = barFrames()
@@ -418,7 +497,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteBars(fromBar: Int, toBar: Int) {
         val s = _state.value
-        if (!idle() || !s.take.hasAudio) return
+        if (!idle() || !s.take.hasAudio || stillSaving()) return
         val fullFrames = engine.fullLengthFrames(GUITAR_TRACK)
         val bar = barFrames()
         val lastBar = kotlin.math.ceil(fullFrames / bar).toInt().coerceAtLeast(1)
@@ -478,28 +557,45 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val trim = store.trimEnd(GUITAR_TRACK)
         val chordsBefore = chordSnapshot()
         val follows = s.bassFollowsChords
-        viewModelScope.launch {
-            val edited = withContext(Dispatchers.IO) {
-                backUpGuitarTake()
-                for (part in Slots.parts) backUpHum(part)
-                val slots = listOf(GUITAR_TRACK) + Slots.parts.flatMap { listOf(Slots.notes(it), Slots.raw(it)) }
-                for (t in slots) {
-                    if (engine.fullLengthFrames(t) <= 0) continue
-                    editAudio(t)
-                    engine.saveTrack(t, store.trackFile(t).absolutePath)
-                }
-                s.parts.associate { p ->
-                    val raw = Slots.raw(p.index)
-                    if (engine.fullLengthFrames(raw) > 0) {
-                        engine.saveReference(raw, store.referenceFile(raw).absolutePath)
+        // What the tracks are put back to if any part of the edit can't be saved.
+        var restored: List<Pair<HumAnalysis?, List<PlayedNote>?>?> = emptyList()
+        save(
+            work = { f ->
+                backUpGuitarTake(f)
+                for (part in Slots.parts) backUpHum(f, part)
+                try {
+                    val slots = listOf(GUITAR_TRACK) + Slots.parts.flatMap { listOf(Slots.notes(it), Slots.raw(it)) }
+                    for (t in slots) {
+                        if (engine.fullLengthFrames(t) <= 0) continue
+                        editAudio(t)
+                        if (!engine.saveTrack(t, f.song.trackFile(t).absolutePath)) throw IOException("Couldn't save track ${t + 1}")
                     }
-                    val a = p.analysis?.let(editAnalysis)
-                    a?.let { humStores[p.index].saveAnalysis(it) }
-                    // Hand-edited (or written) notes follow the same edit.
-                    val notes = if (p.edited) editNotes(p.notes).also { humStores[p.index].saveNotes(it) } else null
-                    p.index to (a to notes)
+                    s.parts.associate { p ->
+                        val raw = Slots.raw(p.index)
+                        if (engine.fullLengthFrames(raw) > 0) {
+                            engine.saveReference(raw, f.song.referenceFile(raw).absolutePath)
+                        }
+                        val a = p.analysis?.let(editAnalysis)
+                        a?.let { f.hums[p.index].saveAnalysis(it) }
+                        // Hand-edited (or written) notes follow the same edit.
+                        val notes = if (p.edited) editNotes(p.notes).also { f.hums[p.index].saveNotes(it) } else null
+                        p.index to (a to notes)
+                    }
+                } catch (e: Exception) {
+                    // Never leave half an edit: every track goes back as it was, on disk and in the engine.
+                    if (f.song.backupFile(GUITAR_TRACK).exists()) runCatching { restoreGuitarFiles(f) }
+                    restored = Slots.parts.map { part -> runCatching { restoreHumFiles(f, part) }.getOrNull() }
+                    throw e
                 }
-            }
+            },
+            failMessage = "Couldn't save that change, so the idea was left as it was. Is the phone's storage full?",
+            onError = {
+                // The backups now hold the idea as it is: steps that relied on them can't be undone.
+                forgetBackups(take = true, parts = Slots.parts.toSet())
+                refreshTake()
+                for (part in Slots.parts) restored.getOrNull(part)?.let { setHumLoaded(part, it.first, it.second, add = false) }
+            },
+        ) { edited ->
             store.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
             for ((part, e) in edited) {
                 updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes) }
@@ -596,32 +692,31 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** Part 0 keeps the folder the single melody track used. */
-    private fun humBackupDir(part: Int) =
-        java.io.File(store.trackFile(GUITAR_TRACK).parentFile, if (part == 0) "hum_previous" else "hum_previous_p$part")
+    private fun humBackupDir(f: IdeaFiles, part: Int) =
+        java.io.File(f.song.trackFile(GUITAR_TRACK).parentFile, if (part == 0) "hum_previous" else "hum_previous_p$part")
 
-    /** Keeps instrument track [part] as it is now so it can be brought back. IO thread. */
-    private fun backUpHum(part: Int) {
-        val dir = humBackupDir(part)
-        dir.deleteRecursively()
-        dir.mkdirs()
-        for (f in partFiles(part)) if (f.exists()) f.copyTo(java.io.File(dir, f.name), overwrite = true)
+    /**
+     * Keeps instrument track [part] as it is now so it can be brought back.
+     * The old backup is only replaced once the new one is complete. Save queue.
+     */
+    private fun backUpHum(f: IdeaFiles, part: Int) {
+        SafeFiles.copyIntoDir(partFiles(f, part), humBackupDir(f, part))
     }
 
-    /** Puts the backed-up instrument track back (or none, if it was empty). */
-    private fun restoreHum(part: Int, dropIfEmpty: Boolean = false) = viewModelScope.launch {
-        engine.stopTransport()
-        val loaded = withContext(Dispatchers.IO) {
-            val dir = humBackupDir(part)
-            for (f in partFiles(part)) {
-                val b = java.io.File(dir, f.name)
-                if (b.exists()) b.copyTo(f, overwrite = true) else f.delete()
-            }
-            dir.deleteRecursively()
-            loadPartFiles(part)
+    /**
+     * Puts the backed-up instrument track back (or none, if it was empty), on
+     * disk and in the engine, and returns what [loadPartFiles] does. Keeps the
+     * backup. Save queue.
+     */
+    private fun restoreHumFiles(f: IdeaFiles, part: Int): Pair<HumAnalysis?, List<PlayedNote>?>? {
+        val dir = humBackupDir(f, part)
+        // No backup at all is never "the track was empty": don't delete anything.
+        if (!dir.isDirectory) throw IOException("No backup of track ${part + 1}")
+        for (file in partFiles(f, part)) {
+            val b = java.io.File(dir, file.name)
+            if (b.exists()) SafeFiles.copyReplacing(b, file) else file.delete()
         }
-        // A track that comes back with something in it reappears even if it was cancelled since.
-        setHumLoaded(part, loaded?.first, loaded?.second, add = loaded != null)
-        if (loaded == null && dropIfEmpty && partState(part)?.hasContent == false) dropPart(part)
+        return loadPartFiles(f, part)
     }
 
     private fun beginRecording(track: Int) {
@@ -668,13 +763,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun deleteTake() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                backUpGuitarTake()
+        if (stillSaving(alsoAnalysing = false)) return
+        save(
+            work = { f ->
+                // Nothing is deleted unless the backup Undo needs was made.
+                backUpGuitarTake(f)
                 engine.clearTrack(GUITAR_TRACK)
-                store.trackFile(GUITAR_TRACK).delete()
-                store.saveTrimEnd(GUITAR_TRACK, -1L)
-            }
+                f.song.trackFile(GUITAR_TRACK).delete()
+                f.song.saveTrimEnd(GUITAR_TRACK, -1L)
+            },
+            failMessage = "Couldn't delete the take safely, so it was kept. Is the phone's storage full?",
+        ) {
             pushUndo(UndoStep.RestoreTake("Undo delete", chordSnapshot()))
             refreshTake()
             clearChords()
@@ -723,44 +822,71 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var lastCutStepAt = 0L
 
     private fun pushUndo(step: UndoStep) {
-        // Backups hold one version each, so steps that rely on an overwritten
-        // backup go. Note edits belong to the hum they were made on, so a new
-        // backup of that track ends them too.
         val humBackups = if (step is UndoStep.RestoreHum || step is UndoStep.RestoreAll) step.parts else emptySet()
-        undoSteps.removeAll {
-            (step.usesTakeBackup && it.usesTakeBackup) ||
-                (it !is UndoStep.Cut && it !is UndoStep.RestoreTake && it.parts.any { p -> p in humBackups })
-        }
+        forgetBackups(step.usesTakeBackup, humBackups)
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
         _state.update { it.copy(undoLabel = step.label) }
     }
 
-    /** Keeps the current guitar take (file and cut) so it can be brought back. IO thread. */
-    private fun backUpGuitarTake() {
-        val file = store.trackFile(GUITAR_TRACK)
-        val backup = store.backupFile(GUITAR_TRACK)
-        backup.delete()
-        if (file.exists()) file.copyTo(backup, overwrite = true)
-        store.saveBackupTrimEnd(GUITAR_TRACK, store.trimEnd(GUITAR_TRACK))
+    /**
+     * Backups hold one version each, so steps that rely on an overwritten
+     * backup go: the guitar take's ([take]) and those of instrument tracks
+     * [parts]. Note edits belong to the hum they were made on, so a new backup
+     * of that track ends them too.
+     */
+    private fun forgetBackups(take: Boolean, parts: Set<Int>) {
+        undoSteps.removeAll {
+            (take && it.usesTakeBackup) ||
+                (it !is UndoStep.Cut && it !is UndoStep.RestoreTake && it.parts.any { p -> p in parts })
+        }
+        _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
+    }
+
+    /**
+     * Keeps the current guitar take (file and cut) so it can be brought back.
+     * The old backup is only replaced once the new one is complete. Save queue.
+     */
+    private fun backUpGuitarTake(f: IdeaFiles) {
+        val file = f.song.trackFile(GUITAR_TRACK)
+        val backup = f.song.backupFile(GUITAR_TRACK)
+        if (file.exists()) SafeFiles.copyReplacing(file, backup) else backup.delete()
+        f.song.saveBackupTrimEnd(GUITAR_TRACK, f.song.trimEnd(GUITAR_TRACK))
+    }
+
+    /**
+     * Puts the backed-up guitar take back, on disk and in the engine (or no
+     * take, if there was none before). Returns the cut it had. Keeps the
+     * backup. Save queue.
+     */
+    private fun restoreGuitarFiles(f: IdeaFiles): Long {
+        val file = f.song.trackFile(GUITAR_TRACK)
+        val backup = f.song.backupFile(GUITAR_TRACK)
+        if (backup.exists()) {
+            SafeFiles.copyReplacing(backup, file)
+            engine.loadTrack(GUITAR_TRACK, file.absolutePath)
+        } else {
+            // There was no take before: undoing the first take leaves none.
+            engine.clearTrack(GUITAR_TRACK)
+            file.delete()
+        }
+        return f.song.backupTrimEnd(GUITAR_TRACK)
     }
 
     override fun undo() {
+        // A take or edit still on its way to disk would race the restore of the same files.
+        if (undoSteps.isEmpty() || stillSaving()) return
         val step = undoSteps.removeLastOrNull() ?: return
         _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
         when (step) {
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
-            is UndoStep.RestoreHum -> {
-                restoreHum(step.part, step.dropIfEmpty)
+            is UndoStep.RestoreHum -> restoreFromBackups(step, guitar = false, parts = listOf(step.part)) {
                 step.bass?.let(::restoreBassMeta)
             }
-            is UndoStep.RestoreAll -> {
-                restoreGuitarTake()
-                for (part in Slots.parts) restoreHum(part)
+            is UndoStep.RestoreAll -> restoreFromBackups(step, guitar = true, parts = Slots.parts.toList()) {
                 step.chords?.let(::restoreChords)
             }
-            is UndoStep.RestoreTake -> {
-                restoreGuitarTake()
+            is UndoStep.RestoreTake -> restoreFromBackups(step, guitar = true, parts = emptyList()) {
                 step.chords?.let(::restoreChords)
             }
             is UndoStep.ChartEdit -> {
@@ -779,24 +905,41 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
     }
 
-    private fun restoreGuitarTake() = viewModelScope.launch {
-                engine.stopTransport()
-                val trim = withContext(Dispatchers.IO) {
-                    val file = store.trackFile(GUITAR_TRACK)
-                    val backup = store.backupFile(GUITAR_TRACK)
-                    if (backup.exists()) {
-                        backup.copyTo(file, overwrite = true)
-                        engine.loadTrack(GUITAR_TRACK, file.absolutePath)
-                        backup.delete()
-                    } else {
-                        // There was no take before: undoing the first take leaves none.
-                        engine.clearTrack(GUITAR_TRACK)
-                        file.delete()
-                    }
-                    store.backupTrimEnd(GUITAR_TRACK)
-                }
+    /**
+     * Undo of [step], kept in backup files: puts the guitar take ([guitar])
+     * and instrument tracks [parts] back, then runs [then]. The backups are
+     * deleted only once everything is back; if anything fails, nothing is lost
+     * and [step] stays on the Undo list to try again.
+     */
+    private fun restoreFromBackups(step: UndoStep, guitar: Boolean, parts: List<Int>, then: () -> Unit) {
+        engine.stopTransport()
+        save(
+            work = { f ->
+                val trim = if (guitar) restoreGuitarFiles(f) else null
+                val loaded = parts.associateWith { restoreHumFiles(f, it) }
+                if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
+                for (part in parts) humBackupDir(f, part).deleteRecursively()
+                trim to loaded
+            },
+            failMessage = "Couldn't undo that. Is the phone's storage full?",
+            onError = {
+                undoSteps.addLast(step)
+                _state.update { it.copy(undoLabel = step.label) }
+                refreshTake()
+            },
+        ) { (trim, loaded) ->
+            if (trim != null) {
                 store.saveTrimEnd(GUITAR_TRACK, trim)
                 refreshTake()
+            }
+            val dropIfEmpty = (step as? UndoStep.RestoreHum)?.dropIfEmpty == true
+            for ((part, l) in loaded) {
+                // A track that comes back with something in it reappears even if it was cancelled since.
+                setHumLoaded(part, l?.first, l?.second, add = l != null)
+                if (l == null && dropIfEmpty && partState(part)?.hasContent == false) dropPart(part)
+            }
+            then()
+        }
     }
 
     override fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -986,8 +1129,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     ): Int {
         if (!idle()) return -1
         val part = newPart(sound) ?: return -1
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { backUpHum(part) } // empty: Undo takes the track away again
+        save(work = { f -> backUpHum(f, part) }) { // empty: Undo takes the track away again
             pushUndo(UndoStep.RestoreHum(part, undoLabel, dropIfEmpty = true, bass = undoMeta))
             setEditedNotes(part, notes)
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
@@ -1058,17 +1200,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteHum(part: Int) {
         val p = partState(part) ?: return
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                backUpHum(part)
+        if (stillSaving()) return
+        save(
+            work = { f ->
+                // Nothing is deleted unless the backup Undo needs was made.
+                backUpHum(f, part)
                 for (t in listOf(Slots.notes(part), Slots.raw(part))) {
                     engine.clearTrack(t)
-                    store.trackFile(t).delete()
+                    f.song.trackFile(t).delete()
                 }
-                store.referenceFile(Slots.raw(part)).delete()
+                f.song.referenceFile(Slots.raw(part)).delete()
                 engine.setNotes(Slots.notes(part), FloatArray(0), 0)
-                humStores[part].clear()
-            }
+                f.hums[part].clear()
+            },
+            failMessage = "Couldn't delete the track safely, so it was kept. Is the phone's storage full?",
+        ) {
             updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
             pushUndo(UndoStep.RestoreHum(part, "Undo delete ${_state.value.partNames[part]?.lowercase() ?: p.settings.sound.label.lowercase()}"))
         }
@@ -1079,21 +1225,22 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (p.analysing) return
         updatePart(part) { it.copy(analysing = true) }
         val removeEcho = p.settings.removeEcho
-        // This idea's files, even if another idea were opened meanwhile (canLeaveIdea waits for this).
-        val songStore = store
-        val humStore = humStores[part]
-        val ideaId = ideaStore.currentId()
+        // Work for this idea only (canLeaveIdea waits for this anyway).
+        val f = files
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.Default) {
-                val a = engine.analyzeHum(Slots.raw(part), Slots.notes(part), cancelEcho = removeEcho)
-                if (a != null && ideaStore.currentId() == ideaId) {
-                    engine.saveTrack(Slots.notes(part), songStore.trackFile(Slots.notes(part)).absolutePath)
-                    humStore.saveAnalysis(a)
-                    humStore.saveNotes(null) // a new hum: notes come fresh from it
-                }
-                a
+                engine.analyzeHum(Slots.raw(part), Slots.notes(part), cancelEcho = removeEcho)
             }
-            if (ideaStore.currentId() != ideaId) return@launch
+            if (f !== files) return@launch
+            if (analysis != null) {
+                save(work = { idea ->
+                    if (!engine.saveTrack(Slots.notes(part), idea.song.trackFile(Slots.notes(part)).absolutePath)) {
+                        throw IOException("Couldn't save the cleaned hum")
+                    }
+                    idea.hums[part].saveAnalysis(analysis)
+                    idea.hums[part].saveNotes(null) // a new hum: notes come fresh from it
+                })
+            }
             updatePart(part) { it.copy(analysing = false, analysis = analysis, hasTake = true, edited = false) }
             if (analysis == null) _state.update { it.copy(message = "Couldn't analyse the hum.") }
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
@@ -1128,8 +1275,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Hand-edited (or written) notes become the track's notes (null: back to the notes made from the hum). */
     private fun setEditedNotes(part: Int, notes: List<PlayedNote>?) {
         updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes) }
-        val hums = humStores[part]
-        viewModelScope.launch(Dispatchers.IO) { hums.saveNotes(notes) }
+        save(work = { f -> f.hums[part].saveNotes(notes) })
         reshapeNotes(part)
     }
 
@@ -1408,33 +1554,43 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             it.copy(recordingTrack = -1, parts = it.parts.map { p -> p.copy(livePitch = emptyList(), liveNotes = emptyList()) })
         }
         if (track < 0) return
-        viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                val file = store.trackFile(track)
-                if (track == GUITAR_TRACK && recorded) backUpGuitarTake()
+        val from = continueFrom
+        save(
+            work = { f ->
+                val file = f.song.trackFile(track)
+                // The take before this one is backed up first: if that fails, nothing is written over it.
+                if (track == GUITAR_TRACK && recorded) backUpGuitarTake(f)
                 // The track's old hum, before the new one replaces it.
-                if (part >= 0 && recorded) backUpHum(part)
+                if (part >= 0 && recorded) backUpHum(f, part)
                 var saved = engine.commitTake(track, file.absolutePath)
-                if (track == GUITAR_TRACK && recorded && continueFrom > 0) {
-                    saved = engine.spliceTake(GUITAR_TRACK, store.backupFile(GUITAR_TRACK).absolutePath, continueFrom, file.absolutePath)
+                if (track == GUITAR_TRACK && recorded && from > 0) {
+                    saved = engine.spliceTake(GUITAR_TRACK, f.song.backupFile(GUITAR_TRACK).absolutePath, from, file.absolutePath)
                 }
+                // The file on disk is still the take before (WAV writes replace a file only once complete).
+                if (recorded && !saved) throw IOException("Couldn't save the recording")
                 // A recording cancelled during the count-in leaves no take behind.
                 if (engine.trackLengthFrames(track) == 0L) file.delete()
                 if (part >= 0 && recorded) {
-                    engine.saveReference(track, store.referenceFile(track).absolutePath)
+                    engine.saveReference(track, f.song.referenceFile(track).absolutePath)
                 }
-                saved
-            }
-            if (!ok) _state.update { it.copy(message = "Couldn't save the recording.") }
+            },
+            failMessage = "Couldn't save the new take. Is the phone's storage full? The take before it is still saved.",
+            onError = {
+                // The backup may now hold the take before this one: older steps can't rely on it.
+                forgetBackups(take = track == GUITAR_TRACK, parts = if (part >= 0) setOf(part) else emptySet())
+                // Show (and play) what the engine holds; it lasts until another idea is opened.
+                if (track == GUITAR_TRACK) refreshTake() else applyMutes()
+            },
+        ) {
             if (track == GUITAR_TRACK) {
                 if (recorded) {
                     store.saveTrimEnd(GUITAR_TRACK, -1L) // a new take starts untrimmed
-                    pushUndo(UndoStep.RestoreTake(if (continueFrom > 0) "Undo new bars" else "Undo new take", chordSnapshot()))
+                    pushUndo(UndoStep.RestoreTake(if (from > 0) "Undo new bars" else "Undo new take", chordSnapshot()))
                 }
                 refreshTake()
                 if (recorded) autoTrimGuitar()
                 // Listen for the chords. Bars added to a take keep the chart's hand changes.
-                if (recorded) findChordsNow(keepEdits = continueFrom > 0)
+                if (recorded) findChordsNow(keepEdits = from > 0)
             }
             if (part >= 0) {
                 if (recorded) {
@@ -1551,9 +1707,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private suspend fun loadChords() {
+        val cs = chordStore
         val loaded = withContext(Dispatchers.IO) {
-            Triple(chordStore.loadChart(), chordStore.loadDetected(), chordStore.loadChroma()) to
-                (chordStore.loadMeta() to Triple(learning.beatCount(), learning.collectTestTakes, learning.testTakeCount()))
+            Triple(cs.loadChart(), cs.loadDetected(), cs.loadChroma()) to
+                (cs.loadMeta() to Triple(learning.beatCount(), learning.collectTestTakes, learning.testTakeCount()))
         }
         detectedChart = loaded.first.second
         chordChroma = loaded.first.third
@@ -1588,13 +1745,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val detected = detectedChart
         val chroma = chordChroma
         val meta = chordMeta
-        val cs = chordStore
-        viewModelScope.launch(Dispatchers.IO) {
-            cs.saveChart(chart)
-            cs.saveDetected(detected)
-            cs.saveChroma(chroma)
-            cs.saveMeta(meta)
-        }
+        save(work = { f ->
+            f.chords.saveChart(chart)
+            f.chords.saveDetected(detected)
+            f.chords.saveChroma(chroma)
+            f.chords.saveMeta(meta)
+        })
     }
 
     /** Beats in the song as it plays (to the cut). */
