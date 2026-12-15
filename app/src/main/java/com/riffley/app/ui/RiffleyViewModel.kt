@@ -649,10 +649,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val st = _state.value
         if (st.transport == Transport.Recording || st.transport == Transport.CountIn) return
         // Snap to the nearest beat so playback starts in time with the click.
-        val beatSeconds = 60.0 / st.settings.bpm
-        val length = st.take.seconds
-        var snapped = (Math.round(seconds / beatSeconds) * beatSeconds).coerceAtLeast(0.0)
-        if (length > 0 && snapped >= length) snapped = 0.0
+        val snapped = com.riffley.app.data.Timeline.snapToBeat(seconds, st.settings.bpm, st.take.seconds)
         _state.update { it.copy(playFromSeconds = snapped) }
         // Tapping while playing jumps there, like a DAW.
         if (st.transport == Transport.Playing) {

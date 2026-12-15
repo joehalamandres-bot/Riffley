@@ -29,6 +29,13 @@ object Slots {
 }
 
 object Parts {
+    /**
+     * Which track's card is open after a tap on [tapped]'s heading: it opens, or closes if
+     * it was the open one. Closing never removes a track (an empty one just added keeps its
+     * place and stays the record target; its Cancel button is what drops it).
+     */
+    fun openAfterTap(open: Int, tapped: Int): Int = if (open == tapped) -1 else tapped
+
     /** The lowest free part index, or -1 when all [MAX_PARTS] are used. */
     fun freeIndex(used: Collection<Int>): Int = Slots.parts.firstOrNull { it !in used } ?: -1
 

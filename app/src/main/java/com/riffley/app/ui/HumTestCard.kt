@@ -61,8 +61,10 @@ import kotlin.math.roundToInt
  * quantize them. Also edits notes written for the track instead of hummed.
  */
 @Composable
-fun HumTestCard(
+internal fun HumTestCard(
     state: RecorderUiState,
+    window: LaneWindow,
+    onWindow: (LaneWindow) -> Unit,
     /** The instrument track shown. The callbacks act on it. */
     hum: HumUiState,
     onChange: ((HumSettings) -> HumSettings) -> Unit,
@@ -78,6 +80,8 @@ fun HumTestCard(
     /** All notes back at one velocity. */
     onEvenVelocities: () -> Unit,
     onQuantize: (Double) -> Unit,
+    /** Tap empty space on the note graph: Play starts there. */
+    onPlayFrom: (Double) -> Unit = {},
 ) {
     val s = hum.settings
     val analysis = hum.analysis
@@ -196,6 +200,8 @@ fun HumTestCard(
             Spacer(Modifier.height(Spacing.ml))
             NoteGraph(
                 state = state,
+                window = window,
+                onWindow = onWindow,
                 hum = hum,
                 snapSeconds = if (quantizeBeats > 0) quantizeBeats * 60.0 / state.settings.bpm else 0.0,
                 selected = selected,
@@ -204,6 +210,7 @@ fun HumTestCard(
                     onEditNote(i, n)
                     picked = -1
                 },
+                onPlayFrom = onPlayFrom,
             )
             if (selected >= 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
