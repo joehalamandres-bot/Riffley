@@ -139,6 +139,27 @@ object SafeFiles {
     }
 
     /**
+     * Writes [text] to [file] so that it is either the old contents or the new, whole: the text goes
+     * to `<file>.tmp` first, is forced to storage, and only then replaces [file]. If anything fails
+     * (storage full, the app killed) [file] is as it was, a leftover `.tmp` is ignored by every
+     * loader (they read [file] only) and is overwritten by the next save. Throws on failure.
+     */
+    fun writeTextAtomically(file: File, text: String, rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) }) {
+        val tmp = File(file.path + ".tmp")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            if (!rename(tmp, file)) throw IOException("Couldn't replace ${file.name}")
+        } catch (e: IOException) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /**
      * Makes [dir] hold copies of those [files] that exist, and nothing else.
      * What [dir] held before is only given up once the new copy is complete
      * and in place: a failure at any step leaves the previous [dir] as it was
