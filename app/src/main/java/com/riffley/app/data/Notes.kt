@@ -27,6 +27,34 @@ enum class Scale(val label: String, val degrees: Set<Int>) {
     Chromatic("Any note", (0..11).toSet()),
 }
 
+/**
+ * A track's hand-edited notes as they were when last edited, with the key and
+ * octave shift they were edited in: the fixed point that later key changes
+ * (from the chords or by hand) are worked out from.
+ */
+data class KeyBase(val notes: List<PlayedNote>, val keyRoot: Int, val scale: Scale, val octaveShift: Int) {
+    /** Plain text: "keyRoot scale octaveShift", then "start end midi velocity" per note. */
+    fun encode(): String = "$keyRoot ${scale.ordinal} $octaveShift\n" + notes.joinToString("") {
+        "${it.start} ${it.end} ${it.midi} ${it.velocity}\n"
+    }
+
+    companion object {
+        fun decode(text: String): KeyBase? = runCatching {
+            val lines = text.lines().filter { it.isNotBlank() }
+            val h = lines[0].split(' ')
+            KeyBase(
+                notes = lines.drop(1).map { line ->
+                    val p = line.split(' ')
+                    PlayedNote(p[0].toDouble(), p[1].toDouble(), p[2].toInt(), p.getOrNull(3)?.toFloatOrNull() ?: PlayedNote.DEFAULT_VELOCITY)
+                },
+                keyRoot = h[0].toInt().coerceIn(0, 11),
+                scale = Scale.entries.getOrElse(h[1].toInt()) { Scale.Major },
+                octaveShift = h[2].toInt(),
+            )
+        }.getOrNull()
+    }
+}
+
 val NOTE_NAMES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
 
 fun noteName(midi: Int): String = NOTE_NAMES[((midi % 12) + 12) % 12] + (floor(midi / 12.0).toInt() - 1)
@@ -114,11 +142,21 @@ object NoteShaper {
     fun rekey(
         notes: List<PlayedNote>, hum: List<HumNote>?, octaveShift: Int,
         fromRoot: Int, fromScale: Scale, toRoot: Int, toScale: Scale,
-    ): List<PlayedNote> = notes.map { n ->
+    ): List<PlayedNote> = if (fromRoot == toRoot && fromScale == toScale) notes else notes.map { n ->
         val source = hum?.maxByOrNull { minOf(it.end, n.end) - maxOf(it.start, n.start) }
             ?.takeIf { minOf(it.end, n.end) > maxOf(it.start, n.start) }
         val fromHum = source != null && snap(source.pitch, fromRoot, fromScale) + 12 * octaveShift == n.midi
         n.copy(midi = if (fromHum) snap(source!!.pitch, toRoot, toScale) + 12 * octaveShift else snap(n.midi.toFloat(), toRoot, toScale))
+    }
+
+    /**
+     * Hand-edited notes moved into a new key, always from [base] (the notes as
+     * last edited, in the key they were edited in) and never from the notes as
+     * they are now, so changing key many times, or back again, cannot drift.
+     */
+    fun rekeyFromBase(base: KeyBase, hum: List<HumNote>?, toRoot: Int, toScale: Scale, toOctaveShift: Int): List<PlayedNote> {
+        val shifted = base.notes.map { it.copy(midi = (it.midi + 12 * (toOctaveShift - base.octaveShift)).coerceIn(0, 127)) }
+        return rekey(shifted, hum, toOctaveShift, base.keyRoot, base.scale, toRoot, toScale)
     }
 
     /** Edited notes moved into a new key: each note goes to the nearest note of the key. */

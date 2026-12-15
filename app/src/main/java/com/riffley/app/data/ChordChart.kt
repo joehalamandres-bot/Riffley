@@ -71,6 +71,19 @@ data class ChordChart(
     val barCount: Int get() = (totalBeats + beatsPerBar - 1) / beatsPerBar
     val isEmpty: Boolean get() = spans.none { it.chord != null }
 
+    /** The song key (stored with the chart): what instrument tracks on "Song key" play in. */
+    val key: SongKey get() = SongKey(keyRoot, scale)
+
+    /**
+     * The chart with its key worked out again from its chords. [hint] (default:
+     * the key it has) wins unless another key is clearly better; with too few
+     * chords to tell, the key stays as it is.
+     */
+    fun withKeyFromChords(hint: SongKey? = key): ChordChart {
+        val k = ChordKey.infer(spans, hint) ?: return this
+        return if (k.root == keyRoot && k.scale == scale) this else copy(keyRoot = k.root, scale = k.scale)
+    }
+
     /** Index of the span playing at [beat], or -1. */
     fun spanAt(beat: Int): Int = spans.indexOfFirst { beat >= it.startBeat && beat < it.endBeat }
 
@@ -82,12 +95,26 @@ data class ChordChart(
     /** The chord heard on each beat. */
     fun chordPerBeat(): List<Chord?> = spans.flatMap { s -> List(s.beats) { s.chord } }
 
+    /**
+     * This (hand-fixed) chart after listening again: the chords already there
+     * stay, beats beyond them come from [found]. New bars come from the
+     * detector, so the chart is no longer all confirmed. The key is worked out
+     * from the resulting chords, with what the take sounded like ([found]'s
+     * key) as the tie-break, so the same chart and take always give the same key.
+     */
+    fun keepingEditsOver(found: ChordChart): ChordChart {
+        val mine = chordPerBeat()
+        val merged = found.chordPerBeat().mapIndexed { i, c -> if (i < mine.size) mine[i] else c }
+        return copy(spans = spansFrom(merged, beatsPerBar, spans.map { it.startBeat }.toSet()), confirmed = false)
+            .withKeyFromChords(found.key)
+    }
+
     /** The player says every chord is right (or right again after fixing). */
     fun confirm(): ChordChart = copy(confirmed = true, edited = true)
 
     fun setChord(index: Int, chord: Chord?): ChordChart {
         if (index !in spans.indices) return this
-        return copy(spans = spans.toMutableList().also { it[index] = it[index].copy(chord = chord) }, edited = true)
+        return copy(spans = spans.toMutableList().also { it[index] = it[index].copy(chord = chord) }, edited = true).withKeyFromChords()
     }
 
     /**
@@ -114,7 +141,7 @@ data class ChordChart(
         val list = spans.toMutableList()
         list[index] = a.copy(beats = a.beats + b.beats)
         list.removeAt(index + 1)
-        return copy(spans = list, edited = true)
+        return copy(spans = list, edited = true).withKeyFromChords()
     }
 
     /** Bars [fromBar, toBar] (1-based, inclusive) played [times] times in a row, like the guitar take. */
@@ -125,7 +152,7 @@ data class ChordChart(
         val b = (toBar * beatsPerBar).coerceIn(a, beats.size)
         val section = beats.subList(a, b)
         val out = beats.subList(0, b) + List(times - 1) { section }.flatten() + beats.subList(b, beats.size)
-        return rebuilt(out, splitsFrom = this, insertAt = a, sectionBeats = b - a, times = times)
+        return rebuilt(out, splitsFrom = this, insertAt = a, sectionBeats = b - a, times = times).withKeyFromChords()
     }
 
     /** Bars [fromBar, toBar] (1-based, inclusive) taken out, like the guitar take. */
@@ -135,7 +162,7 @@ data class ChordChart(
         val b = (toBar * beatsPerBar).coerceIn(a, totalBeats)
         val kept = spans.filter { it.endBeat <= a || it.startBeat >= b }
             .map { if (it.startBeat >= b) it.copy(startBeat = it.startBeat - (b - a)) else it }
-        return copy(spans = kept)
+        return copy(spans = kept).withKeyFromChords()
     }
 
     /** The chart grown or shortened to [beats] beats (the take got longer or was cut). */
@@ -143,7 +170,7 @@ data class ChordChart(
         if (beats == totalBeats) return this
         if (beats < totalBeats) {
             val kept = spans.filter { it.startBeat < beats }.map { if (it.endBeat > beats) it.copy(beats = beats - it.startBeat) else it }
-            return copy(spans = kept)
+            return copy(spans = kept).withKeyFromChords()
         }
         val list = spans.toMutableList()
         var at = totalBeats
@@ -193,7 +220,9 @@ data class ChordChart(
             for (i in 1 until beats.size - 1) {
                 if (beats[i] != beats[i - 1] && beats[i] != beats[i + 1] && i % bpb != 0) beats[i] = beats[i - 1]
             }
-            return ChordChart(bpb, spansFrom(beats, bpb), d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major)
+            val heard = SongKey(d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major)
+            // The detector's key comes from the sound; the chords it wrote say it too. Where they disagree clearly, the chart wins.
+            return ChordChart(bpb, spansFrom(beats, bpb), heard.root, heard.scale).withKeyFromChords(heard)
         }
 
         /**

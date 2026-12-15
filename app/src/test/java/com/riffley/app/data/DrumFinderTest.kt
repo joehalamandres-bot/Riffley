@@ -108,4 +108,14 @@ class DrumFinderTest {
         val distances = rock.map { kotlin.math.abs(kotlin.math.ln(it.bpm / 100.0)) }
         assertEquals(distances.sorted(), distances)
     }
+
+    @Test
+    fun theSameGrooveGivesTheSameHitsSoUndoOfRemoveDrumsIsExact() {
+        // Remove drums only forgets the groove id; Undo rebuilds the hits from it (and the bass follows the kick again).
+        val g = library.first()
+        val before = DrumFinder.hits(g, bpm, 8)
+        assertTrue(before.isNotEmpty())
+        val after = DrumFinder.hits(library[g.let { library.indexOf(it) }], bpm, 8)
+        assertTrue(before.contentEquals(after))
+    }
 }
