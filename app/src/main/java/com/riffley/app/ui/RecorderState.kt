@@ -3,6 +3,7 @@ package com.riffley.app.ui
 import com.riffley.app.audio.HumAnalysis
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.HumSettings
+import com.riffley.app.data.KeyBase
 import com.riffley.app.data.Lane
 import com.riffley.app.data.LiveNote
 import com.riffley.app.data.LivePitch
@@ -166,6 +167,8 @@ data class HumUiState(
     val notes: List<PlayedNote> = emptyList(),
     /** The notes were changed by hand (dragged, resized, deleted): they no longer follow the hum. */
     val edited: Boolean = false,
+    /** Edited notes as last edited, with the key they were edited in (set once a key change has moved them; see NoteShaper.rekeyFromBase). */
+    val keyBase: KeyBase? = null,
     /** While a hum is recorded: the pitch heard so far (song time), for the live piano roll. */
     val livePitch: List<LivePitch> = emptyList(),
     /** While a hum is recorded: rough notes made from [livePitch]. A preview; the real notes come after Stop. */
