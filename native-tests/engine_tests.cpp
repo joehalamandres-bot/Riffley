@@ -404,6 +404,28 @@ static void testNoteTrackSwapsNotesWhilePlaying() {
     CHECK(t.lengthFrames() == 2 * kRate);
 }
 
+// Switching from one sampled sound to another while a held note is sounding: the
+// old note is released (fades), not looped by the new sound's sustain setting.
+static void testSampledToSampledSwitchReleasesOldVoices() {
+    SampledInstrument plucked, sustained;
+    sustained.sustains = true;
+    std::vector<float> tone(32000);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * static_cast<float>(std::sin(6.283185307179586 * 110.0 * i / 32000.0));
+    plucked.addZone({45.0f, 0, 32000, tone});
+    sustained.addZone({45.0f, 0, 32000, tone});
+    NoteTrack t;
+    t.setNotes({{0, 4 * kRate, 45}}, Instrument::SoftBass, kRate, &plucked);
+    for (int64_t f = 0; f < 2000; ++f) t.render(f);
+    t.queueNotes({{0, 4 * kRate, 45}}, Instrument::SynthBass, &sustained);
+    float tail = 0;
+    for (int64_t f = 2000; f < kRate; ++f) {
+        const float v = std::fabs(t.render(f));
+        if (f > 2000 + kRate / 2) tail = std::max(tail, v);
+    }
+    // The old voice faded away; the new sound starts at the next note (none left here).
+    CHECK(tail < 0.05f);
+}
+
 // A note's velocity sets its level on the synth too; untouched notes (the
 // default velocity) play exactly as loud as before velocity existed.
 static void testSynthNotesFollowVelocity() {
@@ -1176,6 +1198,7 @@ int main() {
     testNotesFromFloatsKeepsLayout();
     testNoteTrackSwapsNotesWhilePlaying();
     testSynthNotesFollowVelocity();
+    testSampledToSampledSwitchReleasesOldVoices();
     testReferenceIsCaptured();
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();

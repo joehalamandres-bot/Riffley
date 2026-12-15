@@ -71,4 +71,27 @@ class EffectsTest {
         assertEquals("Hall reverb 30% · Dotted 1/8 delay 10% · Centre",
             FxLabels.summary(TrackFx.defaultFor(Lane.Melody).copy(reverbType = ReverbType.Hall)))
     }
+
+    @Test
+    fun newBassIsCentredAndDryButKeepsOrdinaryCompressionAndEq() {
+        val d = TrackFx.defaultFor(Lane.Part(0))
+        val b = TrackFx.newBass()
+        assertEquals(0f, b.pan, 0f)
+        assertEquals(0f, b.room, 0f)
+        assertEquals(0f, b.echo, 0f)
+        assertEquals(d.evenOut, b.evenOut, 0f)
+        assertEquals(d.compType, b.compType)
+        assertEquals(d.bass, b.bass, 0f)
+        assertEquals(d.middle, b.middle, 0f)
+        assertEquals(d.treble, b.treble, 0f)
+    }
+
+    @Test
+    fun otherLanesAndStoredBassSettingsAreUnchangedByTheNewBassDefault() {
+        // Defaults for existing/unstored lanes still carry their room and echo.
+        assertTrue(TrackFx.defaultFor(Lane.Part(2)).room > 0f)
+        val stored = Effects().with(Lane.Part(1), TrackFx(room = 0.5f, pan = 0.3f))
+        val back = Effects.decode(stored.encode())
+        assertEquals(0.5f, back[Lane.Part(1)].room, 1e-6f)
+    }
 }
