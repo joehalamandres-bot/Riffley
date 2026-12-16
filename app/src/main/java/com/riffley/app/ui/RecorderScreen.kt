@@ -187,6 +187,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
                 Modifier.fillMaxWidth().background(Background).navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // A recording that isn't saved: the warning stays in view until it is saved or discarded.
+                UnsavedBanner(state, actions)
                 // Greyed out rather than hidden while busy, so the bar keeps its height.
                 state.undoLabel?.let { label ->
                     TextButton(onClick = actions::undo, enabled = state.transport == Transport.Idle) { Text(label) }

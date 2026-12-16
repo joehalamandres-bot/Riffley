@@ -36,7 +36,8 @@ class TakeSaveTest {
             override fun backUpTake() {
                 calls += "backUpTake"
                 if (backupFails) throw IOException("full")
-                file.copyTo(backup, overwrite = true)
+                // As backUpGuitarTake: no take before = no backup.
+                if (file.exists()) file.copyTo(backup, overwrite = true) else backup.delete()
             }
             override fun backUpHum() { calls += "backUpHum" }
             override fun commit(path: String): Boolean {
@@ -149,10 +150,60 @@ class TakeSaveTest {
         assertEquals("A", idea.backup.readText())
     }
 
+    /** Save, after a failed save: the retry writes what the engine holds, as the first save would have. */
+    private fun Idea.retry() {
+        calls.clear()
+        val retryOps = object : TakeSaveOps by ops {
+            override fun commit(path: String): Boolean {
+                calls += "saveTake"
+                if (writeFails) return false
+                File(path).writeText(engineTake) // engine.saveTake: replaced just now or not
+                return true
+            }
+        }
+        TakeSave.run(guitar(true), file, backup, reference, 0L, retryOps, TakeSaveTrouble())
+    }
+
+    @Test
+    fun saveAgainKeepsAReplacementTakeWithItsUndo() {
+        val idea = Idea(tmp())
+        idea.engineTake = "B"
+        idea.replaced = true
+        idea.writeFails = true
+        try { idea.save(guitar(true)); fail() } catch (e: IOException) {}
+        assertEquals("A", idea.file.readText())
+        // Still full: the retry fails too, nothing changes, B stays in the engine.
+        try { idea.retry(); fail() } catch (e: IOException) {}
+        assertEquals("A", idea.file.readText())
+        assertEquals("B", idea.engineTake)
+        // Space freed: Save writes B, with A in the backup for "Undo new take".
+        idea.writeFails = false
+        idea.retry()
+        assertEquals(listOf("backUpTake", "saveTake"), idea.calls)
+        assertEquals("B", idea.file.readText())
+        assertEquals("A", idea.backup.readText())
+    }
+
+    @Test
+    fun saveAgainKeepsAFirstEverTake() {
+        val idea = Idea(tmp())
+        idea.file.delete()
+        idea.backup.delete()
+        idea.engineTake = "B"
+        idea.replaced = true
+        idea.writeFails = true
+        try { idea.save(guitar(true)); fail() } catch (e: IOException) {}
+        assertFalse(idea.file.exists())
+        idea.writeFails = false
+        idea.retry()
+        assertEquals("B", idea.file.readText())
+    }
+
     @Test
     fun barsCantBeAddedToATakeOnlyTheEngineHolds() {
-        assertFalse(TakePlan.canContinue(takeOnlyInEngine = true))
-        assertTrue(TakePlan.canContinue(takeOnlyInEngine = false))
+        // Recording (a new take or bars added) waits while a take exists only in the engine.
+        assertFalse(UnsavedTakes(guitar = true).mayRecord())
+        assertTrue(UnsavedTakes().mayRecord())
     }
 
     @Test
