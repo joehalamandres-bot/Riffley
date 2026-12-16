@@ -168,6 +168,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var recordingTrack = -1
     /** The poll saw the recording asked for count in or record (else it never began). */
     private var sawRun = false
+    /** The musician pressed Stop (Record or Play) for the recording under way. */
+    private var stopAsked = false
     /** Instrument tracks whose notes changed while the transport ran; sent to the engine once it stops. */
     private val notesDirty = mutableSetOf<Int>()
     private var micPermission = false
@@ -335,9 +337,22 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private fun idle(): Boolean {
+        if (recordingUnderWay()) return false
         if (_state.value.transport == Transport.Idle) return true
         _state.update { it.copy(message = "Stop first.") }
         return false
+    }
+
+    /**
+     * A recording was accepted and the engine hasn't yet confirmed how it ended (it may not even
+     * have begun counting in): only Stop may touch the transport, the tracks or the idea until then.
+     */
+    private fun recordingUnderWay(): Boolean {
+        if (!RecordingStart.underWay(recordingTrack)) return false
+        _state.update {
+            it.copy(message = if (it.transport == Transport.Idle) RecordingStart.WAIT_MESSAGE else "Stop first.")
+        }
+        return true
     }
 
     /**
@@ -520,48 +535,50 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun onRecordPressed() {
         val s = _state.value
         if (s.exporting) return
-        when (s.transport) {
-            Transport.CountIn, Transport.Recording -> engine.stopTransport()
-            else -> {
-                // The last take may still be on its way to disk: a new recording would cut it short.
-                if (stillSaving(alsoAnalysing = false)) return
-                if (!s.micReady) {
-                    _state.update { it.copy(message = "Riffley needs the microphone to record.") }
-                    return
-                }
-                val armed = s.armed
-                if (armed == null) {
-                    _state.update { it.copy(message = "Nothing is armed. Tap a track's red dot to record onto it.") }
-                    return
-                }
-                if (armed is Lane.Part) {
-                    startHumRecording(armed.index)
-                    return
-                }
-                if (recoveryHeld(listOf(RecoveryHold.GUITAR))) return
-                if (s.continueTake && s.take.hasAudio && !TakePlan.canContinue(takeOnlyInEngine)) {
-                    _state.update {
-                        it.copy(message = "This take wasn't saved (the phone's storage was full), so bars can't be added to it. Record a new take instead.")
-                    }
-                    return
-                }
-                val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
-                // Continue: start at the first bar after the take; the count-in plays the bar before.
-                continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
-                val ok = engine.startRecording(
-                    GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
-                    songStartFrame = continueFrom,
-                )
-                if (ok) beginRecording(GUITAR_TRACK) else micNotReady()
-            }
+        // A recording already accepted is stopped, never started again: Stop stays immediate, even
+        // before the engine has begun its count-in (a second start would compete with the first).
+        if (RecordingStart.pressStops(recordingTrack, s.transport == Transport.CountIn || s.transport == Transport.Recording)) {
+            stopAsked = true
+            engine.stopTransport()
+            return
         }
+        // The last take may still be on its way to disk: a new recording would cut it short.
+        if (stillSaving(alsoAnalysing = false)) return
+        if (!s.micReady) {
+            _state.update { it.copy(message = "Riffley needs the microphone to record.") }
+            return
+        }
+        val armed = s.armed
+        if (armed == null) {
+            _state.update { it.copy(message = "Nothing is armed. Tap a track's red dot to record onto it.") }
+            return
+        }
+        if (armed is Lane.Part) {
+            startHumRecording(armed.index)
+            return
+        }
+        if (recoveryHeld(listOf(RecoveryHold.GUITAR))) return
+        if (s.continueTake && s.take.hasAudio && !TakePlan.canContinue(takeOnlyInEngine)) {
+            _state.update {
+                it.copy(message = "This take wasn't saved (the phone's storage was full), so bars can't be added to it. Record a new take instead.")
+            }
+            return
+        }
+        val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
+        // Continue: start at the first bar after the take; the count-in plays the bar before.
+        continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
+        val ok = engine.startRecording(
+            GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
+            songStartFrame = continueFrom,
+        )
+        if (ok) beginRecording(GUITAR_TRACK) else micNotReady()
     }
 
     /** Song frame the guitar take being recorded starts at (0 = a new take from bar 1). */
     private var continueFrom = 0L
 
     override fun setContinueTake(on: Boolean) {
-        if (_state.value.transport != Transport.Idle) return
+        if (_state.value.transport != Transport.Idle || RecordingStart.underWay(recordingTrack)) return
         _state.update { it.copy(continueTake = on, armed = Lane.Guitar) }
     }
 
@@ -761,7 +778,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun arm(lane: Lane) {
         val s = _state.value
-        if (s.transport != Transport.Idle || lane == Lane.Drums) return
+        if (s.transport != Transport.Idle || lane == Lane.Drums || RecordingStart.underWay(recordingTrack)) return
         if (lane is Lane.Part) {
             if (s.part(lane.index) == null) return
             if (!s.take.hasAudio) {
@@ -937,12 +954,19 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun beginRecording(track: Int) {
         recordingTrack = track
         sawRun = false
+        stopAsked = false
         takeShownBefore = _state.value.take
         _state.update { it.copy(recordingTrack = track) }
     }
 
     override fun onPlayPressed() {
         if (_state.value.exporting) return
+        // Like Play during the count-in: a recording on its way is stopped, not joined by playback.
+        if (RecordingStart.underWay(recordingTrack)) {
+            stopAsked = true
+            engine.stopTransport()
+            return
+        }
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
@@ -959,6 +983,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun setPlayFrom(seconds: Double) {
         val st = _state.value
         if (st.transport == Transport.Recording || st.transport == Transport.CountIn) return
+        if (RecordingStart.underWay(recordingTrack)) return
         // Snap to the nearest beat so playback starts in time with the click.
         val snapped = com.riffley.app.data.Timeline.snapToBeat(seconds, st.settings.bpm, st.take.seconds)
         _state.update { it.copy(playFromSeconds = snapped) }
@@ -972,14 +997,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Tapping the metronome starts or stops the click on its own. */
     override fun onMetronomePressed() {
         when (_state.value.transport) {
-            Transport.Idle -> engine.startClickOnly()
+            Transport.Idle -> if (!recordingUnderWay()) engine.startClickOnly()
             Transport.ClickOnly -> engine.stopTransport()
             else -> Unit
         }
     }
 
     override fun deleteTake() {
-        if (stillSaving(alsoAnalysing = false) || recoveryHeld(listOf(RecoveryHold.GUITAR))) return
+        if (recordingUnderWay() || stillSaving(alsoAnalysing = false)) return
+        if (recoveryHeld(listOf(RecoveryHold.GUITAR))) return
         val meta = chordMeta
         // The earlier backup (and the Undo steps relying on it) couldn't be left as it was.
         var backupDisplaced = false
@@ -1175,7 +1201,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (!stillSaving()) setOldCopiesAside()
             return
         }
-        if ((recover == null && undoSteps.isEmpty()) || stillSaving()) return
+        if ((recover == null && undoSteps.isEmpty()) || recordingUnderWay() || stillSaving()) return
         if (recover != null) {
             // Whatever the Undo history holds, a half-done change is put right first.
             restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList, chordFiles = recover.chords) {}
@@ -1414,7 +1440,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun addPart(sound: Sound): Int {
         val s = _state.value
-        if (s.transport != Transport.Idle) return -1
+        if (s.transport != Transport.Idle || RecordingStart.underWay(recordingTrack)) return -1
         if (!s.take.hasAudio) {
             _state.update { it.copy(message = "Record a guitar take first, then hum over it.") }
             return -1
@@ -1568,7 +1594,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteHum(part: Int) {
         val p = partState(part) ?: return
-        if (stillSaving() || recoveryHeld(listOf(part))) return
+        if (recordingUnderWay() || stillSaving()) return
+        if (recoveryHeld(listOf(part))) return
         // Set once the backup of this attempt replaced the earlier one, and if the delete failed.
         var backupReplaced = false
         var failure: PartDeleteFailed? = null
@@ -1919,9 +1946,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             // The recording ended without the poll ever seeing it run: the audio streams closed before
             // its count-in began, so the engine dropped it. Clear it up (nothing is written) so the
             // track it was for isn't left silent and no later stop commits against it.
-            val neverBegan = !sawRun
+            val sayIt = RecordingStart.sayDidNotStart(sawRun, stopAsked)
             commitTake()
-            if (neverBegan) _state.update { it.copy(message = "Recording didn't start because the audio changed. Tap Record again.") }
+            if (sayIt) _state.update { it.copy(message = "Recording didn't start because the audio changed. Tap Record again.") }
         }
         lastTransport = st.transport
 
@@ -2090,12 +2117,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Drag on the waveform: move the end to the nearest bar line. */
     override fun trimAt(seconds: Double) {
         val take = _state.value.take
-        if (!take.hasAudio || _state.value.transport == Transport.Recording) return
+        if (!take.hasAudio || _state.value.transport == Transport.Recording || RecordingStart.underWay(recordingTrack)) return
         val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
         changeCut(cut ?: -1L, auto = false)
     }
 
-    override fun undoTrim() = changeCut(-1L, auto = false)
+    override fun undoTrim() {
+        if (!recordingUnderWay()) changeCut(-1L, auto = false)
+    }
 
     /** Moves the cut, remembering where it was so Undo can put it back. */
     private fun changeCut(frames: Long, auto: Boolean) {
@@ -2519,6 +2548,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private fun startTapping() {
+        if (recordingUnderWay()) return // tapping would stop the recording
         engine.stopTransport()
         updateDrums { it.copy(tapping = true, auditioningId = null) }
         applyDrumsToEngine()
@@ -2563,6 +2593,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun auditionGroove(id: Int) {
         if (grooves.getOrNull(id) == null) return
+        if (recordingUnderWay()) return // a preview would stop the recording
         val st = _state.value
         if (st.drums.auditioningId == id && st.transport == Transport.Playing) {
             engine.stopTransport()
