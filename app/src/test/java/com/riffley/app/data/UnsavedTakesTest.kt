@@ -102,6 +102,7 @@ class UnsavedTakesTest {
         val ops = DiscardOps(
             loadWhole = { t, path -> read(path)?.let { takes[t] = it; true } ?: false },
             loadReferenceWhole = { t, path -> read(path)?.let { refs[t] = it; true } ?: false },
+            clearReference = { t -> refs.remove(t) },
             clear = { t -> takes.remove(t); refs.remove(t) },
         )
         /** A file counts as readable whole unless it says "damaged". */
@@ -160,12 +161,36 @@ class UnsavedTakesTest {
     }
 
     @Test
-    fun aDamagedReferenceIsReported() {
+    fun anUnreadableSavedBackingIsNeverReplacedByTheDiscardedOne() {
         val dir = tmp()
         val file = File(dir, "track3.wav").apply { writeText("humA") }
         val ref = File(dir, "track3_ref.wav").apply { writeText("damaged") }
         val e = Engine().apply { takes[hum0] = "humB"; refs[hum0] = "refB" }
         assertEquals(DiscardResult.DiscardedWithoutReference, UnsavedDiscard.run(hum0, file, ref, e.ops))
         assertEquals("humA", e.takes[hum0])
+        assertNull(e.refs[hum0]) // the discarded hum's backing is gone, not left with hum A
+        assertEquals("damaged", ref.readText()) // no file touched
+    }
+
+    @Test
+    fun aMissingSavedBackingLeavesNone() {
+        // A replacement hum whose saved hum has no backing file (an older idea, or one lost).
+        val dir = tmp()
+        val file = File(dir, "track3.wav").apply { writeText("humA") }
+        val e = Engine().apply { takes[hum0] = "humB"; refs[hum0] = "refB" }
+        assertEquals(DiscardResult.DiscardedWithoutReference, UnsavedDiscard.run(hum0, file, File(dir, "track3_ref.wav"), e.ops))
+        assertEquals("humA", e.takes[hum0])
+        assertNull(e.refs[hum0])
+    }
+
+    @Test
+    fun aDamagedSavedHumKeepsTheUnsavedHumAndItsBacking() {
+        val dir = tmp()
+        val file = File(dir, "track3.wav").apply { writeText("damaged") }
+        val ref = File(dir, "track3_ref.wav").apply { writeText("refA") }
+        val e = Engine().apply { takes[hum0] = "humB"; refs[hum0] = "refB" }
+        assertEquals(DiscardResult.NotDiscarded, UnsavedDiscard.run(hum0, file, ref, e.ops))
+        assertEquals("humB", e.takes[hum0])
+        assertEquals("refB", e.refs[hum0])
     }
 }

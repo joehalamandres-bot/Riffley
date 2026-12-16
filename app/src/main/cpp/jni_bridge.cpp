@@ -154,6 +154,12 @@ JNI_FN(jboolean, nativeSaveTake)(JNIEnv* env, jobject, jlong h, jint track, jstr
     return riffley::saveEngineTake(engine(h)->core(), track, toString(env, path));
 }
 
+// Drops what played under a hum (its take stays).
+JNI_FN(void, nativeClearReference)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return;
+    riffley::clearReference(engine(h)->core(), track);
+}
+
 // Loads a take (or, with reference, what played under it) only if all of it can be read.
 JNI_FN(jboolean, nativeLoadWhole)(JNIEnv* env, jobject, jlong h, jint track, jstring path, jboolean reference) {
     if (!validTrack(track)) return false;

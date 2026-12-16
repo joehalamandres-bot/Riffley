@@ -2165,6 +2165,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val ops = DiscardOps(
             loadWhole = { t, path -> engine.loadWhole(t, path) },
             loadReferenceWhole = { t, path -> engine.loadWhole(t, path, reference = true) },
+            clearReference = engine::clearReference,
             clear = engine::clearTrack,
         )
         save(

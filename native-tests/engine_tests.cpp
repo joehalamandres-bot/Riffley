@@ -408,6 +408,26 @@ static void testDiscardLoadsOnlyAWholeSavedTake() {
     CHECK(!loadWhole(h.core, -1, saved, false));
 }
 
+// Discarding a replacement hum whose saved backing can't be read: the
+// discarded hum's backing is dropped, and the saved hum (loaded whole) stays.
+static void testDiscardedHumBackingIsDropped() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(3000, 0.5f));  // the discarded hum's backing
+    clearReference(h.core, 2);
+    CHECK(h.core.track(2).referenceCopy().empty());
+    CHECK(h.core.track(2).lengthFrames() == 1000);
+    clearReference(h.core, -1);  // ignored
+    // A hum recorded afterwards captures its own backing again.
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    runPastCountInThenStop(h, 50);
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).replacedByRecording());
+    CHECK(!h.core.track(2).referenceCopy().empty());
+}
+
 static void testCancelledRecordingKeepsOldReference() {
     Harness h;
     h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
@@ -1781,6 +1801,7 @@ int main() {
     testRetrySavesAFirstEverTake();
     testRetryNeverWritesAnEmptyTake();
     testDiscardLoadsOnlyAWholeSavedTake();
+    testDiscardedHumBackingIsDropped();
     testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
