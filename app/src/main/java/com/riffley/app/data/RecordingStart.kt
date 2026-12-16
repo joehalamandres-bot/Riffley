@@ -17,4 +17,7 @@ object RecordingStart {
      */
     fun isOver(recordingTrack: Int, engineIdle: Boolean, engineArmedTrack: Int): Boolean =
         recordingTrack >= 0 && engineIdle && engineArmedTrack < 0
+
+    /** Reopening the audio streams (mic on or off) would drop a recording that is on its way: wait. */
+    fun mayReopenStreams(recordingTrack: Int): Boolean = recordingTrack < 0
 }

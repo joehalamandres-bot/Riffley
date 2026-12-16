@@ -32,4 +32,9 @@ class RecordingStartTest {
         assertFalse(RecordingStart.isOver(recordingTrack = -1, engineIdle = false, engineArmedTrack = 0))
     }
 
+    @Test
+    fun streamsWaitForARecordingOnItsWay() {
+        assertFalse(RecordingStart.mayReopenStreams(recordingTrack = 0))
+        assertTrue(RecordingStart.mayReopenStreams(recordingTrack = -1))
+    }
 }

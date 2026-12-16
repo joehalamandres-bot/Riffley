@@ -477,6 +477,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun syncMic() {
         val s = _state.value
         if (!s.engineReady || s.transport != Transport.Idle) return
+        // A recording on its way (Record pressed, count-in not yet seen) would be dropped by a reopen.
+        if (!RecordingStart.mayReopenStreams(recordingTrack)) return
         val want = wantMic(s)
         if (want == micOpen) return
         micOpen = want
@@ -548,7 +550,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
                     songStartFrame = continueFrom,
                 )
-                if (ok) beginRecording(GUITAR_TRACK)
+                if (ok) beginRecording(GUITAR_TRACK) else micNotReady()
             }
         }
     }
@@ -794,7 +796,18 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         } else {
             humRecordingPart = -1
             applyMutes()
+            micNotReady()
         }
+    }
+
+    /**
+     * Record was pressed but the engine couldn't start: the mic isn't open yet (it opens once a track is
+     * armed, a moment later) or it was lost. Say so, never nothing, and open it if it is wanted.
+     */
+    private fun micNotReady() {
+        _state.update { it.copy(message = "The mic isn't ready yet. Tap Record again in a moment.") }
+        micOpen = false // make syncMic look again, whatever it last asked for
+        syncMic()
     }
 
     /** The instrument track a hum is being recorded onto (kept silent), -1 if none. */
