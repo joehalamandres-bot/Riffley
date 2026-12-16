@@ -45,6 +45,11 @@ public:
     void setOutputLatencyFrames(int frames) { mOutputLatencyFrames.store(frames); }
     // Is an audio thread calling render()? If not, commands apply at once.
     void setAudioRunning(bool running);
+    // The audio thread has stopped for good (its streams are closed). A command
+    // it never took (Record, Play or Click pressed just before) is dropped
+    // rather than left to run when audio starts again, and the transport goes
+    // Idle; a recording in progress keeps what it captured, as with Stop.
+    void audioStopped();
 
     void setTempo(double bpm);
     double tempo() const { return mBpm.load(); }

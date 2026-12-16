@@ -110,8 +110,10 @@ void OboeEngine::closeStreams() {
         mIn->close();
         mIn.reset();
     }
-    // No audio thread now, so the core can be put back to Idle directly.
-    mCore.stop();
+    // No audio thread now, so the core can be put back to Idle directly. A
+    // command the audio thread never took is dropped here: it must not run
+    // when the streams reopen (headphones, mic on or off, app back in front).
+    mCore.audioStopped();
 }
 
 void OboeEngine::updateOutputLatency() {
