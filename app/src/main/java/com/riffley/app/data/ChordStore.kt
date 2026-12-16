@@ -117,6 +117,9 @@ class ChordStore(private val dir: File) {
     private val chromaFile = File(dir, "chords_chroma.txt")
     private val metaFile = File(dir, "chords_meta.txt")
 
+    /** Every file the chord chart, what it was learned from and the bass memory live in (what a backup holds). */
+    fun files(): List<File> = listOf(chartFile, detectedFile, chromaFile, metaFile)
+
     fun loadChart(): ChordChart? = chartFile.takeIf { it.exists() }?.let { ChordChart.decode(it.readText()) }
     fun saveChart(c: ChordChart?) = write(chartFile, c?.let(ChordChart::encode))
 

@@ -5,20 +5,27 @@ import java.io.IOException
 
 /**
  * Recovery backups that must stay as they are. Before anything that could leave a track (or the whole
- * arrangement) only partly changed, the backups of what it touches are *held*: a marker file is written
+ * arrangement) only partly changed, the backups of what it touches are *held*: the marker is written
  * first, while there is still room and nothing has been touched, and removed only once the change is whole
  * (or whole again after a rollback). If the marker can't be written the change doesn't start. If the app
  * closes or the change fails halfway, the marker is still there: nothing may replace those backups (Delete,
  * a new recording, a bar edit, a new track in the slot) until an Undo has brought everything back, and that
  * recovery is always on offer (see [heldKeys]), however much Undo history has come and gone since.
  *
- * Keys: [GUITAR] for the guitar take (its backup file and the cut kept with it), or an instrument track's
- * part index (its backup folder: audio, analysis and edited notes).
+ * The marker is ONE file listing every held key, replaced atomically. So a hold set can never be released
+ * halfway: a change to it either happens whole or not at all, and a failure always leaves *more* held, never
+ * less. A marker that can't be read holds everything that has a backup.
+ *
+ * Keys: [GUITAR] for the guitar take (its backup file and the cut kept with it), [CHORDS] for the chord files,
+ * or an instrument track's part index (its backup folder: audio, analysis and edited notes).
  */
-class RecoveryHold(private val dir: File, private val guitarBackup: File) {
+class RecoveryHold(private val dir: File, private val guitarBackup: File, private val parts: List<Int>) {
     companion object {
         const val GUITAR = -1
+        const val CHORDS = -2
     }
+
+    private val marker = File(dir, "recovery.incomplete")
 
     /** Part 0 keeps the folder the single melody track used. */
     private fun partName(part: Int) = if (part == 0) "hum_previous" else "hum_previous_p$part"
@@ -26,58 +33,81 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File) {
     /** Where instrument track [part]'s backup folder is. */
     fun backupDir(part: Int) = File(dir, partName(part))
 
-    private fun marker(key: Int) = File(dir, (if (key == GUITAR) "take_previous" else partName(key)) + ".incomplete")
+    /** Where the chord files of an arrangement edit are kept. */
+    fun chordsBackupDir() = File(dir, "chords_previous")
 
-    private fun backupPresent(key: Int) = if (key == GUITAR) guitarBackup.exists() else backupDir(key).exists()
+    private val everyKey get() = listOf(GUITAR, CHORDS) + parts
 
-    /**
-     * Holds [keys]. Throws (and holds none of them) if a marker can't be written: the caller must then not
-     * start the change, because it couldn't be recovered after the app closed.
-     */
-    fun begin(keys: Collection<Int>) {
-        val written = ArrayList<Int>()
-        try {
-            for (k in keys) {
-                marker(k).writeText("The backup is the complete copy until an Undo has put everything back.")
-                if (!marker(k).exists()) throw IOException("Couldn't write the recovery marker")
-                written += k
-            }
+    private fun backupPresent(key: Int) = when (key) {
+        GUITAR -> guitarBackup.exists()
+        CHORDS -> chordsBackupDir().exists()
+        else -> backupDir(key).exists()
+    }
+
+    /** The keys the marker lists (unreadable: every key). */
+    private fun listed(): Set<Int> {
+        if (!marker.exists()) return emptySet()
+        return try {
+            marker.readLines().filter { it.isNotBlank() }.map { it.trim().toInt() }.toSet()
         } catch (e: Exception) {
-            for (k in written) marker(k).delete()
-            throw if (e is IOException) e else IOException("Couldn't write the recovery marker", e)
+            everyKey.toSet()
         }
     }
 
-    /** Stops holding [keys]; returns the ones whose marker could not be removed (they stay held). */
-    fun release(keys: Collection<Int>): List<Int> = keys.filter { k ->
-        val m = marker(k)
-        m.exists() && !m.delete() && m.exists()
+    /** Replaces the marker with [keys] (or removes it when empty), whole or not at all. Throws on failure. */
+    private fun write(keys: Set<Int>) {
+        if (keys.isEmpty()) {
+            if (marker.exists() && !marker.delete() && marker.exists()) throw IOException("Couldn't remove the recovery marker")
+        } else {
+            SafeFiles.writeTextAtomically(marker, keys.sorted().joinToString("\n"))
+        }
     }
 
     /**
-     * Whether [key]'s backup is held. A marker whose backup is gone has nothing left to protect: it is
-     * cleared, so it can never block the operations that were legitimate.
+     * Holds [keys] (as well as whatever is held). Throws, changing nothing, if the marker can't be written: the
+     * caller must then not start the change, because it couldn't be recovered after the app closed.
      */
-    fun isHeld(key: Int): Boolean {
-        val m = marker(key)
-        if (!m.exists()) return false
-        if (backupPresent(key)) return true
-        m.delete()
-        return false
+    fun begin(keys: Collection<Int>) = write(listed() + keys)
+
+    /**
+     * Stops holding [keys], all of them or none. Returns the keys that are still held because the marker
+     * couldn't be changed (empty = released); nothing is ever half released.
+     */
+    fun release(keys: Collection<Int>): List<Int> {
+        val now = listed()
+        if (now.none { it in keys }) return emptyList()
+        return try {
+            write(now - keys.toSet())
+            emptyList()
+        } catch (e: Exception) {
+            keys.filter { it in now }
+        }
     }
+
+    /** The held keys that still have a backup. A key whose backup is gone has nothing left to protect: it is dropped. */
+    private fun live(): Set<Int> {
+        val listed = listed()
+        val live = listed.filter(::backupPresent).toSet()
+        if (live.size != listed.size) runCatching { write(live) } // best effort; stale keys never count as held either way
+        return live
+    }
+
+    fun isHeld(key: Int): Boolean = key in live()
 
     /** The held keys among [keys], in order. */
-    fun held(keys: Iterable<Int>): List<Int> = keys.filter(::isHeld)
+    fun held(keys: Iterable<Int>): List<Int> = live().let { l -> keys.filter { it in l } }
 
-    /** The guitar and the instrument tracks [parts] that are held: what Undo must recover. */
-    fun heldKeys(parts: Iterable<Int>): List<Int> = held(listOf(GUITAR) + parts)
+    /** Everything held: the guitar, the chords and the instrument tracks. What Undo must recover first. */
+    fun heldKeys(): List<Int> = held(everyKey)
 
     /**
-     * Runs [change] with [keys] held. If it can't be held, [change] never starts. A change that works releases them.
-     * One that throws is rolled back by [rollBack] (told what went wrong); only if that put everything back are they
-     * released, otherwise they stay held and the recovery stays on offer. Rethrows what [change] threw.
+     * Runs [change] with [keys] held. If they can't be held, [change] never starts. One that throws is rolled
+     * back by [rollBack] (told what went wrong); only if that put everything back are they released, otherwise
+     * they stay held and the recovery stays on offer. A change that works releases them, unless
+     * [releaseWhenDone] is false: then the caller releases them once everything that goes with the change is
+     * saved too (see [releaseOrThrow]). Rethrows what [change] threw.
      */
-    fun <T> guarded(keys: Collection<Int>, rollBack: (Exception) -> Boolean, change: () -> T): T {
+    fun <T> guarded(keys: Collection<Int>, rollBack: (Exception) -> Boolean, releaseWhenDone: Boolean = true, change: () -> T): T {
         begin(keys)
         val result = try {
             change()
@@ -85,22 +115,33 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File) {
             if (rollBack(e)) release(keys)
             throw e
         }
-        release(keys) // a marker that can't be removed only leaves a recovery on offer
+        if (releaseWhenDone) release(keys) // a marker that can't be changed only leaves a recovery on offer
         return result
     }
 
+    /** Releases [keys] once the change and everything saved with it is whole. Throws (they stay held) if it can't. */
+    fun releaseOrThrow(keys: Collection<Int>) {
+        if (release(keys).isNotEmpty()) throw IOException("Couldn't clear the recovery marker")
+    }
+
     /**
-     * A recovery worked: the holds go first (if one can't be removed nothing is dropped, so it can be
-     * tried again), then the backups they protected.
+     * A recovery worked: the holds go first (if they can't, nothing is dropped, so it can be tried again),
+     * then the backups they protected.
      */
     fun finishRecovery(keys: Collection<Int>, dropBackups: () -> Unit) {
-        val stuck = release(keys)
-        if (stuck.isNotEmpty()) throw IOException("Couldn't clear the recovery marker")
+        releaseOrThrow(keys)
         dropBackups()
     }
 
     /** Throws if [key]'s backup is held: the last line of defence for whatever would replace it. */
     fun requireFree(key: Int) {
-        if (isHeld(key)) throw IOException("The recovery copy of ${if (key == GUITAR) "the guitar take" else "track ${key + 1}"} is being kept")
+        if (isHeld(key)) {
+            val what = when (key) {
+                GUITAR -> "the guitar take"
+                CHORDS -> "the chords"
+                else -> "track ${key + 1}"
+            }
+            throw IOException("The recovery copy of $what is being kept")
+        }
     }
 }
