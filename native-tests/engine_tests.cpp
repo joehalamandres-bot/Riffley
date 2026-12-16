@@ -159,6 +159,78 @@ static void testEngineReportsWhetherTakeWasReplaced() {
 
 // What played while a hum was recorded is kept with it. A new recording that is
 // cancelled during the count-in must leave that reference alone.
+// RS01: a recording stopped before a single usable frame arrived (the latency
+// offset swallowed it) is a cancellation, not an empty new take (Joey, 16 Dec):
+// the old take, its cut and its reference stay, and the engine says "not replaced".
+static void runPastCountInThenStop(Harness& h, int extraBlocks) {
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + extraBlocks);  // count-in at 120 bpm, 4/4, 1 bar
+    h.core.setAudioRunning(false);
+    h.core.stop();
+}
+
+static void testStopInsideLatencyIsCancellation() {
+    for (bool hum : {false, true}) {
+        Harness h;
+        const int t = hum ? 2 : 0;
+        h.core.track(t).setTake(std::vector<float>(1000, 0.25f));
+        h.core.track(t).setPlayEnd(600);  // a cut
+        if (hum) h.core.track(t).setReference(std::vector<float>(1000, 0.7f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(t, 4800, 10, hum));  // 100 ms round trip
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 2);  // 2 blocks (384 frames) into the recording: all latency
+        CHECK(h.core.status().state == TransportState::Recording);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(!h.core.track(t).replacedByRecording());
+        h.core.track(t).compact();
+        CHECK(h.core.track(t).fullLengthFrames() == 1000);
+        CHECK(h.core.track(t).takeCopy().at(0) == 0.25f);  // (sampleAt fades into the cut)
+        CHECK(h.core.track(t).playEnd() == 600);
+        if (hum) {
+            const std::vector<float> ref = h.core.track(t).referenceCopy();
+            CHECK(ref.size() == 1000 && std::fabs(ref[0] - 0.7f) < 1e-6f);
+        }
+    }
+}
+
+// The first usable frame makes it a real take: replaced, and exactly what was captured.
+static void testFirstUsableFramesReplace() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 4800, 10));
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + 1);
+    int guard = 0;
+    while (h.core.status().recordedFrames == 0 && ++guard < 100) h.run(1);
+    const int64_t captured = h.core.status().recordedFrames;
+    CHECK(captured > 0 && captured <= kBlock);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    CHECK(h.core.track(0).replacedByRecording());
+    h.core.track(0).compact();
+    CHECK(h.core.track(0).fullLengthFrames() == captured);
+    CHECK(h.core.track(0).playEnd() == -1);  // a new take starts uncut
+}
+
+// Continue recording (from a later bar) with no usable frame keeps the whole old take.
+static void testContinueWithNoUsableFramesKeepsTake() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(96000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 4800, 10, false, -1, 96000));  // from bar 2
+    runPastCountInThenStop(h, 2);
+    CHECK(!h.core.track(0).replacedByRecording());
+    h.core.track(0).compact();
+    CHECK(h.core.track(0).fullLengthFrames() == 96000);
+    CHECK(h.core.track(0).sampleAt(95999) == 0.25f);
+}
+
 static void testCancelledRecordingKeepsOldReference() {
     Harness h;
     h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
@@ -1520,6 +1592,9 @@ int main() {
     testAudioStoppedEndsRunLikeStop();
     testEngineReportsWhetherTakeWasReplaced();
     testCancelledRecordingKeepsOldReference();
+    testStopInsideLatencyIsCancellation();
+    testFirstUsableFramesReplace();
+    testContinueWithNoUsableFramesKeepsTake();
     testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();

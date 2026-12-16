@@ -128,6 +128,15 @@ bool Track::write(const float* input, int numFrames) {
 
 void Track::finishRecording() {
     if (!mRecording.load(std::memory_order_relaxed)) return;
+    const Buffer& rec = mBuffers[1 - mActive.load(std::memory_order_relaxed)];
+    if (rec.length.load(std::memory_order_relaxed) <= rec.offset) {
+        // Stopped before a single usable frame arrived (the latency offset
+        // swallowed it all): nothing was performed, so this counts as a
+        // cancellation (Joey, 16 Dec). The old take, its cut and its
+        // reference stay exactly as they were, and nothing reports a new take.
+        cancelRecording();
+        return;
+    }
     mPlayEnd.store(-1, std::memory_order_relaxed);
     mActive.store(1 - mActive.load(std::memory_order_relaxed), std::memory_order_release);
     mReplaced.store(true, std::memory_order_release);
