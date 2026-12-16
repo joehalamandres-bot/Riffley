@@ -24,6 +24,12 @@ class PartFiles(
     val all: List<File>,
 )
 
+/** The earlier Undo backup (the take's file or its cut) was changed and could not be put back as it was. */
+class BackupDisplaced(message: String) : IOException(message)
+
+/** Deleting an instrument track failed; [restored]: it was put back from its backup (false: it wasn't, the backup is kept). */
+class PartDeleteFailed(cause: Exception, val restored: Boolean) : IOException(cause.message ?: "Couldn't delete the track", cause)
+
 /**
  * Putting an idea back from its backups (Undo, or a failed edit). Every step
  * is checked: a restore that didn't fully happen throws, so the caller can say
@@ -60,6 +66,51 @@ object Restoration {
         if (saveCut != null) requireSaved(saveCut(), "the cut")
         writeChords()
         dropBackups()
+    }
+
+    /**
+     * Deleting the guitar take: it is moved over [backup] in one step, so the take is gone and the
+     * backup holds it, or nothing changed at all. The cut kept with the backup is saved first and put
+     * back to [backupCutBefore] if the move fails, so the backup that was there before (and the Undo
+     * steps relying on it) stay whole whenever this throws an ordinary [IOException].
+     * A [BackupDisplaced] says the earlier backup's cut couldn't be put back: those steps can't be trusted.
+     */
+    fun moveIntoBackup(
+        file: File,
+        backup: File,
+        cutNow: Long,
+        backupCutBefore: Long,
+        saveBackupCut: (Long) -> Boolean,
+        rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) },
+    ) {
+        if (!saveBackupCut(cutNow)) {
+            // Nothing reached storage, so the earlier pair is as it was (this only puts the value in memory right).
+            saveBackupCut(backupCutBefore)
+            throw IOException("Couldn't save the cut of the take before")
+        }
+        val moved = try { rename(file, backup) } catch (e: IOException) { false }
+        if (!moved) {
+            if (!saveBackupCut(backupCutBefore)) throw BackupDisplaced("The backup's cut doesn't match its take any more")
+            throw IOException("Couldn't move ${file.name} aside")
+        }
+    }
+
+    /**
+     * Deleting an instrument track once its backup in [backupDir] is complete. Every removal is
+     * checked. If one fails, the track is put back from [backupDir] and [PartDeleteFailed] says
+     * whether that worked; the backup is kept either way.
+     */
+    fun deletePart(ops: TrackOps, part: PartFiles, backupDir: File, clearText: () -> Unit) {
+        try {
+            for ((slot, audio) in listOf(part.notesSlot to part.notesAudio, part.rawSlot to part.rawAudio)) {
+                ops.clear(slot)
+                remove(audio)
+            }
+            remove(part.reference)
+            clearText()
+        } catch (e: Exception) {
+            throw PartDeleteFailed(e, restored = runCatching { restorePart(ops, part, backupDir) }.isSuccess)
+        }
     }
 
     /** Deletes [file]; throws if it is still there. */
