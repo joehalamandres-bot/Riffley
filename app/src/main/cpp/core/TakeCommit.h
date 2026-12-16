@@ -34,4 +34,9 @@ bool saveEngineTake(EngineCore& core, int track, const std::string& path);
 // part of the saved one. Control thread; takes the control lock.
 bool loadWhole(EngineCore& core, int track, const std::string& path, bool reference);
 
+// Drops what played while `track` was recorded (its take stays): when a hum is
+// discarded and the saved hum's backing can't be put back, the discarded hum's
+// backing must not stay with the saved one. Control thread; takes the control lock.
+void clearReference(EngineCore& core, int track);
+
 }  // namespace riffley

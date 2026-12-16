@@ -42,4 +42,11 @@ bool loadWhole(EngineCore& core, int track, const std::string& path, bool refere
     return true;
 }
 
+void clearReference(EngineCore& core, int track) {
+    if (track < 0 || track >= kMaxTracks) return;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setReference(std::vector<float>());
+}
+
 }  // namespace riffley

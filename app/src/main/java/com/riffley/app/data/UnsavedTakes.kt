@@ -91,6 +91,8 @@ class DiscardOps(
     val loadWhole: (track: Int, path: String) -> Boolean,
     /** The same for what played under a hum. */
     val loadReferenceWhole: (track: Int, path: String) -> Boolean,
+    /** Drops what played under the hum on a track (its take stays). */
+    val clearReference: (track: Int) -> Unit,
     /** Empties an engine track (its take and reference). */
     val clear: (track: Int) -> Unit,
 )
@@ -100,26 +102,31 @@ enum class DiscardResult {
     Discarded,
     /** The saved recording couldn't be read completely: nothing changed, the unsaved one is still there. */
     NotDiscarded,
-    /** The saved hum is back, but not what played under it (that file couldn't be read). */
+    /**
+     * The saved hum is back, but what played under it couldn't be read (or was never saved):
+     * the discarded hum's backing was dropped rather than left with the saved one.
+     */
     DiscardedWithoutReference,
 }
 
 object UnsavedDiscard {
     /**
      * Puts the saved recording of engine track [track] back in the engine in place of the
-     * unsaved one: the take in [file] (and, for a hum, what played under it in [reference]),
-     * or nothing if there never was one (a first-ever take or hum). Touches no file. The
-     * unsaved recording is only let go once the saved one has been read completely.
+     * unsaved one: the take in [file] or nothing if there never was one (a first-ever take or
+     * hum). For a hum ([reference] not null) what played under the saved hum comes back with
+     * it; the backing captured with the discarded hum is never left with the saved one, so
+     * if the saved backing is missing or unreadable the track ends up with none. Touches no
+     * file. The unsaved recording is only let go once the saved one has been read completely.
      */
     fun run(track: Int, file: File, reference: File?, ops: DiscardOps): DiscardResult {
         if (!file.exists()) {
-            ops.clear(track)
+            ops.clear(track) // take and backing both go: there is nothing saved to go back to
             return DiscardResult.Discarded
         }
         if (!ops.loadWhole(track, file.absolutePath)) return DiscardResult.NotDiscarded
-        if (reference != null && reference.exists() && !ops.loadReferenceWhole(track, reference.absolutePath)) {
-            return DiscardResult.DiscardedWithoutReference
-        }
-        return DiscardResult.Discarded
+        if (reference == null) return DiscardResult.Discarded
+        if (reference.exists() && ops.loadReferenceWhole(track, reference.absolutePath)) return DiscardResult.Discarded
+        ops.clearReference(track)
+        return DiscardResult.DiscardedWithoutReference
     }
 }
