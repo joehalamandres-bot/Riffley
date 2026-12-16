@@ -193,4 +193,155 @@ class UnsavedTakesTest {
         assertEquals("humB", e.takes[hum0])
         assertEquals("refB", e.refs[hum0])
     }
+
+    // ---- an unsaved hum keeps its track (#63 review, correction 1) ----
+
+    @Test
+    fun anUnsavedFirstHumKeepsItsTrackAndSlot() {
+        // Track 2 was added for this hum: nothing of it was ever saved (no notes, no analysis).
+        val u = UnsavedTakes().withFailed(hum2)
+        assertTrue(u.reserves(2))
+        assertFalse(u.mayRemovePart(2)) // not removable as an empty track, nor dropped by an Undo
+        assertTrue(u.mayRemovePart(0))
+        // A new track never gets slot 2, even if the track list lost it.
+        assertEquals(setOf(0, 1, 2), u.slotsInUse(listOf(0, 1)))
+        assertEquals(3, Parts.freeIndex(u.slotsInUse(listOf(0, 1))))
+        assertEquals(2, Parts.freeIndex(UnsavedTakes().slotsInUse(listOf(0, 1))))
+    }
+
+    @Test
+    fun saveOrDiscardReleasesTheTrack() {
+        val u = UnsavedTakes().withFailed(hum2)
+        val released = u.without(hum2)
+        assertTrue(released.mayRemovePart(2))
+        assertTrue(released.mayDeletePart(2))
+        assertTrue(released.mayRecord())
+        assertEquals(2, Parts.freeIndex(released.slotsInUse(listOf(0, 1))))
+    }
+
+    // ---- a hum's whole life after a failed save ----
+
+    /** One instrument track's files and what the engine holds for it. */
+    private inner class HumTrack(dir: File, savedHum: String?, savedRef: String?) {
+        val file = File(dir, "track3.wav").apply { if (savedHum != null) writeText(savedHum) }
+        val ref = File(dir, "track3_ref.wav").apply { if (savedRef != null) writeText(savedRef) }
+        val backup = File(dir, "track0_previous.wav")
+        val engine = Engine().apply {
+            if (savedHum != null) takes[hum0] = savedHum
+            if (savedRef != null) refs[hum0] = savedRef
+        }
+        var full = false
+        var unsaved = UnsavedTakes()
+
+        private fun ops(alwaysWrite: Boolean, replaced: Boolean) = object : TakeSaveOps {
+            override fun backUpTake() {}
+            override fun backUpHum() { if (full) throw java.io.IOException("full") }
+            override fun commit(path: String): Boolean {
+                if (!replaced && !alwaysWrite) return true
+                if (full) return false
+                File(path).writeText(engine.takes.getValue(hum0))
+                return true
+            }
+            override fun splice(backupPath: String, from: Long, outPath: String) = false
+            override fun length(): Long = (engine.takes[hum0] ?: "").length.toLong()
+            override fun saveReference(path: String): Boolean {
+                if (full) return false
+                File(path).writeText(engine.refs.getValue(hum0))
+                return true
+            }
+            override fun showSaved(file: File) = false
+        }
+
+        /** A new hum is recorded and its save is attempted. */
+        fun record(hum: String, backing: String) {
+            engine.takes[hum0] = hum
+            engine.refs[hum0] = backing
+            try {
+                TakeSave.run(TakePlan.of(true, guitar = false, part = 0, continueFrom = 0), file, backup, ref, 0, ops(false, true), TakeSaveTrouble())
+            } catch (e: java.io.IOException) {
+                unsaved = unsaved.withFailed(hum0)
+            }
+        }
+
+        /** Save, while it is unsaved. */
+        fun retry(): Boolean = try {
+            TakeSave.run(TakePlan.of(true, guitar = false, part = 0, continueFrom = 0), file, backup, ref, 0, ops(true, true), TakeSaveTrouble())
+            unsaved = unsaved.without(hum0)
+            true
+        } catch (e: java.io.IOException) {
+            false
+        }
+
+        fun discard(): DiscardResult = UnsavedDiscard.run(hum0, file, ref, engine.ops).also {
+            if (it != DiscardResult.NotDiscarded) unsaved = unsaved.without(hum0)
+        }
+    }
+
+    @Test
+    fun firstHumFailedSaveRetriedThenSaved() {
+        val t = HumTrack(tmp(), savedHum = null, savedRef = null)
+        t.full = true
+        t.record("humB", "refB")
+        assertTrue(t.unsaved.reserves(0))
+        assertFalse(t.file.exists())
+        // Save while still full: nothing changes, the hum stays reserved and in the engine.
+        assertFalse(t.retry())
+        assertTrue(t.unsaved.reserves(0))
+        assertEquals("humB", t.engine.takes[hum0])
+        // Space freed: Save writes the hum and its backing, and lets the track go.
+        t.full = false
+        assertTrue(t.retry())
+        assertFalse(t.unsaved.any)
+        assertEquals("humB", t.file.readText())
+        assertEquals("refB", t.ref.readText())
+        // Recording carries on as normal.
+        t.record("humC", "refC")
+        assertFalse(t.unsaved.any)
+        assertEquals("humC", t.file.readText())
+        assertEquals("refC", t.ref.readText())
+    }
+
+    @Test
+    fun firstHumDiscardedLeavesAnEmptyTrackThatCanGo() {
+        val t = HumTrack(tmp(), savedHum = null, savedRef = null)
+        t.full = true
+        t.record("humB", "refB")
+        assertEquals(DiscardResult.Discarded, t.discard())
+        assertNull(t.engine.takes[hum0])
+        assertNull(t.engine.refs[hum0])
+        assertTrue(t.unsaved.mayRemovePart(0))
+        // A new hum afterwards saves as usual once there is space.
+        t.full = false
+        t.record("humC", "refC")
+        assertEquals("humC", t.file.readText())
+        assertEquals("refC", t.ref.readText())
+    }
+
+    @Test
+    fun replacementHumDiscardedBringsBackItsOwnBacking() {
+        val t = HumTrack(tmp(), savedHum = "humA", savedRef = "refA")
+        t.full = true
+        t.record("humB", "refB")
+        assertEquals("humA", t.file.readText())
+        assertEquals("refA", t.ref.readText()) // the failed save never reached the backing
+        assertFalse(t.retry())
+        assertEquals(DiscardResult.Discarded, t.discard())
+        assertEquals("humA", t.engine.takes[hum0])
+        assertEquals("refA", t.engine.refs[hum0])
+        assertFalse(t.unsaved.any)
+        t.full = false
+        t.record("humC", "refC")
+        assertEquals("humC", t.file.readText())
+        assertEquals("refC", t.ref.readText())
+    }
+
+    @Test
+    fun replacementHumWithUnreadableBackingDiscardsWithoutIt() {
+        val t = HumTrack(tmp(), savedHum = "humA", savedRef = "damaged")
+        t.full = true
+        t.record("humB", "refB")
+        assertEquals(DiscardResult.DiscardedWithoutReference, t.discard())
+        assertEquals("humA", t.engine.takes[hum0])
+        assertNull(t.engine.refs[hum0])
+    }
 }
