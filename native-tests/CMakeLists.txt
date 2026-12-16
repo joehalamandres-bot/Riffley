@@ -14,6 +14,7 @@ add_executable(engine_tests
         ${SRC}/core/EngineCore.cpp
         ${SRC}/core/Metronome.cpp
         ${SRC}/core/Track.cpp
+        ${SRC}/core/TakeCommit.cpp
         ${SRC}/core/Synth.cpp
         ${SRC}/core/Sampler.cpp
         ${SRC}/core/Drums.cpp
@@ -26,6 +27,16 @@ target_include_directories(engine_tests PRIVATE ${SRC})
 target_compile_options(engine_tests PRIVATE -Wall -Wextra -Werror)
 find_package(Threads REQUIRED)
 target_link_libraries(engine_tests Threads::Threads)
+
+# -DRIFFLEY_SANITIZE=ON: AddressSanitizer + UndefinedBehaviorSanitizer, so a
+# test fails on memory written out of bounds or freed too early, which a normal
+# build may get away with silently (CI runs both).
+option(RIFFLEY_SANITIZE "Build engine_tests with ASan and UBSan" OFF)
+if(RIFFLEY_SANITIZE)
+  set(RIFFLEY_SAN_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  target_compile_options(engine_tests PRIVATE ${RIFFLEY_SAN_FLAGS})
+  target_link_options(engine_tests PRIVATE ${RIFFLEY_SAN_FLAGS})
+endif()
 
 # Command-line chord detector for the benchmarks in tools/chords.
 add_executable(chord_bench

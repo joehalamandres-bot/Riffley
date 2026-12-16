@@ -14,6 +14,7 @@
 #include "core/HumAnalyzer.h"
 #include "core/Synth.h"
 #include "core/Tuner.h"
+#include "core/TakeCommit.h"
 #include "core/WavFile.h"
 #include <random>
 
@@ -117,6 +118,511 @@ static void testCancelDuringCountInKeepsOldTake() {
     h.core.track(0).compact();
     CHECK(h.core.track(0).lengthFrames() == 1000);
     CHECK(h.core.track(0).sampleAt(10) == 0.25f);
+}
+
+// The app learns that a take was replaced by asking the engine, not by seeing
+// the Recording state in a 16 ms poll: a Stop right after the count-in must
+// still count as a recording (so the old take is backed up and Undo works).
+static void testEngineReportsWhetherTakeWasReplaced() {
+    {
+        Harness h;  // cancelled during the count-in: the old take stays, nothing replaced
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(10);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(!h.core.track(0).replacedByRecording());
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+    }
+    {
+        Harness h;  // stopped one block into the recording: the take is replaced
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);  // 96000 frames at 120 bpm, 4/4
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 2);
+        CHECK(h.core.status().state == TransportState::Recording);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(h.core.track(0).replacedByRecording());
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() != 1000);
+        // A new recording starts with the answer reset.
+        CHECK(h.core.startRecording(0, 0, 10));
+        CHECK(!h.core.track(0).replacedByRecording());
+    }
+}
+
+// What played while a hum was recorded is kept with it. A new recording that is
+// cancelled during the count-in must leave that reference alone.
+// RS01: a recording stopped before a single usable frame arrived (the latency
+// offset swallowed it) is a cancellation, not an empty new take (Joey, 16 Dec):
+// the old take, its cut and its reference stay, and the engine says "not replaced".
+static void runPastCountInThenStop(Harness& h, int extraBlocks) {
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + extraBlocks);  // count-in at 120 bpm, 4/4, 1 bar
+    h.core.setAudioRunning(false);
+    h.core.stop();
+}
+
+static void testStopInsideLatencyIsCancellation() {
+    for (bool hum : {false, true}) {
+        Harness h;
+        const int t = hum ? 2 : 0;
+        h.core.track(t).setTake(std::vector<float>(1000, 0.25f));
+        h.core.track(t).setPlayEnd(600);  // a cut
+        if (hum) h.core.track(t).setReference(std::vector<float>(1000, 0.7f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(t, 4800, 10, hum));  // 100 ms round trip
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 2);  // 2 blocks (384 frames) into the recording: all latency
+        CHECK(h.core.status().state == TransportState::Recording);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        CHECK(!h.core.track(t).replacedByRecording());
+        h.core.track(t).compact();
+        CHECK(h.core.track(t).fullLengthFrames() == 1000);
+        CHECK(h.core.track(t).takeCopy().at(0) == 0.25f);  // (sampleAt fades into the cut)
+        CHECK(h.core.track(t).playEnd() == 600);
+        if (hum) {
+            const std::vector<float> ref = h.core.track(t).referenceCopy();
+            CHECK(ref.size() == 1000 && std::fabs(ref[0] - 0.7f) < 1e-6f);
+        }
+    }
+}
+
+// The first usable frame makes it a real take: replaced, and exactly what was captured.
+static void testFirstUsableFramesReplace() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 4800, 10));
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + 1);
+    int guard = 0;
+    while (h.core.status().recordedFrames == 0 && ++guard < 100) h.run(1);
+    const int64_t captured = h.core.status().recordedFrames;
+    CHECK(captured > 0 && captured <= kBlock);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    CHECK(h.core.track(0).replacedByRecording());
+    h.core.track(0).compact();
+    CHECK(h.core.track(0).fullLengthFrames() == captured);
+    CHECK(h.core.track(0).playEnd() == -1);  // a new take starts uncut
+}
+
+// Continue recording (from a later bar) with no usable frame keeps the whole old take.
+static void testContinueWithNoUsableFramesKeepsTake() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(96000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 4800, 10, false, -1, 96000));  // from bar 2
+    runPastCountInThenStop(h, 2);
+    CHECK(!h.core.track(0).replacedByRecording());
+    h.core.track(0).compact();
+    CHECK(h.core.track(0).fullLengthFrames() == 96000);
+    CHECK(h.core.track(0).sampleAt(95999) == 0.25f);
+}
+
+// RS02: committing a recording that didn't replace the take writes nothing,
+// whatever the engine holds. Engine-only performances (a take whose save failed,
+// so the engine holds B while the disk holds A) must never reach the file through
+// a later cancelled recording, and an emptied slot must never delete the file.
+static std::string tmpPath(const char* name) {
+    return std::string("/tmp/riffley_native_test_") + name + ".wav";
+}
+
+static std::vector<float> readBack(const std::string& path) {
+    std::vector<float> v;
+    if (!readWavMono(path, kRate, v)) v.clear();
+    return v;
+}
+
+static void cancelInCountIn(Harness& h, int track) {
+    CHECK(h.core.startRecording(track, 0, 10));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+}
+
+static void testCancelledCommitLeavesSavedTakeAlone() {
+    const std::string path = tmpPath("cancel_b_over_a");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));  // take A on disk
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(24000, 0.5f));  // B: only in the engine (its save failed)
+    cancelInCountIn(h, 0);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    const std::vector<float> disk = readBack(path);
+    CHECK(disk.size() == 48000 && !disk.empty() && disk[0] == 0.25f);  // still A
+    CHECK(h.core.track(0).fullLengthFrames() == 24000);                // the engine still has B
+    std::remove(path.c_str());
+}
+
+static void testCancelledCommitNeverEmptiesTheFile() {
+    const std::string path = tmpPath("cancel_empty_slot");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(1).clear();  // the slot was emptied (its file couldn't be read back)
+    cancelInCountIn(h, 1);
+    CHECK(commitTake(h.core, 1, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    std::remove(path.c_str());
+}
+
+static void testZeroUsableFramesCommitLeavesSavedTakeAlone() {
+    const std::string path = tmpPath("zero_frames");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    CHECK(h.core.startRecording(0, 4800, 10));
+    runPastCountInThenStop(h, 2);  // inside the latency window
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    CHECK(h.core.track(0).fullLengthFrames() == 48000);
+    std::remove(path.c_str());
+}
+
+static void testNewTakeCommitSavesIt() {
+    const std::string path = tmpPath("new_take");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Saved);
+    const std::vector<float> disk = readBack(path);
+    CHECK(!disk.empty() && static_cast<int64_t>(disk.size()) == h.core.track(0).fullLengthFrames());
+    CHECK(!disk.empty() && disk[0] != 0.25f);  // the input (0.0 except the impulse), not A
+    // Committing again (no new recording since) still writes the same take: it is the take now.
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Saved);
+    std::remove(path.c_str());
+}
+
+static void testNewTakeCommitFailureLeavesFileAndKeepsTake() {
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    CHECK(h.core.track(0).fullLengthFrames() > 0);  // the new take is still in the engine
+    CHECK(commitTake(h.core, -1, tmpPath("bad_track")) == CommitResult::Failed);
+}
+
+// ---- a new take whose save failed: Save tries again, Discard goes back (#60 review, finding 2) ----
+
+// A new take B whose first save failed (storage full) is written by the retry,
+// replacing the saved take A: the engine still holds B, whatever a later commit says.
+static void testRetrySavesAnEngineOnlyTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_take");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));  // A, saved
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    const int64_t b = h.core.track(0).lengthFrames();
+    CHECK(b > 0 && b != 48000);
+    CHECK(readBack(path).size() == 48000);  // A is still the saved take
+    // A cancelled count-in in between changes neither (RS02).
+    cancelInCountIn(h, 0);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    // Save again: B reaches the disk.
+    CHECK(saveEngineTake(h.core, 0, path));
+    CHECK(static_cast<int64_t>(readBack(path).size()) == b);
+}
+
+// The first take ever: nothing on disk, the save failed, the retry writes it.
+static void testRetrySavesAFirstEverTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_first");
+    std::remove(path.c_str());
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    const int64_t b = h.core.track(0).lengthFrames();
+    CHECK(b > 0);
+    // A retry that fails too keeps the take in the engine.
+    CHECK(!saveEngineTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav"));
+    CHECK(h.core.track(0).lengthFrames() == b);
+    CHECK(saveEngineTake(h.core, 0, path));
+    CHECK(static_cast<int64_t>(readBack(path).size()) == b);
+}
+
+// An empty slot is never written over a saved take.
+static void testRetryNeverWritesAnEmptyTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_empty");
+    CHECK(writeWavMono(path, std::vector<float>(1000, 0.25f), kRate));
+    CHECK(!saveEngineTake(h.core, 0, path));
+    CHECK(readBack(path).size() == 1000);
+    CHECK(!saveEngineTake(h.core, -1, path));
+}
+
+// Discard puts the saved take back only if all of it can be read; otherwise
+// the unsaved take stays in the engine (it must never become part of A).
+static void testDiscardLoadsOnlyAWholeSavedTake() {
+    namespace fs = std::filesystem;
+    Harness h;
+    const std::string saved = tmpPath("discard_saved");
+    CHECK(writeWavMono(saved, std::vector<float>(1000, 0.25f), kRate));
+    const std::string cut = tmpPath("discard_cut");
+    std::remove(cut.c_str());
+    fs::copy_file(saved, cut);
+    fs::resize_file(cut, fs::file_size(cut) - 400);
+    h.core.track(0).setTake(std::vector<float>(3000, 0.5f));  // B, only in the engine
+    CHECK(!loadWhole(h.core, 0, cut, false));
+    CHECK(h.core.track(0).lengthFrames() == 3000);
+    CHECK(!loadWhole(h.core, 0, tmpPath("discard_missing_file"), false));
+    CHECK(h.core.track(0).lengthFrames() == 3000);
+    CHECK(loadWhole(h.core, 0, saved, false));
+    CHECK(h.core.track(0).lengthFrames() == 1000);
+    CHECK(h.core.track(0).playEnd() == -1);  // the saved cut is applied by the app afterwards
+    // What played under a hum, the same way.
+    h.core.track(2).setReference(std::vector<float>(3000, 0.5f));
+    CHECK(!loadWhole(h.core, 2, cut, true));
+    CHECK(h.core.track(2).referenceCopy().size() == 3000);
+    CHECK(loadWhole(h.core, 2, saved, true));
+    CHECK(h.core.track(2).referenceCopy().size() == 1000);
+    CHECK(!loadWhole(h.core, -1, saved, false));
+}
+
+// Discarding a replacement hum whose saved backing can't be read: the
+// discarded hum's backing is dropped, and the saved hum (loaded whole) stays.
+static void testDiscardedHumBackingIsDropped() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(3000, 0.5f));  // the discarded hum's backing
+    clearReference(h.core, 2);
+    CHECK(h.core.track(2).referenceCopy().empty());
+    CHECK(h.core.track(2).lengthFrames() == 1000);
+    clearReference(h.core, -1);  // ignored
+    // A hum recorded afterwards captures its own backing again.
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    runPastCountInThenStop(h, 50);
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).replacedByRecording());
+    CHECK(!h.core.track(2).referenceCopy().empty());
+}
+
+static void testCancelledRecordingKeepsOldReference() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(1000, 0.7f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(2).compact();
+    const std::vector<float> ref = h.core.track(2).referenceCopy();
+    CHECK(ref.size() == 1000);
+    CHECK(!ref.empty() && std::fabs(ref[0] - 0.7f) < 1e-6f);
+    CHECK(h.core.track(2).lengthFrames() == 1000);
+
+    // Asking twice in a row (a second Record before the first finished) still keeps the old one.
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.stop();
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).referenceCopy().size() == 1000);
+}
+
+// A recording that does get going replaces the reference with its own.
+static void testFinishedRecordingReplacesReference() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(1000, 0.7f));
+    h.core.setCountInBars(0);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).referenceCopy().size() == static_cast<size_t>(10 * kBlock));
+}
+
+// --- Audio streams closing and reopening (OboeEngine::closeStreams / openStreams) ---
+// Record, Play or Click only post a command; the audio thread takes it on its
+// next callback. If the streams close first (headphones in or out, the mic
+// opening or closing, the app going to the background), that command must not
+// run when they reopen: the run it belonged to is over, and its armed track is
+// gone. These tests post with "audio running" but no callback, which is what
+// the engine sees in that moment. (Each start waits ~1 s for a callback that
+// never comes, as the real engine would.)
+
+static float peakOf(const std::vector<float>& v) {
+    float p = 0.0f;
+    for (float x : v) p = std::max(p, std::fabs(x));
+    return p;
+}
+
+static void testPendingRecordDroppedWhenAudioStops() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);  // 96000 frames
+    h.core.setAudioRunning(true);  // streams open...
+    CHECK(h.core.startRecording(0, 0, 10));  // ...Record pressed: CountIn posted, not taken yet
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().armedTrack == 0);
+    h.core.audioStopped();  // ...the streams close before the next callback
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().armedTrack == -1);
+    h.core.setAudioRunning(true);  // reopened
+    h.run(1);
+    CHECK(h.core.status().state == TransportState::Idle);  // no count-in started by itself
+    CHECK(peakOf(h.lastOut) == 0.0f);                      // and no count-in click
+    h.run(96000 / kBlock + 50);  // well past where the count-in would have ended
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().recordedFrames == 0);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    Track& t = h.core.track(0);
+    t.compact();
+    CHECK(t.lengthFrames() == 1000);  // the old take is untouched
+    CHECK(t.sampleAt(0) == 0.25f && t.sampleAt(999) == 0.25f);
+}
+
+static void testPendingPlayAndClickDroppedWhenAudioStops() {
+    for (int which = 0; which < 2; ++which) {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+        h.core.setAudioRunning(true);
+        CHECK(which == 0 ? h.core.startPlayback(0) : h.core.startClickOnly());
+        h.core.audioStopped();
+        h.core.setAudioRunning(true);
+        h.run(20);
+        CHECK(h.core.status().state == TransportState::Idle);  // nothing starts by itself on reopen
+        CHECK(peakOf(h.lastOut) == 0.0f);
+        h.core.setAudioRunning(false);
+    }
+}
+
+// The old shutdown order (Stop applied directly, the pending command left in
+// place) must not record onto a track that isn't armed any more: before the
+// fix this wrote outside the engine's track list when the count-in ended.
+static void testStaleCountInWithoutArmedTrackIsRefused() {
+    for (int countInBars : {1, 0}) {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(countInBars);
+        h.core.setAudioRunning(true);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(false);
+        h.core.stop();  // Idle and nothing armed, but CountIn still pending
+        CHECK(h.core.status().armedTrack == -1);
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 50);
+        CHECK(h.core.status().state == TransportState::Idle);
+        CHECK(h.core.status().armedTrack == -1);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+        CHECK(h.core.track(0).sampleAt(500) == 0.25f);
+    }
+}
+
+// After a dropped command and a reopen, the next Record works as always and
+// keeps its timing.
+static void testRecordingAfterReopenIsNormal() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setAudioRunning(true);
+    CHECK(h.core.startRecording(0, 0, 10));
+    h.core.audioStopped();
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);  // (a callback-free start, as in the other tests)
+
+    const int64_t latency = 4800;
+    const int64_t countIn = 96000;
+    CHECK(h.core.startRecording(0, latency, 10));
+    CHECK(h.core.status().state == TransportState::CountIn);
+    CHECK(h.core.status().armedTrack == 0);
+    h.impulseAt = h.inputFrame + countIn + latency + 24000;  // on beat 2 of the song
+    h.core.setAudioRunning(true);
+    h.run(countIn / kBlock + 2);
+    CHECK(h.core.status().state == TransportState::Recording);
+    h.run(200);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    Track& t = h.core.track(0);
+    t.compact();
+    std::vector<float> take = t.takeCopy();
+    int64_t found = -1;
+    for (size_t i = 0; i < take.size(); ++i) {
+        if (take[i] > 0.5f) { found = static_cast<int64_t>(i); break; }
+    }
+    CHECK(found == 24000);
+    CHECK(t.sampleAt(0) != 0.25f);  // the new take replaced the old one
+}
+
+// Closing the streams still behaves like Stop: a recording keeps what it
+// captured, and a count-in that was running is cancelled (old take kept).
+static void testAudioStoppedEndsRunLikeStop() {
+    {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 100);
+        CHECK(h.core.status().state == TransportState::Recording);
+        const int64_t captured = h.core.status().recordedFrames;
+        CHECK(captured > 0);
+        h.core.audioStopped();
+        CHECK(h.core.status().state == TransportState::Idle);
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == captured);
+    }
+    {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(10);
+        CHECK(h.core.status().state == TransportState::CountIn);
+        h.core.audioStopped();
+        CHECK(h.core.status().state == TransportState::Idle);
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+        CHECK(h.core.track(0).sampleAt(10) == 0.25f);
+    }
 }
 
 static void testPlaybackPlaysTakeAndStopsAtEnd() {
@@ -1276,6 +1782,27 @@ int main() {
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();
     testCancelDuringCountInKeepsOldTake();
+    testPendingRecordDroppedWhenAudioStops();
+    testPendingPlayAndClickDroppedWhenAudioStops();
+    testStaleCountInWithoutArmedTrackIsRefused();
+    testRecordingAfterReopenIsNormal();
+    testAudioStoppedEndsRunLikeStop();
+    testEngineReportsWhetherTakeWasReplaced();
+    testCancelledRecordingKeepsOldReference();
+    testStopInsideLatencyIsCancellation();
+    testFirstUsableFramesReplace();
+    testContinueWithNoUsableFramesKeepsTake();
+    testCancelledCommitLeavesSavedTakeAlone();
+    testCancelledCommitNeverEmptiesTheFile();
+    testZeroUsableFramesCommitLeavesSavedTakeAlone();
+    testNewTakeCommitSavesIt();
+    testNewTakeCommitFailureLeavesFileAndKeepsTake();
+    testRetrySavesAnEngineOnlyTake();
+    testRetrySavesAFirstEverTake();
+    testRetryNeverWritesAnEmptyTake();
+    testDiscardLoadsOnlyAWholeSavedTake();
+    testDiscardedHumBackingIsDropped();
+    testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
     testWavRoundTrip();

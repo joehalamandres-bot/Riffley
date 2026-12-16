@@ -11,6 +11,7 @@
 #include "OboeEngine.h"
 #include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
+#include "core/TakeCommit.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
 
@@ -114,6 +115,13 @@ JNI_FN(void, nativeGetStatus)(JNIEnv* env, jobject, jlong h, jdoubleArray out) {
     env->SetDoubleArrayRegion(out, 0, n, values);
 }
 
+// True once the last recording on `track` really replaced its take (it got past
+// the count-in); false when it was cancelled during the count-in.
+JNI_FN(jboolean, nativeTakeReplaced)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return false;
+    return engine(h)->core().track(track).replacedByRecording();
+}
+
 JNI_FN(jlong, nativeTrackLength)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return 0;
     return engine(h)->core().track(track).lengthFrames();
@@ -135,12 +143,27 @@ JNI_FN(jint, nativeGetPeaks)(JNIEnv* env, jobject, jlong h, jint track, jlong fr
 // spare buffer and writes the take to `path`.
 JNI_FN(jboolean, nativeCommitTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
     if (!validTrack(track)) return false;
-    EngineCore& core = engine(h)->core();
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    riffley::Track& t = core.track(track);
-    t.compact();
-    return riffley::writeWavMono(toString(env, path), t.takeCopy(), core.sampleRate());
+    // Writes only a take that a recording really replaced (see core/TakeCommit.h);
+    // a cancelled one leaves the file alone and counts as done.
+    return riffley::commitTake(engine(h)->core(), track, toString(env, path)) != riffley::CommitResult::Failed;
+}
+
+// Retry of a failed save: writes the take the engine holds, replaced just now or not.
+JNI_FN(jboolean, nativeSaveTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    return riffley::saveEngineTake(engine(h)->core(), track, toString(env, path));
+}
+
+// Drops what played under a hum (its take stays).
+JNI_FN(void, nativeClearReference)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return;
+    riffley::clearReference(engine(h)->core(), track);
+}
+
+// Loads a take (or, with reference, what played under it) only if all of it can be read.
+JNI_FN(jboolean, nativeLoadWhole)(JNIEnv* env, jobject, jlong h, jint track, jstring path, jboolean reference) {
+    if (!validTrack(track)) return false;
+    return riffley::loadWhole(engine(h)->core(), track, toString(env, path), reference);
 }
 
 namespace {
