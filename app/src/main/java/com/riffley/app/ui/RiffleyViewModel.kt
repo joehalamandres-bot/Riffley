@@ -52,6 +52,7 @@ import com.riffley.app.data.EditRecovery
 import com.riffley.app.data.BackupDisplaced
 import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
+import com.riffley.app.data.CombinedGuards
 import com.riffley.app.data.MusicEdits
 import com.riffley.app.data.RecordingStart
 import com.riffley.app.data.RecoveryHold
@@ -1207,11 +1208,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // A take or edit still on its way to disk would race the restore of the same files.
         val recover = recoveryStep()
         if (recover == null && files.recovery.unverified()) {
-            if (!stillSaving()) setOldCopiesAside()
+            if (!recordingUnderWay() && !stillSaving()) setOldCopiesAside() // restores nothing: no recording is touched
             return
         }
         if ((recover == null && undoSteps.isEmpty()) || recordingUnderWay() || stillSaving()) return
         if (recover != null) {
+            // A recovery puts saved copies back over the guitar and tracks: never over a recording only the engine holds.
+            if (unsavedBlocks(CombinedGuards.mayRecover(unsaved, files.recovery.restorableKeys()))) return
             // Whatever the Undo history holds, a half-done change is put right first.
             restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList, chordFiles = recover.chords) {}
             return
@@ -1469,7 +1472,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val s = _state.value
         // A slot whose recovery backup is held is not free, even if its track is gone from the list; nor is a
         // track holding an unsaved hum, even if nothing of it was ever saved.
-        val part = Parts.freeIndex(unsaved.slotsInUse(s.parts.map { it.index } + files.recovery.held(Slots.parts)))
+        val part = Parts.freeIndex(CombinedGuards.slotsInUse(unsaved, s.parts.map { it.index }, files.recovery))
         if (part < 0) {
             _state.update { it.copy(message = "That's the most instrument tracks an idea can have ($MAX_PARTS).") }
             return null
@@ -2022,6 +2025,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 } else if (trouble.continueFailed) {
                     "Couldn't add the new bars: the take before them can't be read completely. It was left untouched on the phone, and the new bars weren't kept."
                 } else if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
+                else if (files.recovery.unverified()) UNVERIFIED_MESSAGE // its backup can't be made while every old copy is kept
                 else NOT_SAVED
             },
             onError = {
@@ -2128,6 +2132,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 },
                 failText = {
                     if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
+                    else if (files.recovery.unverified()) UNVERIFIED_MESSAGE
                     else UnsavedTakes.STILL_NOT_SAVED
                 },
                 onError = {
