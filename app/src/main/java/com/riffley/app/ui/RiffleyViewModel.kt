@@ -51,6 +51,7 @@ import com.riffley.app.data.EditRecovery
 import com.riffley.app.data.BackupDisplaced
 import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
+import com.riffley.app.data.MusicEdits
 import com.riffley.app.data.RecoveryHold
 import com.riffley.app.data.UndoHistory
 import com.riffley.app.data.UndoRef
@@ -98,6 +99,10 @@ private fun ideasUi(store: IdeaStore, listOpen: Boolean): IdeasUiState {
 private const val TOUCH_LATENCY_SECONDS = 0.03
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
+/** The recovery information is unreadable: nothing is restored, the old copies are kept (see RecoveryHold.unverified). */
+private const val UNVERIFIED_LABEL = "Keep current, set old copies aside"
+private const val UNVERIFIED_MESSAGE = "Saved recovery information couldn't be read, so nothing was restored and your " +
+    "current recordings are untouched. The old copies are kept safe. Tap \"$UNVERIFIED_LABEL\" to carry on."
 private const val SAVE_FAILED = "Couldn't save the last change. Is the phone's storage full?"
 
 class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
@@ -197,6 +202,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             }
             // Something left half done before the app closed is still on offer for Undo.
             refreshUndoLabel()
+            if (files.recovery.unverified()) _state.update { it.copy(message = UNVERIFIED_MESSAGE) }
             loadChords()
         }
     }
@@ -788,26 +794,46 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /**
-     * True (and says why) if one of [keys] (the guitar, or instrument tracks) is left half changed by a
-     * failed Delete or arrangement edit: its backup is the only complete copy, so nothing that would replace
-     * it may start until Undo has put everything back.
+     * True (and says why) if one of [keys] (the guitar, the chords or instrument tracks) is left half changed by
+     * a failed Delete or arrangement edit: its backup is the only complete copy, so nothing that would replace
+     * it, or change what a recovery would put back over it, may start until Undo has put everything back.
+     * [writesBackups]: the caller makes or replaces backups (recording, Delete, bar edits). Those are also
+     * refused while the recovery information can't be read, because every backup is then kept as it is.
      */
-    private fun recoveryHeld(keys: Iterable<Int> = listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS) + Slots.parts): Boolean {
-        val held = files.recovery.held(keys)
-        if (held.isEmpty()) return false
-        val message = if (RecoveryHold.GUITAR in held || RecoveryHold.CHORDS in held) {
+    private fun recoveryHeld(
+        keys: Iterable<Int> = listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS) + Slots.parts,
+        writesBackups: Boolean = true,
+    ): Boolean {
+        val rec = files.recovery
+        if (writesBackups && rec.unverified()) {
+            _state.update { it.copy(message = UNVERIFIED_MESSAGE) }
+            return true
+        }
+        if (rec.restorable(keys).isEmpty()) return false
+        val all = rec.restorableKeys()
+        val message = if (RecoveryHold.GUITAR in all || RecoveryHold.CHORDS in all) {
             "An edit didn't finish cleanly. Tap Undo to put the idea back before changing it, so nothing is lost."
         } else {
-            val names = held.filter { it >= 0 }.joinToString(", ") { "track ${it + 1}" }
+            val names = all.filter { it >= 0 }.joinToString(", ") { "track ${it + 1}" }
             "${names.replaceFirstChar { c -> c.uppercase() }} didn't delete cleanly. Tap Undo to bring it back before changing it, so nothing is lost."
         }
         _state.update { it.copy(message = message) }
         return true
     }
 
+    /**
+     * True (and says why) if a pending recovery would put back saved notes, chords or the cut over what this
+     * edit is about to write: the edit is refused until Undo has put the idea back. Only what is really affected:
+     * the instrument tracks in [parts], the chord files, the guitar cut. Everything else stays usable.
+     */
+    private fun editBlocked(keys: List<Int>): Boolean = recoveryHeld(keys, writesBackups = false)
+
+    /** The instrument track holding the written bass, as a list (empty: none). */
+    private fun bassParts(): List<Int> = listOfNotNull(_state.value.bassTrack.takeIf { it >= 0 })
+
     /** What an Undo must recover first: the guitar and tracks left half changed, whatever the Undo history holds. */
     private fun recoveryStep(): UndoStep.Recover? {
-        val held = files.recovery.heldKeys()
+        val held = files.recovery.restorableKeys() // never from an unreadable marker: nothing says what to restore
         if (held.isEmpty()) return null
         return UndoStep.Recover(
             guitar = RecoveryHold.GUITAR in held, chords = RecoveryHold.CHORDS in held, partList = held.filter { it >= 0 },
@@ -815,7 +841,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** The Undo button's label: a recovery first, else the newest step. */
-    private fun currentUndoLabel(): String? = recoveryStep()?.label ?: undoSteps.lastOrNull()?.label
+    private fun currentUndoLabel(): String? = recoveryStep()?.label
+        ?: UNVERIFIED_LABEL.takeIf { files.recovery.unverified() }
+        ?: undoSteps.lastOrNull()?.label
 
     private fun refreshUndoLabel() = _state.update { it.copy(undoLabel = currentUndoLabel()) }
 
@@ -1054,9 +1082,30 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         return f.song.backupTrimEnd(GUITAR_TRACK)
     }
 
+    /**
+     * The recovery information couldn't be read, so no old copy is known to be unfinished: none is restored.
+     * This moves them (not deletes them) into a folder of their own, so the idea carries on from what it holds now.
+     */
+    private fun setOldCopiesAside() {
+        save(
+            work = { f -> f.recovery.setAside() },
+            failMessage = "Couldn't set the old copies aside. They are still kept safe, and nothing was changed. Is the phone's storage full?",
+            onError = { refreshUndoLabel() },
+        ) {
+            // Their steps relied on those copies.
+            forgetBackups(take = true, parts = Slots.parts.toSet())
+            refreshUndoLabel()
+            _state.update { it.copy(message = "Done. The old copies are set aside on the phone, not deleted. Your current recordings are as they were.") }
+        }
+    }
+
     override fun undo() {
         // A take or edit still on its way to disk would race the restore of the same files.
         val recover = recoveryStep()
+        if (recover == null && files.recovery.unverified()) {
+            if (!stillSaving()) setOldCopiesAside()
+            return
+        }
         if ((recover == null && undoSteps.isEmpty()) || stillSaving()) return
         if (recover != null) {
             // Whatever the Undo history holds, a half-done change is put right first.
@@ -1379,7 +1428,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** Replaces the notes of instrument track [part] (a hum's or written ones) with [notes]. Undo puts them back. */
     fun setPartNotes(part: Int, notes: List<PlayedNote>, undoLabel: String, undoMeta: ChordMeta? = null) {
-        if (partState(part) == null) return
+        if (partState(part) == null || editBlocked(MusicEdits.notes(part))) return
         pushNotesUndo(part, undoLabel, undoMeta)
         setEditedNotes(part, notes)
     }
@@ -1389,6 +1438,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val before = p.settings
         val next = change(before)
         if (next == before) return
+        // What would be written to the track's saved notes or analysis (a recovery would put them back over it).
+        val rewrites = (p.edited && (next.octaveShift != before.octaveShift || next.keyRoot != before.keyRoot || next.scale != before.scale)) ||
+            (next.removeEcho != before.removeEcho && p.hasTake)
+        if (rewrites && editBlocked(MusicEdits.notes(part))) return
         updatePart(part) { it.copy(settings = next) }
         humStores[part].saveSettings(next)
         if (p.edited) {
@@ -1489,7 +1542,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun analyseHum(part: Int) {
         val p = partState(part) ?: return
-        if (p.analysing) return
+        if (p.analysing || editBlocked(MusicEdits.notes(part))) return
         updatePart(part) { it.copy(analysing = true) }
         val removeEcho = p.settings.removeEcho
         // Work for this idea only (canLeaveIdea waits for this anyway).
@@ -1541,6 +1594,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** Hand-edited (or written) notes become the track's notes (null: back to the notes made from the hum). */
     private fun setEditedNotes(part: Int, notes: List<PlayedNote>?, toDisk: Boolean = true) {
+        // Every way in is checked first; this is the last line: never write what a recovery would put back over.
+        if (toDisk && files.recovery.restorable(listOf(part)).isNotEmpty()) return
         updatePart(part) { it.copy(edited = notes != null, notes = notes ?: it.notes) }
         if (toDisk) save(work = { f -> f.hums[part].saveNotes(notes) })
         reshapeNotes(part)
@@ -1553,6 +1608,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun editNote(part: Int, index: Int, note: PlayedNote) {
         val h = partState(part) ?: return
+        if (editBlocked(MusicEdits.notes(part))) return
         if (index !in h.notes.indices || h.notes[index] == note) return
         pushNotesUndo(part, "Undo note change")
         setEditedNotes(part, NoteEdit.replace(h.notes, index, note))
@@ -1560,6 +1616,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteNote(part: Int, index: Int) {
         val h = partState(part) ?: return
+        if (editBlocked(MusicEdits.notes(part))) return
         if (index !in h.notes.indices) return
         pushNotesUndo(part, "Undo delete note")
         setEditedNotes(part, NoteEdit.remove(h.notes, index))
@@ -1567,6 +1624,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun evenNoteVelocities(part: Int) {
         val h = partState(part) ?: return
+        if (editBlocked(MusicEdits.notes(part))) return
         val even = NoteEdit.evenVelocities(h.notes)
         if (even == h.notes) return
         pushNotesUndo(part, "Undo even out")
@@ -1575,6 +1633,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun quantizeNotes(part: Int, beats: Double) {
         val h = partState(part) ?: return
+        if (editBlocked(MusicEdits.notes(part))) return
         if (h.analysis == null && !h.edited) return
         if (!h.edited) {
             // Untouched notes are remade from the hum's own timing, so any grid (or none) works.
@@ -1963,6 +2022,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun changeCut(frames: Long, auto: Boolean) {
         val before = store.trimEnd(GUITAR_TRACK)
         if (frames == before) return
+        if (editBlocked(MusicEdits.CUT)) return // a recovery would put the saved cut back over this
         // One drag makes many small moves: keep one undo step for the whole drag.
         val now = System.currentTimeMillis()
         val top = undoSteps.lastOrNull()
@@ -2060,6 +2120,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private fun saveChords() {
+        if (files.recovery.restorable(listOf(RecoveryHold.CHORDS)).isNotEmpty()) return // a recovery would put the saved chords back
         val chart = _state.value.chords.chart
         val detected = detectedChart
         val chroma = chordChroma
@@ -2079,7 +2140,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun songBeats(): Int = _state.value.songBars * _state.value.settings.beatsPerBar
 
     override fun findChords() {
-        if (!_state.value.take.hasAudio) return
+        if (!_state.value.take.hasAudio || editBlocked(MusicEdits.chordFiles(bassParts()))) return
         val before = chordSnapshot()
         if (before.chart?.edited == true) pushUndo(UndoStep.ChartEdit("Undo find chords", before.chart))
         findChordsNow(keepEdits = false)
@@ -2090,6 +2151,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      * already fixed keep their chords; only the rest come from the take.
      */
     private fun findChordsNow(keepEdits: Boolean) {
+        if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
         val s = _state.value
         if (!s.take.hasAudio) {
             clearChords()
@@ -2143,7 +2205,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun changeChart(next: ChordChart, undoLabel: String?) {
         val before = _state.value.chords.chart ?: return
         if (next == before) return
-        if (recoveryHeld(listOf(RecoveryHold.CHORDS))) return // a recovery would put the saved chords back over this
+        // A recovery would put the saved chords (and the bass that follows them) back over this.
+        if (editBlocked(MusicEdits.chart(_state.value.bassFollowsChords, bassParts()))) return
         if (undoLabel != null) pushUndo(UndoStep.ChartEdit(undoLabel, before))
         setChart(next, followBass = true)
         saveChords()
@@ -2217,7 +2280,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun setBassStyle(style: BassStyle) {
-        if (style == chordMeta.style) return
+        if (style == chordMeta.style || editBlocked(MusicEdits.chordFiles(bassParts()))) return
         val before = chordMeta
         val follows = _state.value.bassFollowsChords
         setBassMeta(chordMeta.copy(style = style))
@@ -2270,6 +2333,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun writeBass(undoMeta: ChordMeta) {
         val s = _state.value
         val chart = s.chords.chart ?: return
+        if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
         // While playing, a bass track that is already there is rewritten live
         // (a new track needs the transport stopped).
         val live = s.transport == Transport.Playing && s.bassTrack >= 0
@@ -2451,6 +2515,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun bassFollowsKick() {
         if (chordMeta.style != BassStyle.FollowKick) return
         val chart = _state.value.chords.chart ?: return
+        if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
         setChart(chart, followBass = true)
         saveChords()
     }
