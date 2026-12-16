@@ -73,6 +73,13 @@ public:
     // Frames captured so far by the recording in progress.
     int64_t recordedFrames() const;
     bool isRecording() const { return mRecording.load(std::memory_order_acquire); }
+    // True once a recording prepared with prepareRecording() has really replaced
+    // the take (it reached the end of the count-in, captured at least one usable
+    // frame after the latency offset, and was then stopped). False for a
+    // recording cancelled during the count-in or stopped before any usable audio
+    // arrived; both leave the old take.
+    // Reads the engine's own state, so it needs no polling to be right.
+    bool replacedByRecording() const { return mReplaced.load(std::memory_order_acquire); }
 
     // Peak per bucket over the take, or over the recording in progress if
     // `live`. Fills up to `buckets` values and returns how many cover audio.
@@ -93,6 +100,11 @@ private:
     std::atomic<int64_t> mPlayEnd{-1};
     std::vector<float> mRef;
     std::atomic<int64_t> mRefLength{0};
+    // The reference of the take before prepareRecording() replaced it, kept until
+    // the recording finishes (dropped) or is cancelled (put back by compact()).
+    std::vector<float> mRefBefore;
+    bool mRefBeforeKept = false;
+    std::atomic<bool> mReplaced{false};
     std::atomic<bool> mRecording{false};
 };
 
