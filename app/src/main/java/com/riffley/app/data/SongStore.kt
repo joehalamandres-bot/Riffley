@@ -38,14 +38,16 @@ class SongStore(context: Context, songId: String = "current") {
     /** The previous take of [track], kept so a delete or a new take can be undone. */
     fun backupFile(track: Int): File = File(dir, "track${track + 1}_previous.wav")
     fun backupTrimEnd(track: Int): Long = prefs.getLong("backupTrimEnd$track", -1L)
-    fun saveBackupTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("backupTrimEnd$track", frames).apply()
+    /** True only if it reached storage (a failed write must not pass for a saved one). */
+    fun saveBackupTrimEnd(track: Int, frames: Long): Boolean = prefs.edit().putLong("backupTrimEnd$track", frames).commit()
 
     /** What was playing while [track] was recorded. */
     fun referenceFile(track: Int): File = File(dir, "track${track + 1}_playback.wav")
 
     /** Where a track's take is cut, in frames; -1 when it plays in full. */
     fun trimEnd(track: Int): Long = prefs.getLong("trimEnd$track", -1L)
-    fun saveTrimEnd(track: Int, frames: Long) = prefs.edit().putLong("trimEnd$track", frames).apply()
+    /** True only if it reached storage (a failed write must not pass for a saved one). */
+    fun saveTrimEnd(track: Int, frames: Long): Boolean = prefs.edit().putLong("trimEnd$track", frames).commit()
 
     /** The groove on the drum track (its id in the library), -1 for none. */
     fun grooveId(): Int = prefs.getInt("grooveId", -1)

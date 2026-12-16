@@ -229,6 +229,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
          * app closing. [after] is only for what the screen shows and may be dropped then.
          */
         persist: (IdeaFiles, T) -> Unit = { _, _ -> },
+        /** [persist] failed: the work itself is done (so [after] still runs). */
+        onPersistError: suspend () -> Unit = {},
+        persistFailMessage: String = SAVE_FAILED,
         after: suspend (T) -> Unit = {},
     ): Job {
         val f = files
@@ -240,7 +243,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 _state.update { it.copy(message = failText?.invoke() ?: failMessage) }
             },
             persist = { persist(f, it) },
-            onPersistError = { _state.update { it.copy(message = SAVE_FAILED) } },
+            onPersistError = {
+                onPersistError()
+                _state.update { it.copy(message = persistFailMessage) }
+            },
             after = after,
         )
     }
@@ -619,9 +625,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
             },
             failText = { EditRecovery.message(rollback?.failed ?: emptyList()) },
+            persistFailMessage = "The edit is made, but its cut or chords couldn't be saved. Is the phone's storage full?",
             persist = { f, edited ->
                 // The edit is on disk: its cut and the chords that follow it must be too, even if the app closes now.
-                f.song.saveTrimEnd(GUITAR_TRACK, newTrim(trim))
+                Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, newTrim(trim)), "the cut")
                 if (chartBefore != null) {
                     writeChords(f, chartAfter, detectedAfter, chromaAfter, metaAfter { edited[it]?.second ?: partState(it)?.notes })
                 }
@@ -817,11 +824,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 backUpGuitarTake(f)
                 engine.clearTrack(GUITAR_TRACK)
                 f.song.trackFile(GUITAR_TRACK).delete()
-                f.song.saveTrimEnd(GUITAR_TRACK, -1L)
             },
             failMessage = "Couldn't delete the take safely, so it was kept. Is the phone's storage full?",
             // The chords of a take that is gone go with it, even if the app closes now.
-            persist = { f, _ -> writeChords(f, null, null, emptyList(), meta) },
+            persist = { f, _ ->
+                writeChords(f, null, null, emptyList(), meta)
+                Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
+            },
+            persistFailMessage = "The take is deleted, but its chords or cut couldn't be saved. Is the phone's storage full?",
         ) {
             pushUndo(UndoStep.RestoreTake("Undo delete", chordSnapshot()))
             refreshTake()
@@ -900,7 +910,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val file = f.song.trackFile(GUITAR_TRACK)
         val backup = f.song.backupFile(GUITAR_TRACK)
         if (file.exists()) SafeFiles.copyReplacing(file, backup) else backup.delete()
-        f.song.saveBackupTrimEnd(GUITAR_TRACK, f.song.trimEnd(GUITAR_TRACK))
+        Restoration.requireSaved(f.song.saveBackupTrimEnd(GUITAR_TRACK, f.song.trimEnd(GUITAR_TRACK)), "the cut of the take before")
     }
 
     /** The guitar as the saved file holds it (see [Restoration.showSaved]); true only if it was all there. Save queue. */
@@ -984,8 +994,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /**
      * Undo of [step], kept in backup files: puts the guitar take ([guitar])
      * and instrument tracks [parts] back, then runs [then]. The backups are
-     * deleted only once everything is back; if anything fails, nothing is lost
-     * and [step] stays on the Undo list to try again.
+     * deleted only once everything is back and its cut and chord files are
+     * saved; if anything fails, nothing is lost and [step] stays on the Undo
+     * list to try again.
      */
     private fun restoreFromBackups(
         step: UndoStep, guitar: Boolean, parts: List<Int>,
@@ -994,27 +1005,40 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         then: () -> Unit,
     ) {
         engine.stopTransport()
+        val failMessage = "Couldn't fully put that back (storage full, or a saved recording is damaged). " +
+            "Nothing was deleted: tap Undo to try again."
+        // The backups are still there, so the step goes back on the Undo list.
+        suspend fun retryable() {
+            undoSteps.addLast(step)
+            _state.update { it.copy(undoLabel = step.label) }
+            refreshTake()
+            // What the engine holds now may differ from before the attempt: show it as it is.
+            for (part in parts) updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
+        }
         save(
             work = { f ->
                 val trim = if (guitar) restoreGuitarFiles(f) else null
                 val loaded = parts.associateWith { restoreHumFiles(f, it) }
-                if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
-                for (part in parts) humBackupDir(f, part).deleteRecursively()
+                // The backups stay until everything the Undo writes has reached storage (see persist below).
                 trim to loaded
             },
-            failMessage = "Couldn't fully put that back (storage full, or a saved recording is damaged). " +
-                "Nothing was deleted: tap Undo to try again.",
+            failMessage = failMessage,
             persist = { f, (trim, _) ->
-                if (trim != null) f.song.saveTrimEnd(GUITAR_TRACK, trim)
-                persistChords(f)
+                Restoration.finishUndo(
+                    saveCut = trim?.let { t -> { f.song.saveTrimEnd(GUITAR_TRACK, t) } },
+                    writeChords = { persistChords(f) },
+                    dropBackups = {
+                        if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
+                        for (part in parts) humBackupDir(f, part).deleteRecursively()
+                    },
+                )
             },
+            persistFailMessage = failMessage,
+            // The files are back but the cut or chords weren't saved: the backups are still there, so try again.
+            onPersistError = { retryable() },
             onError = {
                 // Nothing was lost: the backups are still there, so the step can be tried again.
-                undoSteps.addLast(step)
-                _state.update { it.copy(undoLabel = step.label) }
-                refreshTake()
-                // What the engine holds now may differ from before the attempt: show it as it is.
-                for (part in parts) updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
+                retryable()
             },
         ) { (trim, loaded) ->
             if (trim != null) refreshTake()
@@ -1714,7 +1738,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
             },
             // A new take starts untrimmed: the old cut must not apply to it, even if the app closes now.
-            persist = { f, _ -> if (track == GUITAR_TRACK && recorded) f.song.saveTrimEnd(GUITAR_TRACK, -1L) },
+            persist = { f, _ ->
+                if (track == GUITAR_TRACK && recorded) Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
+            },
+            persistFailMessage = "The new take is saved, but its cut couldn't be reset. Is the phone's storage full?",
         ) {
             if (track == GUITAR_TRACK) {
                 if (recorded) {
@@ -1793,7 +1820,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun applyTrim(frames: Long, auto: Boolean) {
         engine.setPlayEnd(GUITAR_TRACK, frames)
         if (drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
-        store.saveTrimEnd(GUITAR_TRACK, frames)
+        // The cut changes only when a drag crosses a bar line, so a checked write here is cheap.
+        if (!store.saveTrimEnd(GUITAR_TRACK, frames)) {
+            saves.noteFailure() // Save must not say Saved
+            _state.update { it.copy(message = "Couldn't save the cut. Is the phone's storage full?") }
+        }
         _state.update {
             it.copy(
                 take = it.take.copy(
