@@ -112,7 +112,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val hums: List<HumStore>,
         /** The idea's chord chart and written bass; the learning is shared by every idea. */
         val chords: ChordStore,
-        /** Tracks whose recovery backup must be kept (a failed Delete that couldn't fully put the track back). */
+        /** Backups that must be kept until an Undo has put things back (a failed Delete or arrangement edit). */
         val recovery: RecoveryHold,
     )
 
@@ -122,7 +122,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             song,
             List(MAX_PARTS) { HumStore(getApplication(), id, it) },
             ChordStore(getApplication(), id),
-            RecoveryHold(song.trackFile(GUITAR_TRACK).parentFile!!),
+            RecoveryHold(song.trackFile(GUITAR_TRACK).parentFile!!, song.backupFile(GUITAR_TRACK)),
         )
     }
 
@@ -184,17 +184,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 val file = f.song.trackFile(GUITAR_TRACK)
                 val hasGuitar = file.exists()
                 if (hasGuitar) engine.loadTrack(GUITAR_TRACK, file.absolutePath) else engine.clearTrack(GUITAR_TRACK)
-                Triple(hasGuitar, Slots.parts.map { loadPartFiles(f, it) }, f.recovery.held(Slots.parts))
+                hasGuitar to Slots.parts.map { loadPartFiles(f, it) }
             },
             failMessage = "Couldn't open this idea's recordings.",
-        ) { (hasGuitar, parts, held) ->
+        ) { (hasGuitar, parts) ->
             if (hasGuitar) refreshTake()
             for (part in Slots.parts) {
                 val loaded = parts[part] ?: continue
                 setHumLoaded(part, loaded.first, loaded.second, add = true)
             }
-            // A track that only came back partly from a failed Delete (before the app closed) can still be recovered.
-            for (part in held) pushUndo(UndoStep.RestoreHum(part, "Undo failed delete"))
+            // Something left half done before the app closed is still on offer for Undo.
+            refreshUndoLabel()
             loadChords()
         }
     }
@@ -481,6 +481,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     startHumRecording(armed.index)
                     return
                 }
+                if (recoveryHeld(listOf(RecoveryHold.GUITAR))) return
                 val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
                 // Continue: start at the first bar after the take; the count-in plays the bar before.
                 continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
@@ -607,7 +608,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             work = { f ->
                 backUpGuitarTake(f)
                 for (part in Slots.parts) backUpHum(f, part)
-                try {
+                // From here the backups are the complete copy until the edit is whole: held first, so that if
+                // that can't be written nothing is touched, and so a failed rollback survives the app closing.
+                f.recovery.guarded(
+                    keys = listOf(RecoveryHold.GUITAR) + Slots.parts,
+                    // Never leave half an edit: every track goes back as it was, on disk and in the engine. Only if all
+                    // of it came back are the backups ordinary ones again; otherwise they stay held.
+                    rollBack = { rollBack(f).also { rollback = it }.failed.isEmpty() },
+                ) {
                     val slots = listOf(GUITAR_TRACK) + Slots.parts.flatMap { listOf(Slots.notes(it), Slots.raw(it)) }
                     for (t in slots) {
                         if (engine.fullLengthFrames(t) <= 0) continue
@@ -630,10 +638,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                         val notes = if (p.edited) editNotes(p.notes).also { f.hums[p.index].saveNotes(it) } else null
                         p.index to (a to notes)
                     }
-                } catch (e: Exception) {
-                    // Never leave half an edit: every track goes back as it was, on disk and in the engine.
-                    rollback = rollBack(f)
-                    throw e
                 }
             },
             failText = { EditRecovery.message(rollback?.failed ?: emptyList()) },
@@ -654,8 +658,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     forgetBackups(take = true, parts = Slots.parts.toSet())
                 } else {
                     // Some of it couldn't be put back: the backups hold the idea as it was before the edit.
-                    // Keep them and offer to try again (this also drops steps that relied on the old backups).
-                    pushUndo(UndoStep.RestoreAll("Undo failed edit", chordsBefore))
+                    // They are held and Undo offers the recovery first, whatever the history holds; steps that
+                    // relied on the old backups are gone.
+                    forgetBackups(take = true, parts = Slots.parts.toSet())
                 }
             },
         ) { edited ->
@@ -753,8 +758,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** Part 0 keeps the folder the single melody track used. */
-    private fun humBackupDir(f: IdeaFiles, part: Int) =
-        java.io.File(f.song.trackFile(GUITAR_TRACK).parentFile, if (part == 0) "hum_previous" else "hum_previous_p$part")
+    private fun humBackupDir(f: IdeaFiles, part: Int) = f.recovery.backupDir(part)
 
     /**
      * Keeps instrument track [part] as it is now so it can be brought back.
@@ -766,18 +770,34 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /**
-     * True (and says why) if one of [parts] only came back partly from a failed Delete: its backup is
-     * the only complete copy, so nothing that would replace it may start until Undo has brought it back.
+     * True (and says why) if one of [keys] (the guitar, or instrument tracks) is left half changed by a
+     * failed Delete or arrangement edit: its backup is the only complete copy, so nothing that would replace
+     * it may start until Undo has put everything back.
      */
-    private fun recoveryHeld(parts: Iterable<Int> = Slots.parts): Boolean {
-        val held = files.recovery.held(parts)
+    private fun recoveryHeld(keys: Iterable<Int> = listOf(RecoveryHold.GUITAR) + Slots.parts): Boolean {
+        val held = files.recovery.held(keys)
         if (held.isEmpty()) return false
-        val names = held.joinToString(", ") { "track ${it + 1}" }
-        _state.update {
-            it.copy(message = "${names.replaceFirstChar { c -> c.uppercase() }} didn't delete cleanly. Tap Undo to bring it back before changing it, so nothing is lost.")
+        val message = if (RecoveryHold.GUITAR in held) {
+            "An edit didn't finish cleanly. Tap Undo to put the idea back before changing it, so nothing is lost."
+        } else {
+            val names = held.joinToString(", ") { "track ${it + 1}" }
+            "${names.replaceFirstChar { c -> c.uppercase() }} didn't delete cleanly. Tap Undo to bring it back before changing it, so nothing is lost."
         }
+        _state.update { it.copy(message = message) }
         return true
     }
+
+    /** What an Undo must recover first: the guitar and tracks left half changed, whatever the Undo history holds. */
+    private fun recoveryStep(): UndoStep.Recover? {
+        val held = files.recovery.heldKeys(Slots.parts)
+        if (held.isEmpty()) return null
+        return UndoStep.Recover(guitar = RecoveryHold.GUITAR in held, partList = held.filter { it >= 0 })
+    }
+
+    /** The Undo button's label: a recovery first, else the newest step. */
+    private fun currentUndoLabel(): String? = recoveryStep()?.label ?: undoSteps.lastOrNull()?.label
+
+    private fun refreshUndoLabel() = _state.update { it.copy(undoLabel = currentUndoLabel()) }
 
     /** The files and engine slots of instrument track [part]. */
     private fun partSpec(f: IdeaFiles, part: Int) = PartFiles(
@@ -842,7 +862,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun deleteTake() {
-        if (stillSaving(alsoAnalysing = false)) return
+        if (stillSaving(alsoAnalysing = false) || recoveryHeld(listOf(RecoveryHold.GUITAR))) return
         val meta = chordMeta
         // The earlier backup (and the Undo steps relying on it) couldn't be left as it was.
         var backupDisplaced = false
@@ -853,6 +873,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     engine.clearTrack(GUITAR_TRACK) // nothing saved to delete or to bring back
                     return@save false
                 }
+                f.recovery.requireFree(RecoveryHold.GUITAR)
                 // The take moves into the backup in one step: gone and backed up, or nothing changed.
                 try {
                     Restoration.moveIntoBackup(
@@ -918,6 +939,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             val bass: ChordMeta? = null,
         ) : UndoStep(label)
 
+        /**
+         * What a failed Delete or arrangement edit left half done: put the guitar ([guitar]) and tracks
+         * [partList] back from their backups. Not on the Undo list: it is worked out from the held backups,
+         * so no amount of Undo history can push it out.
+         */
+        class Recover(val guitar: Boolean, val partList: List<Int>) :
+            UndoStep(if (guitar) "Undo failed edit" else "Undo failed delete")
+
         /** Uses the one guitar take backup. */
         val usesTakeBackup: Boolean get() = this is RestoreTake || this is RestoreAll
         /** The instrument tracks whose hum backup this step uses (or whose notes it belongs to). */
@@ -925,6 +954,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             is RestoreHum -> setOf(part)
             is Notes -> setOf(part)
             is RestoreAll -> Slots.parts.toSet()
+            is Recover -> partList.toSet()
             else -> emptySet()
         }
     }
@@ -937,7 +967,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         forgetBackups(step.usesTakeBackup, humBackups)
         undoSteps.addLast(step)
         while (undoSteps.size > 20) undoSteps.removeFirst()
-        _state.update { it.copy(undoLabel = step.label) }
+        refreshUndoLabel()
     }
 
     /**
@@ -951,7 +981,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             (take && it.usesTakeBackup) ||
                 (it !is UndoStep.Cut && it !is UndoStep.RestoreTake && it.parts.any { p -> p in parts })
         }
-        _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
+        refreshUndoLabel()
     }
 
     /**
@@ -959,6 +989,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      * The old backup is only replaced once the new one is complete. Save queue.
      */
     private fun backUpGuitarTake(f: IdeaFiles) {
+        f.recovery.requireFree(RecoveryHold.GUITAR) // never over the only complete copy of a half-changed arrangement
         val file = f.song.trackFile(GUITAR_TRACK)
         val backup = f.song.backupFile(GUITAR_TRACK)
         if (file.exists()) SafeFiles.copyReplacing(file, backup) else backup.delete()
@@ -1004,10 +1035,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun undo() {
         // A take or edit still on its way to disk would race the restore of the same files.
-        if (undoSteps.isEmpty() || stillSaving()) return
+        val recover = recoveryStep()
+        if ((recover == null && undoSteps.isEmpty()) || stillSaving()) return
+        if (recover != null) {
+            // Whatever the Undo history holds, a half-done change is put right first.
+            restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList) {}
+            return
+        }
         val step = undoSteps.removeLastOrNull() ?: return
-        _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
+        refreshUndoLabel()
         when (step) {
+            is UndoStep.Recover -> Unit // never on the list
             is UndoStep.Cut -> applyTrim(step.frames, auto = false)
             is UndoStep.RestoreHum -> restoreFromBackups(
                 step, guitar = false, parts = listOf(step.part),
@@ -1061,8 +1099,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             "Nothing was deleted: tap Undo to try again."
         // The backups are still there, so the step goes back on the Undo list.
         suspend fun retryable() {
-            undoSteps.addLast(step)
-            _state.update { it.copy(undoLabel = step.label) }
+            if (step !is UndoStep.Recover) undoSteps.addLast(step) // a recovery is worked out again from the held backups
+            refreshUndoLabel()
             refreshTake()
             // What the engine holds now may differ from before the attempt: show it as it is.
             for (part in parts) updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
@@ -1080,10 +1118,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     saveCut = trim?.let { t -> { f.song.saveTrimEnd(GUITAR_TRACK, t) } },
                     writeChords = { persistChords(f) },
                     dropBackups = {
-                        if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
-                        for (part in parts) {
-                            humBackupDir(f, part).deleteRecursively()
-                            f.recovery.release(part) // whole again: its backup may be replaced from now on
+                        // The holds go first: if one can't be removed, nothing is dropped and the Undo can be tried again.
+                        f.recovery.finishRecovery((if (guitar) listOf(RecoveryHold.GUITAR) else emptyList()) + parts) {
+                            if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
+                            for (part in parts) humBackupDir(f, part).deleteRecursively()
                         }
                     },
                 )
@@ -1097,6 +1135,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
         ) { (trim, loaded) ->
             if (trim != null) refreshTake()
+            refreshUndoLabel() // a recovery that worked is no longer on offer
             val dropIfEmpty = (step as? UndoStep.RestoreHum)?.dropIfEmpty == true
             for ((part, l) in loaded) {
                 // A track that comes back with something in it reappears even if it was cancelled since.
@@ -1380,17 +1419,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 // Nothing is deleted unless the backup Undo needs was made.
                 backUpHum(f, part)
                 backupReplaced = true
-                try {
+                // The backup is the complete copy from here until the track is gone (or back) for certain: held
+                // first, so if that can't be written nothing is deleted, and so a half-done delete survives the app closing.
+                f.recovery.guarded(
+                    keys = listOf(part),
+                    rollBack = { e ->
+                        failure = e as? PartDeleteFailed
+                        // Whatever came back, the screen shows exactly that (and no more).
+                        shown = f.hums[part].loadAnalysis() to f.hums[part].loadNotes()
+                        // Fully back: an ordinary backup again. Only partly back: held, and Undo recovers it first.
+                        failure?.restored == true
+                    },
+                ) {
                     Restoration.deletePart(trackOps, partSpec(f, part), humBackupDir(f, part)) { f.hums[part].clear() }
-                } catch (e: PartDeleteFailed) {
-                    failure = e
-                    // Whatever came back, the screen shows exactly that (and no more).
-                    shown = f.hums[part].loadAnalysis() to f.hums[part].loadNotes()
-                    // Only partly back: its backup is the only complete copy, so it is kept until Undo has restored it.
-                    if (!e.restored) f.recovery.hold(part)
-                    throw e
+                    engine.setNotes(Slots.notes(part), FloatArray(0), 0)
                 }
-                engine.setNotes(Slots.notes(part), FloatArray(0), 0)
             },
             failText = {
                 if (failure?.restored == false) {
@@ -1404,7 +1447,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 if (backupReplaced) forgetBackups(take = false, parts = setOf(part))
                 // What the engine and the files hold is what the track is now: show exactly that.
                 shown?.let { (analysis, notes) -> setHumLoaded(part, analysis, notes, add = false) }
-                if (failure?.restored == false) pushUndo(UndoStep.RestoreHum(part, "Undo failed delete"))
+                refreshUndoLabel() // a half-done delete is on offer (Undo recovers it first)
             },
         ) {
             updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
