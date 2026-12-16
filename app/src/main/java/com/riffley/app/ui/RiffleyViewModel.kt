@@ -1311,7 +1311,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      */
     private fun newPart(sound: Sound): Int? {
         val s = _state.value
-        val part = Parts.freeIndex(s.parts.map { it.index })
+        // A track holding an unsaved hum keeps its slot, even if nothing of it was ever saved.
+        val part = Parts.freeIndex(unsaved.slotsInUse(s.parts.map { it.index }))
         if (part < 0) {
             _state.update { it.copy(message = "That's the most instrument tracks an idea can have ($MAX_PARTS).") }
             return null
@@ -1339,10 +1340,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun removeEmptyPart(part: Int) {
         val p = partState(part) ?: return
         if (p.hasContent || _state.value.transport != Transport.Idle) return
+        if (unsavedBlocks(unsaved.mayRemovePart(part))) return
         dropPart(part)
     }
 
     private fun dropPart(part: Int) {
+        // Never the only copy of a hum: the track stays until it is saved or discarded.
+        if (unsavedBlocks(unsaved.mayRemovePart(part))) return
         val mix = _state.value.mix.reset(Lane.Part(part))
         store.saveMix(mix)
         _state.update {
@@ -1855,7 +1859,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     // saved take again and drops the new bars). It is kept, played and protected until it is
                     // saved (Save tries again) or discarded; the warning stays up meanwhile.
                     if (!trouble.continueFailed) unsaved = unsaved.withFailed(track)
-                    if (track == GUITAR_TRACK) refreshTake(saved = !unsaved.guitar) else applyMutes()
+                    if (track == GUITAR_TRACK) refreshTake(saved = !unsaved.guitar) else {
+                        // A first hum has no notes or analysis yet: the track still holds it, so it isn't empty.
+                        updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(track) > 0) }
+                        applyMutes()
+                    }
                 }
             },
             // A new take starts untrimmed: the old cut must not apply to it, even if the app closes now.

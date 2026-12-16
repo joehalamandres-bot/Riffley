@@ -43,6 +43,17 @@ data class UnsavedTakes(
     fun mayRecord(): Boolean = !any
     fun mayDeleteTake(): Boolean = !guitar
     fun mayDeletePart(part: Int): Boolean = part !in parts
+
+    /**
+     * Instrument track [part] holds an unsaved hum: it stays in the idea and keeps its slot even
+     * when nothing of it was ever saved (a first hum shows no notes or analysis). It can't be
+     * removed as empty, dropped by an Undo or have its slot given to a new track.
+     */
+    fun reserves(part: Int): Boolean = part in parts
+    fun mayRemovePart(part: Int): Boolean = !reserves(part)
+
+    /** Slots in use for a new instrument track: the tracks there are, plus any reserved here. */
+    fun slotsInUse(tracks: Collection<Int>): Set<Int> = tracks.toSet() + parts
     /** Repeat or delete bars: they rewrite every track. */
     fun mayEditBars(): Boolean = !any
     /** The cut belongs to the saved take on disk, not to the unsaved one playing. */
