@@ -48,6 +48,8 @@ import com.riffley.app.data.NoteShaper
 import com.riffley.app.data.PlayedNote
 import com.riffley.app.data.SongSettings
 import com.riffley.app.data.EditRecovery
+import com.riffley.app.data.BackupDisplaced
+import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
 import com.riffley.app.data.Restoration
 import com.riffley.app.data.TrackOps
@@ -752,6 +754,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         SafeFiles.copyIntoDir(partFiles(f, part), humBackupDir(f, part))
     }
 
+    /** The files and engine slots of instrument track [part]. */
+    private fun partSpec(f: IdeaFiles, part: Int) = PartFiles(
+        Slots.notes(part), f.song.trackFile(Slots.notes(part)), Slots.raw(part), f.song.trackFile(Slots.raw(part)),
+        f.song.referenceFile(Slots.raw(part)), partFiles(f, part),
+    )
+
     /**
      * Puts the backed-up instrument track back (or none, if it was empty), on
      * disk and in the engine, and returns what [loadPartFiles] does. Keeps the
@@ -760,14 +768,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun restoreHumFiles(f: IdeaFiles, part: Int): Pair<HumAnalysis?, List<PlayedNote>?>? {
         // Every step is checked: a track that didn't come back whole throws and keeps its backup.
         // No backup at all is never "the track was empty": nothing is deleted then.
-        Restoration.restorePart(
-            trackOps,
-            PartFiles(
-                Slots.notes(part), f.song.trackFile(Slots.notes(part)), Slots.raw(part), f.song.trackFile(Slots.raw(part)),
-                f.song.referenceFile(Slots.raw(part)), partFiles(f, part),
-            ),
-            humBackupDir(f, part),
-        )
+        Restoration.restorePart(trackOps, partSpec(f, part), humBackupDir(f, part))
         if (partFiles(f, part).none { it.exists() }) return null
         return f.hums[part].loadAnalysis() to f.hums[part].loadNotes()
     }
@@ -818,14 +819,33 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun deleteTake() {
         if (stillSaving(alsoAnalysing = false)) return
         val meta = chordMeta
+        // The earlier backup (and the Undo steps relying on it) couldn't be left as it was.
+        var backupDisplaced = false
         save(
             work = { f ->
-                // Nothing is deleted unless the backup Undo needs was made.
-                backUpGuitarTake(f)
+                val file = f.song.trackFile(GUITAR_TRACK)
+                if (!file.exists()) {
+                    engine.clearTrack(GUITAR_TRACK) // nothing saved to delete or to bring back
+                    return@save false
+                }
+                // The take moves into the backup in one step: gone and backed up, or nothing changed.
+                try {
+                    Restoration.moveIntoBackup(
+                        file, f.song.backupFile(GUITAR_TRACK),
+                        cutNow = f.song.trimEnd(GUITAR_TRACK), backupCutBefore = f.song.backupTrimEnd(GUITAR_TRACK),
+                        saveBackupCut = { f.song.saveBackupTrimEnd(GUITAR_TRACK, it) },
+                    )
+                } catch (e: BackupDisplaced) {
+                    backupDisplaced = true
+                    throw e
+                }
                 engine.clearTrack(GUITAR_TRACK)
-                f.song.trackFile(GUITAR_TRACK).delete()
+                true
             },
             failMessage = "Couldn't delete the take safely, so it was kept. Is the phone's storage full?",
+            onError = {
+                if (backupDisplaced) forgetBackups(take = true, parts = emptySet())
+            },
             // The chords of a take that is gone go with it, even if the app closes now.
             persist = { f, _ ->
                 writeChords(f, null, null, emptyList(), meta)
@@ -833,7 +853,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             persistFailMessage = "The take is deleted, but its chords or cut couldn't be saved. Is the phone's storage full?",
         ) {
-            pushUndo(UndoStep.RestoreTake("Undo delete", chordSnapshot()))
+            if (it) pushUndo(UndoStep.RestoreTake("Undo delete", chordSnapshot()))
             refreshTake()
             clearChords(save = false)
         }
@@ -1314,19 +1334,36 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun deleteHum(part: Int) {
         val p = partState(part) ?: return
         if (stillSaving()) return
+        // Set once the backup of this attempt replaced the earlier one, and if the delete failed.
+        var backupReplaced = false
+        var failure: PartDeleteFailed? = null
         save(
             work = { f ->
                 // Nothing is deleted unless the backup Undo needs was made.
                 backUpHum(f, part)
-                for (t in listOf(Slots.notes(part), Slots.raw(part))) {
-                    engine.clearTrack(t)
-                    f.song.trackFile(t).delete()
+                backupReplaced = true
+                try {
+                    Restoration.deletePart(trackOps, partSpec(f, part), humBackupDir(f, part)) { f.hums[part].clear() }
+                } catch (e: PartDeleteFailed) {
+                    failure = e
+                    throw e
                 }
-                f.song.referenceFile(Slots.raw(part)).delete()
                 engine.setNotes(Slots.notes(part), FloatArray(0), 0)
-                f.hums[part].clear()
             },
-            failMessage = "Couldn't delete the track safely, so it was kept. Is the phone's storage full?",
+            failText = {
+                if (failure?.restored == false) {
+                    "Couldn't delete the track, and couldn't fully put it back. Nothing was lost: tap Undo to try again."
+                } else {
+                    "Couldn't delete the track safely, so it was kept. Is the phone's storage full?"
+                }
+            },
+            onError = {
+                // The backup now holds this track as it is, not what earlier steps expect: they can't be trusted.
+                if (backupReplaced) forgetBackups(take = false, parts = setOf(part))
+                // What the engine holds is what the track is now.
+                updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
+                if (failure?.restored == false) pushUndo(UndoStep.RestoreHum(part, "Undo failed delete"))
+            },
         ) {
             updatePart(part) { it.copy(hasTake = false, analysis = null, notes = emptyList(), edited = false) }
             pushUndo(UndoStep.RestoreHum(part, "Undo delete ${_state.value.partNames[part]?.lowercase() ?: p.settings.sound.label.lowercase()}"))
