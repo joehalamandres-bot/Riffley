@@ -67,6 +67,10 @@ import com.riffley.app.data.SongStore
 import com.riffley.app.data.Sound
 import com.riffley.app.data.SoundLibrary
 import com.riffley.app.data.TakeTrim
+import com.riffley.app.data.DiscardOps
+import com.riffley.app.data.DiscardResult
+import com.riffley.app.data.UnsavedDiscard
+import com.riffley.app.data.UnsavedTakes
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +108,7 @@ private const val TOUCH_LATENCY_SECONDS = 0.03
 private const val PEAK_FRAMES = 480L // 10 ms at 48 kHz
 private const val MAX_RECORD_SECONDS = 600
 private const val SAVE_FAILED = "Couldn't save the last change. Is the phone's storage full?"
+private const val NOT_SAVED = "Couldn't save the new recording. Is the phone's storage full?"
 
 class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderActions {
     private val ideaStore = IdeaStore(app)
@@ -192,7 +197,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             failMessage = "Couldn't open this idea's recordings.",
         ) { (hasGuitar, parts) ->
-            takeOnlyInEngine = false // the engine now holds what this idea's files hold
+            unsaved = UnsavedTakes() // the engine now holds what this idea's files hold
             if (hasGuitar) refreshTake()
             for (part in Slots.parts) {
                 val loaded = parts[part] ?: continue
@@ -344,6 +349,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      */
     private fun canLeaveIdea(): Boolean {
         if (!idle()) return false
+        // Opening another idea empties the engine: a recording only it holds would be lost.
+        if (unsavedBlocks(unsaved.mayLeaveIdea())) return false
         val s = _state.value
         if (saves.busy || s.parts.any { it.analysing } || s.exporting) {
             _state.update { it.copy(message = "One moment, Riffley is still working on this idea.") }
@@ -357,6 +364,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (name != null) ideaStore.rename(id, name)
         ideaStore.touch(id, System.currentTimeMillis())
         refreshIdeas()
+        // A recording whose save failed: Save tries again (and says how it went).
+        if (unsaved.any) {
+            retryUnsaved()
+            return
+        }
         // Everything saves as it happens: only say so once it has, and never after a failed write.
         val message = when {
             saves.failed -> "Some changes couldn't be saved. Is the phone's storage full?"
@@ -526,6 +538,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         // The last take may still be on its way to disk: a new recording would cut it short.
         if (stillSaving(alsoAnalysing = false)) return
+        // A new take (or bars added to one) would replace, or be heard over, a recording only the engine holds.
+        if (unsavedBlocks(unsaved.mayRecord())) return
         if (!s.micReady) {
             _state.update { it.copy(message = "Riffley needs the microphone to record.") }
             return
@@ -537,12 +551,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         if (armed is Lane.Part) {
             startHumRecording(armed.index)
-            return
-        }
-        if (s.continueTake && s.take.hasAudio && !TakePlan.canContinue(takeOnlyInEngine)) {
-            _state.update {
-                it.copy(message = "This take wasn't saved (the phone's storage was full), so bars can't be added to it. Record a new take instead.")
-            }
             return
         }
         val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
@@ -648,6 +656,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         editChart: (ChordChart) -> ChordChart = { it },
         editBeats: (List<FloatArray>) -> List<FloatArray> = { it },
     ) {
+        // Every track is rewritten from what the engine holds: not while a recording exists only there.
+        if (unsavedBlocks(unsaved.mayEditBars())) return
         val s = _state.value
         val trim = store.trimEnd(GUITAR_TRACK)
         val chordsBefore = chordSnapshot()
@@ -720,7 +730,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
             },
         ) { edited ->
-            takeOnlyInEngine = false // every track was saved as the engine holds it
             for ((part, e) in edited) {
                 updatePart(part) { it.copy(analysis = e.first, notes = e.second ?: it.notes) }
             }
@@ -911,6 +920,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteTake() {
         if (recordingUnderWay() || stillSaving(alsoAnalysing = false)) return
+        if (unsavedBlocks(unsaved.mayDeleteTake())) return
         val meta = chordMeta
         // The earlier backup (and the Undo steps relying on it) couldn't be left as it was.
         var backupDisplaced = false
@@ -1066,6 +1076,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun undo() {
         // A take or edit still on its way to disk would race the restore of the same files.
         if (undoSteps.isEmpty() || recordingUnderWay() || stillSaving()) return
+        // Undo can't bring back a recording that was never saved: it would only put the saved one over it.
+        undoSteps.lastOrNull()?.let { last ->
+            val guitarAudio = last is UndoStep.RestoreTake || last is UndoStep.RestoreAll || last is UndoStep.Cut
+            val hums = if (last is UndoStep.RestoreHum || last is UndoStep.RestoreAll) last.parts else emptySet()
+            if (unsavedBlocks(unsaved.mayUndo(guitarAudio, hums))) return
+        }
         val step = undoSteps.removeLastOrNull() ?: return
         _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
         when (step) {
@@ -1080,14 +1096,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 step, guitar = true, parts = Slots.parts.toList(),
                 persistChords = { f -> step.chords?.let { writeChords(f, it.chart, it.detected, it.chroma, it.meta) } },
             ) {
-                takeOnlyInEngine = false // the take is back from its backup, on disk and in the engine
                 step.chords?.let { restoreChords(it, save = false) }
             }
             is UndoStep.RestoreTake -> restoreFromBackups(
                 step, guitar = true, parts = emptyList(),
                 persistChords = { f -> step.chords?.let { writeChords(f, it.chart, it.detected, it.chroma, it.meta) } },
             ) {
-                takeOnlyInEngine = false // the take is back from its backup, on disk and in the engine
                 step.chords?.let { restoreChords(it, save = false) }
             }
             is UndoStep.ChartEdit -> {
@@ -1429,6 +1443,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun deleteHum(part: Int) {
         val p = partState(part) ?: return
         if (recordingUnderWay() || stillSaving()) return
+        if (unsavedBlocks(unsaved.mayDeletePart(part))) return
         // Set once the backup of this attempt replaced the earlier one, and if the delete failed.
         var backupReplaced = false
         var failure: PartDeleteFailed? = null
@@ -1817,31 +1832,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val from = continueFrom
         val trouble = TakeSaveTrouble()
         save(
-            work = { f ->
-                val file = f.song.trackFile(track)
-                TakeSave.run(
-                    plan, file, f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), from,
-                    object : TakeSaveOps {
-                        override fun backUpTake() = backUpGuitarTake(f)
-                        override fun backUpHum() = backUpHum(f, part)
-                        override fun commit(path: String) = engine.commitTake(track, path)
-                        override fun splice(backupPath: String, from: Long, outPath: String) =
-                            engine.spliceTake(GUITAR_TRACK, backupPath, from, outPath)
-                        override fun length() = engine.trackLengthFrames(track)
-                        override fun saveReference(path: String) = engine.saveReference(track, path)
-                        override fun showSaved(file: java.io.File) = showSavedGuitar(file)
-                    },
-                    trouble,
-                )
-            },
-            failMessage = "Couldn't save the new take. Is the phone's storage full? The take before it is still saved.",
+            work = { f -> TakeSave.run(plan, f.song.trackFile(track), f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), from, takeSaveOps(f, track, part, engine::commitTake), trouble) },
+            failMessage = NOT_SAVED,
             failText = {
                 if (trouble.continueFailed && trouble.engineKeptTake) {
                     "Couldn't add the new bars, so the take is as it was. The new bars weren't kept. Is the phone's storage full?"
                 } else if (trouble.continueFailed) {
                     "Couldn't add the new bars: the take before them can't be read completely. It was left untouched on the phone, and the new bars weren't kept."
                 } else if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
-                else "Couldn't save the new take. Is the phone's storage full? The take before it is still saved."
+                else NOT_SAVED
             },
             onError = {
                 if (trouble.referenceNotSaved) {
@@ -1852,10 +1851,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 } else {
                     // The backup may now hold the take before this one: older steps can't rely on it.
                     forgetBackups(take = track == GUITAR_TRACK, parts = if (part >= 0) setOf(part) else emptySet())
-                    // Show (and play) what the engine holds; it lasts until another idea is opened. A new guitar
-                    // take that only the engine holds can't have bars added (they'd join the older saved take).
-                    if (track == GUITAR_TRACK && !trouble.continueFailed) takeOnlyInEngine = true
-                    if (track == GUITAR_TRACK) refreshTake() else applyMutes()
+                    // The new recording exists only in the engine now (a failed continuation instead shows the
+                    // saved take again and drops the new bars). It is kept, played and protected until it is
+                    // saved (Save tries again) or discarded; the warning stays up meanwhile.
+                    if (!trouble.continueFailed) unsaved = unsaved.withFailed(track)
+                    if (track == GUITAR_TRACK) refreshTake(saved = !unsaved.guitar) else applyMutes()
                 }
             },
             // A new take starts untrimmed: the old cut must not apply to it, even if the app closes now.
@@ -1864,28 +1864,153 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             persistFailMessage = "The new take is saved, but its cut couldn't be reset. Is the phone's storage full?",
         ) {
-            if (track == GUITAR_TRACK && recorded) takeOnlyInEngine = false // the take on screen is the saved one again
-            val shownBefore = takeShownBefore
+            if (recorded) unsaved = unsaved.without(track) // the take on screen is the saved one
             TakeFinish.run(
                 plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
-                ops = object : TakeFinishOps {
-                    override suspend fun reloadTake() = refreshTake()
-                    // Nothing was recorded: only the live waveform goes. No cut is written or moved.
-                    override fun showTakeAsBefore() = _state.update { it.copy(take = shownBefore ?: it.take.copy(live = false)) }
-                    override fun pushUndo() = this@RiffleyViewModel.pushUndo(
-                        if (track == GUITAR_TRACK) {
-                            UndoStep.RestoreTake(if (from > 0) "Undo new bars" else "Undo new take", chordSnapshot())
-                        } else {
-                            UndoStep.RestoreHum(part, "Undo new ${_state.value.partNames[part]?.lowercase() ?: "melody"}")
-                        },
-                    )
-                    override fun autoTrim() = autoTrimGuitar()
-                    // Bars added to a take keep the chart's hand changes.
-                    override fun findChords() = findChordsNow(keepEdits = from > 0)
-                    override fun analyseHum() = this@RiffleyViewModel.analyseHum(part)
-                    override fun applyMutes() = this@RiffleyViewModel.applyMutes()
-                },
+                ops = takeFinishOps(track, part, from, takeShownBefore),
             )
+        }
+    }
+
+    /** The engine and file steps of saving the recording on [track] ([commit] writes the take). Save queue. */
+    private fun takeSaveOps(f: IdeaFiles, track: Int, part: Int, commit: (Int, String) -> Boolean) = object : TakeSaveOps {
+        override fun backUpTake() = backUpGuitarTake(f)
+        override fun backUpHum() = backUpHum(f, part)
+        override fun commit(path: String) = commit(track, path)
+        override fun splice(backupPath: String, from: Long, outPath: String) =
+            engine.spliceTake(GUITAR_TRACK, backupPath, from, outPath)
+        override fun length() = engine.trackLengthFrames(track)
+        override fun saveReference(path: String) = engine.saveReference(track, path)
+        override fun showSaved(file: java.io.File) = showSavedGuitar(file)
+    }
+
+    /** What follows the save of the recording on [track]; [shownBefore]: the waveform before Record. */
+    private fun takeFinishOps(track: Int, part: Int, from: Long, shownBefore: TakeUi?) = object : TakeFinishOps {
+        override suspend fun reloadTake() = refreshTake()
+        // Nothing was recorded: only the live waveform goes. No cut is written or moved.
+        override fun showTakeAsBefore() = _state.update { it.copy(take = shownBefore ?: it.take.copy(live = false)) }
+        override fun pushUndo() = this@RiffleyViewModel.pushUndo(
+            if (track == GUITAR_TRACK) {
+                UndoStep.RestoreTake(if (from > 0) "Undo new bars" else "Undo new take", chordSnapshot())
+            } else {
+                UndoStep.RestoreHum(part, "Undo new ${partName(part)}")
+            },
+        )
+        override fun autoTrim() = autoTrimGuitar()
+        // Bars added to a take keep the chart's hand changes.
+        override fun findChords() = findChordsNow(keepEdits = from > 0)
+        override fun analyseHum() = this@RiffleyViewModel.analyseHum(part)
+        override fun applyMutes() = this@RiffleyViewModel.applyMutes()
+    }
+
+    private fun partName(part: Int): String = _state.value.partNames[part]?.lowercase() ?: "melody"
+
+    // ---- recordings whose save failed (they exist only in the engine) ----
+
+    /** New recordings the engine holds whose save failed. Shown as a warning for as long as there are any. */
+    private var unsaved = UnsavedTakes()
+        set(value) {
+            field = value
+            val warning = value.warning(::partName)
+            _state.update { it.copy(unsaved = warning?.let(::UnsavedUi)) }
+        }
+
+    /** [allowed] false: say why it has to wait (a recording isn't saved yet). True if blocked. */
+    private fun unsavedBlocks(allowed: Boolean): Boolean {
+        if (allowed) return false
+        _state.update { it.copy(message = UnsavedTakes.BLOCKED) }
+        return true
+    }
+
+    /**
+     * Save, while a recording exists only in the engine: writes it again, as its first save would
+     * have (backup first, so Undo can bring back what was saved before; a new take's cut reset,
+     * its chords found; a new hum analysed). It stays unsaved, and protected, if this fails too.
+     */
+    private fun retryUnsaved() {
+        if (recordingUnderWay() || !idle() || stillSaving()) return
+        for (track in unsaved.tracks) {
+            val part = Slots.partOfRaw(track)
+            val plan = TakePlan.of(replaced = true, guitar = track == GUITAR_TRACK, part = part, continueFrom = 0L)
+            val trouble = TakeSaveTrouble()
+            save(
+                work = { f ->
+                    TakeSave.run(
+                        plan, f.song.trackFile(track), f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), 0L,
+                        takeSaveOps(f, track, part, engine::saveTake), trouble,
+                    )
+                },
+                failText = {
+                    if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
+                    else UnsavedTakes.STILL_NOT_SAVED
+                },
+                onError = {
+                    if (trouble.referenceNotSaved) {
+                        // The hum itself is saved now: it is no longer only in the engine.
+                        unsaved = unsaved.without(track)
+                        pushUndo(UndoStep.RestoreHum(part, "Undo new ${partName(part)}"))
+                        analyseHum(part)
+                    }
+                    // Otherwise it stays unsaved, kept and protected; the backup may hold the saved take now.
+                    else forgetBackups(take = track == GUITAR_TRACK, parts = if (part >= 0) setOf(part) else emptySet())
+                },
+                persist = { f, _ ->
+                    if (plan.resetCut) Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
+                },
+                persistFailMessage = "The take is saved, but its cut couldn't be reset. Is the phone's storage full?",
+            ) {
+                unsaved = unsaved.without(track)
+                ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
+                refreshIdeas()
+                _state.update { it.copy(message = UnsavedTakes.SAVED_NOW) }
+                TakeFinish.run(
+                    plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
+                    ops = takeFinishOps(track, part, 0L, null),
+                )
+            }
+        }
+    }
+
+    /**
+     * Discard (confirmed on screen): the saved version of each unsaved recording goes back in the
+     * engine, or none if there never was one. Writes no file. A saved version that can't be read
+     * completely leaves the unsaved recording where it is.
+     */
+    override fun discardUnsaved() {
+        if (!unsaved.any || recordingUnderWay() || !idle() || stillSaving()) return
+        val tracks = unsaved.tracks
+        val ops = DiscardOps(
+            loadWhole = { t, path -> engine.loadWhole(t, path) },
+            loadReferenceWhole = { t, path -> engine.loadWhole(t, path, reference = true) },
+            clear = engine::clearTrack,
+        )
+        save(
+            work = { f ->
+                tracks.associateWith { t ->
+                    UnsavedDiscard.run(t, f.song.trackFile(t), if (t == GUITAR_TRACK) null else f.song.referenceFile(t), ops)
+                }
+            },
+            failMessage = UnsavedTakes.DISCARD_FAILED,
+        ) { results ->
+            for ((t, r) in results) if (r != DiscardResult.NotDiscarded) unsaved = unsaved.without(t)
+            if (results[GUITAR_TRACK].let { it != null && it != DiscardResult.NotDiscarded }) refreshTake()
+            for ((t, r) in results) {
+                val part = Slots.partOfRaw(t)
+                if (part >= 0 && r != DiscardResult.NotDiscarded) {
+                    updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(t) > 0) }
+                }
+            }
+            applyMutes()
+            _state.update {
+                it.copy(
+                    message = when {
+                        results.values.any { r -> r == DiscardResult.NotDiscarded } -> UnsavedTakes.DISCARD_FAILED
+                        results.values.any { r -> r == DiscardResult.DiscardedWithoutReference } ->
+                            UnsavedTakes.DISCARDED_WITHOUT_REFERENCE
+                        else -> UnsavedTakes.DISCARDED
+                    },
+                )
+            }
         }
     }
 
@@ -1893,12 +2018,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var takeShownBefore: TakeUi? = null
 
     /**
-     * The guitar take the engine plays was never saved (its save failed): the disk and the take
-     * backup hold the take before it. Cleared once the engine and the disk agree again.
+     * Shows (and sets the level of) the guitar take the engine holds. [saved] false: a new take whose
+     * save failed; it plays uncut (the saved cut belongs to the take on disk) and nothing is written.
      */
-    private var takeOnlyInEngine = false
-
-    private suspend fun refreshTake() {
+    private suspend fun refreshTake(saved: Boolean = true) {
         val take = withContext(Dispatchers.Default) {
             val frames = engine.fullLengthFrames(GUITAR_TRACK)
             val peaks = FloatArray((frames / PEAK_FRAMES).toInt() + 1)
@@ -1908,7 +2031,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         _state.update { it.copy(take = take) }
         guitarBoost = Levels.takeGain(take.peaks)
         applyGains()
-        applyTrim(store.trimEnd(GUITAR_TRACK), auto = false)
+        if (saved) applyTrim(store.trimEnd(GUITAR_TRACK), auto = false) else showTrim(-1L, auto = false)
     }
 
     // ---- trimming the end of the guitar take ----
@@ -1935,12 +2058,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun trimAt(seconds: Double) {
         val take = _state.value.take
         if (!take.hasAudio || _state.value.transport == Transport.Recording || RecordingStart.underWay(recordingTrack)) return
+        if (unsavedBlocks(unsaved.mayCut())) return
         val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
         changeCut(cut ?: -1L, auto = false)
     }
 
     override fun undoTrim() {
-        if (!recordingUnderWay()) changeCut(-1L, auto = false)
+        if (!recordingUnderWay() && !unsavedBlocks(unsaved.mayCut())) changeCut(-1L, auto = false)
     }
 
     /** Moves the cut, remembering where it was so Undo can put it back. */
@@ -1956,13 +2080,25 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     private fun applyTrim(frames: Long, auto: Boolean) {
-        engine.setPlayEnd(GUITAR_TRACK, frames)
-        if (drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
         // The cut changes only when a drag crosses a bar line, so a checked write here is cheap.
         if (!store.saveTrimEnd(GUITAR_TRACK, frames)) {
             saves.noteFailure() // Save must not say Saved
             _state.update { it.copy(message = "Couldn't save the cut. Is the phone's storage full?") }
         }
+        showTrim(frames, auto)
+        // Undoing a cut can make the take longer than its chart.
+        val bars = _state.value.songBars
+        val chart = _state.value.chords.chart
+        if (chart != null && chart.totalBeats < bars * _state.value.settings.beatsPerBar && !_state.value.chords.detecting) {
+            if (chart.edited) setChart(chart.fitTo(bars * _state.value.settings.beatsPerBar), followBass = false)
+            else findChordsNow(keepEdits = false)
+        }
+    }
+
+    /** The cut in the engine and on screen only: writes nothing, changes no chords. */
+    private fun showTrim(frames: Long, auto: Boolean) {
+        engine.setPlayEnd(GUITAR_TRACK, frames)
+        if (drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
         _state.update {
             it.copy(
                 take = it.take.copy(
@@ -1973,12 +2109,6 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         val bars = if (_state.value.take.hasAudio) songBars(frames) else 0
         _state.update { it.copy(songBars = bars, continueFromBar = bars + 1) }
-        // Undoing a cut can make the take longer than its chart.
-        val chart = _state.value.chords.chart
-        if (chart != null && chart.totalBeats < bars * _state.value.settings.beatsPerBar && !_state.value.chords.detecting) {
-            if (chart.edited) setChart(chart.fitTo(bars * _state.value.settings.beatsPerBar), followBass = false)
-            else findChordsNow(keepEdits = false)
-        }
     }
 
     // ---- chords and bass ----

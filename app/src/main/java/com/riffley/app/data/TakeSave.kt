@@ -42,14 +42,6 @@ data class TakePlan(
             pushUndo = replaced,
             followUp = replaced,
         )
-
-        /**
-         * Bars can only be added to a take that is saved. After a failed save the engine
-         * still plays the new take, but the disk (and the backup the bars are joined
-         * onto) hold the take before it: adding bars would silently join them to that
-         * older take instead of the one on screen.
-         */
-        fun canContinue(takeOnlyInEngine: Boolean): Boolean = !takeOnlyInEngine
     }
 }
 

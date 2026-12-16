@@ -72,6 +72,11 @@ data class RecorderUiState(
     val exporting: Boolean = false,
     /** A file ready to share: the screen opens the phone's share sheet, then calls shareOpened(). */
     val share: ShareRequest? = null,
+    /**
+     * A new recording couldn't be saved and exists only until Riffley closes. Shown for as long
+     * as it lasts, with Save (tries again) and Discard (confirm first: goes back to the saved version).
+     */
+    val unsaved: UnsavedUi? = null,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -94,6 +99,9 @@ data class RecorderUiState(
     /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
     val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
+
+/** The warning for a recording that isn't saved; [text] says what is at risk and what to do. */
+data class UnsavedUi(val text: String)
 
 /** The mixed-down idea as an audio file, to hand to the phone's share sheet. */
 data class ShareRequest(val path: String, val mimeType: String, val title: String)

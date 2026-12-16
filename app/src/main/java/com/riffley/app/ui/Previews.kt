@@ -59,6 +59,7 @@ object NoOpActions : RecorderActions {
     override fun setContinueTake(on: Boolean) {}
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}
+    override fun discardUnsaved() {}
     override fun newIdea() {}
     override fun openIdeas() {}
     override fun closeIdeas() {}
