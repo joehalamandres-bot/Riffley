@@ -52,6 +52,7 @@ import com.riffley.app.data.EditRecovery
 import com.riffley.app.data.BackupDisplaced
 import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
+import com.riffley.app.data.RecordingStart
 import com.riffley.app.data.Restoration
 import com.riffley.app.data.TakePlan
 import com.riffley.app.data.TakeSave
@@ -148,7 +149,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private var pollJob: Job? = null
     private var lastTransport = Transport.Idle
     private var recordingTrack = -1
-    private var reachedRecording = false
+    /** The poll saw the recording asked for count in or record (else it never began). */
+    private var sawRun = false
     /** Instrument tracks whose notes changed while the transport ran; sent to the engine once it stops. */
     private val notesDirty = mutableSetOf<Int>()
     private var micPermission = false
@@ -825,7 +827,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun beginRecording(track: Int) {
         recordingTrack = track
-        reachedRecording = false
+        sawRun = false
         _state.update { it.copy(recordingTrack = track) }
     }
 
@@ -1709,13 +1711,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Meter falls back slowly so short peaks stay visible.
         level = max(st.inputPeak, level * 0.85f)
 
-        if (st.transport == Transport.Recording) reachedRecording = true
+        if (st.transport == Transport.CountIn || st.transport == Transport.Recording) sawRun = true
         if (st.transport == Transport.Idle && notesDirty.isNotEmpty()) applyDirtyNotes()
         if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
             if (st.transport != Transport.Recording && st.transport != Transport.CountIn) {
                 commitTake()
             }
+        } else if (RecordingStart.isOver(recordingTrack, st.transport == Transport.Idle, st.armedTrack)) {
+            // The recording ended without the poll ever seeing it run: the audio streams closed before
+            // its count-in began, so the engine dropped it. Clear it up (nothing is written) so the
+            // track it was for isn't left silent and no later stop commits against it.
+            val neverBegan = !sawRun
+            commitTake()
+            if (neverBegan) _state.update { it.copy(message = "Recording didn't start because the audio changed. Tap Record again.") }
         }
         lastTransport = st.transport
 
