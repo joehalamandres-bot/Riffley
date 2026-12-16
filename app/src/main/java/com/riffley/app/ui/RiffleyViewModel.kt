@@ -54,6 +54,8 @@ import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
 import com.riffley.app.data.RecordingStart
 import com.riffley.app.data.Restoration
+import com.riffley.app.data.TakeFinish
+import com.riffley.app.data.TakeFinishOps
 import com.riffley.app.data.TakePlan
 import com.riffley.app.data.TakeSave
 import com.riffley.app.data.TakeSaveOps
@@ -841,6 +843,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun beginRecording(track: Int) {
         recordingTrack = track
         sawRun = false
+        takeShownBefore = _state.value.take
         _state.update { it.copy(recordingTrack = track) }
     }
 
@@ -1785,7 +1788,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             it.copy(recordingTrack = -1, parts = it.parts.map { p -> p.copy(livePitch = emptyList(), liveNotes = emptyList()) })
         }
         if (track < 0) return
-        if (recorded) ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
+        if (plan.touchIdea) ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         val from = continueFrom
         val trouble = TakeSaveTrouble()
         save(
@@ -1836,25 +1839,33 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             persistFailMessage = "The new take is saved, but its cut couldn't be reset. Is the phone's storage full?",
         ) {
-            if (track == GUITAR_TRACK) {
-                if (recorded) takeOnlyInEngine = false // the take on screen is the saved one again
-                if (plan.pushUndo) {
-                    pushUndo(UndoStep.RestoreTake(if (from > 0) "Undo new bars" else "Undo new take", chordSnapshot()))
-                }
-                refreshTake()
-                if (plan.followUp) autoTrimGuitar()
-                // Listen for the chords. Bars added to a take keep the chart's hand changes.
-                if (plan.followUp) findChordsNow(keepEdits = from > 0)
-            }
-            if (part >= 0) {
-                if (plan.pushUndo) {
-                    val name = _state.value.partNames[part]?.lowercase() ?: "melody"
-                    pushUndo(UndoStep.RestoreHum(part, "Undo new $name"))
-                }
-                if (plan.followUp && engine.trackLengthFrames(track) > 0) analyseHum(part) else applyMutes()
-            }
+            if (track == GUITAR_TRACK && recorded) takeOnlyInEngine = false // the take on screen is the saved one again
+            val shownBefore = takeShownBefore
+            TakeFinish.run(
+                plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
+                ops = object : TakeFinishOps {
+                    override suspend fun reloadTake() = refreshTake()
+                    // Nothing was recorded: only the live waveform goes. No cut is written or moved.
+                    override fun showTakeAsBefore() = _state.update { it.copy(take = shownBefore ?: it.take.copy(live = false)) }
+                    override fun pushUndo() = this@RiffleyViewModel.pushUndo(
+                        if (track == GUITAR_TRACK) {
+                            UndoStep.RestoreTake(if (from > 0) "Undo new bars" else "Undo new take", chordSnapshot())
+                        } else {
+                            UndoStep.RestoreHum(part, "Undo new ${_state.value.partNames[part]?.lowercase() ?: "melody"}")
+                        },
+                    )
+                    override fun autoTrim() = autoTrimGuitar()
+                    // Bars added to a take keep the chart's hand changes.
+                    override fun findChords() = findChordsNow(keepEdits = from > 0)
+                    override fun analyseHum() = this@RiffleyViewModel.analyseHum(part)
+                    override fun applyMutes() = this@RiffleyViewModel.applyMutes()
+                },
+            )
         }
     }
+
+    /** The guitar waveform as it was when Record was pressed, to put back if nothing is recorded. */
+    private var takeShownBefore: TakeUi? = null
 
     /**
      * The guitar take the engine plays was never saved (its save failed): the disk and the take
