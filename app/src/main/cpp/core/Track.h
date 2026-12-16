@@ -74,8 +74,10 @@ public:
     int64_t recordedFrames() const;
     bool isRecording() const { return mRecording.load(std::memory_order_acquire); }
     // True once a recording prepared with prepareRecording() has really replaced
-    // the take (it reached the end of the count-in and was then stopped). False
-    // for a recording cancelled during the count-in, which leaves the old take.
+    // the take (it reached the end of the count-in, captured at least one usable
+    // frame after the latency offset, and was then stopped). False for a
+    // recording cancelled during the count-in or stopped before any usable audio
+    // arrived; both leave the old take.
     // Reads the engine's own state, so it needs no polling to be right.
     bool replacedByRecording() const { return mReplaced.load(std::memory_order_acquire); }
 
