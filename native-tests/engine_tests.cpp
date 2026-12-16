@@ -118,6 +118,163 @@ static void testCancelDuringCountInKeepsOldTake() {
     CHECK(h.core.track(0).sampleAt(10) == 0.25f);
 }
 
+// --- Audio streams closing and reopening (OboeEngine::closeStreams / openStreams) ---
+// Record, Play or Click only post a command; the audio thread takes it on its
+// next callback. If the streams close first (headphones in or out, the mic
+// opening or closing, the app going to the background), that command must not
+// run when they reopen: the run it belonged to is over, and its armed track is
+// gone. These tests post with "audio running" but no callback, which is what
+// the engine sees in that moment. (Each start waits ~1 s for a callback that
+// never comes, as the real engine would.)
+
+static float peakOf(const std::vector<float>& v) {
+    float p = 0.0f;
+    for (float x : v) p = std::max(p, std::fabs(x));
+    return p;
+}
+
+static void testPendingRecordDroppedWhenAudioStops() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);  // 96000 frames
+    h.core.setAudioRunning(true);  // streams open...
+    CHECK(h.core.startRecording(0, 0, 10));  // ...Record pressed: CountIn posted, not taken yet
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().armedTrack == 0);
+    h.core.audioStopped();  // ...the streams close before the next callback
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().armedTrack == -1);
+    h.core.setAudioRunning(true);  // reopened
+    h.run(1);
+    CHECK(h.core.status().state == TransportState::Idle);  // no count-in started by itself
+    CHECK(peakOf(h.lastOut) == 0.0f);                      // and no count-in click
+    h.run(96000 / kBlock + 50);  // well past where the count-in would have ended
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().recordedFrames == 0);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    Track& t = h.core.track(0);
+    t.compact();
+    CHECK(t.lengthFrames() == 1000);  // the old take is untouched
+    CHECK(t.sampleAt(0) == 0.25f && t.sampleAt(999) == 0.25f);
+}
+
+static void testPendingPlayAndClickDroppedWhenAudioStops() {
+    for (int which = 0; which < 2; ++which) {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+        h.core.setAudioRunning(true);
+        CHECK(which == 0 ? h.core.startPlayback(0) : h.core.startClickOnly());
+        h.core.audioStopped();
+        h.core.setAudioRunning(true);
+        h.run(20);
+        CHECK(h.core.status().state == TransportState::Idle);  // nothing starts by itself on reopen
+        CHECK(peakOf(h.lastOut) == 0.0f);
+        h.core.setAudioRunning(false);
+    }
+}
+
+// The old shutdown order (Stop applied directly, the pending command left in
+// place) must not record onto a track that isn't armed any more: before the
+// fix this wrote outside the engine's track list when the count-in ended.
+static void testStaleCountInWithoutArmedTrackIsRefused() {
+    for (int countInBars : {1, 0}) {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(countInBars);
+        h.core.setAudioRunning(true);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(false);
+        h.core.stop();  // Idle and nothing armed, but CountIn still pending
+        CHECK(h.core.status().armedTrack == -1);
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 50);
+        CHECK(h.core.status().state == TransportState::Idle);
+        CHECK(h.core.status().armedTrack == -1);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+        CHECK(h.core.track(0).sampleAt(500) == 0.25f);
+    }
+}
+
+// After a dropped command and a reopen, the next Record works as always and
+// keeps its timing.
+static void testRecordingAfterReopenIsNormal() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setAudioRunning(true);
+    CHECK(h.core.startRecording(0, 0, 10));
+    h.core.audioStopped();
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);  // (a callback-free start, as in the other tests)
+
+    const int64_t latency = 4800;
+    const int64_t countIn = 96000;
+    CHECK(h.core.startRecording(0, latency, 10));
+    CHECK(h.core.status().state == TransportState::CountIn);
+    CHECK(h.core.status().armedTrack == 0);
+    h.impulseAt = h.inputFrame + countIn + latency + 24000;  // on beat 2 of the song
+    h.core.setAudioRunning(true);
+    h.run(countIn / kBlock + 2);
+    CHECK(h.core.status().state == TransportState::Recording);
+    h.run(200);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    Track& t = h.core.track(0);
+    t.compact();
+    std::vector<float> take = t.takeCopy();
+    int64_t found = -1;
+    for (size_t i = 0; i < take.size(); ++i) {
+        if (take[i] > 0.5f) { found = static_cast<int64_t>(i); break; }
+    }
+    CHECK(found == 24000);
+    CHECK(t.sampleAt(0) != 0.25f);  // the new take replaced the old one
+}
+
+// Closing the streams still behaves like Stop: a recording keeps what it
+// captured, and a count-in that was running is cancelled (old take kept).
+static void testAudioStoppedEndsRunLikeStop() {
+    {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(96000 / kBlock + 100);
+        CHECK(h.core.status().state == TransportState::Recording);
+        const int64_t captured = h.core.status().recordedFrames;
+        CHECK(captured > 0);
+        h.core.audioStopped();
+        CHECK(h.core.status().state == TransportState::Idle);
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == captured);
+    }
+    {
+        Harness h;
+        h.core.track(0).setTake(std::vector<float>(1000, 0.25f));
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        CHECK(h.core.startRecording(0, 0, 10));
+        h.core.setAudioRunning(true);
+        h.run(10);
+        CHECK(h.core.status().state == TransportState::CountIn);
+        h.core.audioStopped();
+        CHECK(h.core.status().state == TransportState::Idle);
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).lengthFrames() == 1000);
+        CHECK(h.core.track(0).sampleAt(10) == 0.25f);
+    }
+}
+
 static void testPlaybackPlaysTakeAndStopsAtEnd() {
     Harness h;
     h.core.setClickWhilePlaying(false);
@@ -1180,6 +1337,11 @@ int main() {
     testMetronomeGrid();
     testCountInThenRecordAlignsTake();
     testCancelDuringCountInKeepsOldTake();
+    testPendingRecordDroppedWhenAudioStops();
+    testPendingPlayAndClickDroppedWhenAudioStops();
+    testStaleCountInWithoutArmedTrackIsRefused();
+    testRecordingAfterReopenIsNormal();
+    testAudioStoppedEndsRunLikeStop();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
     testWavRoundTrip();
