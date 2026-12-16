@@ -148,6 +148,24 @@ JNI_FN(jboolean, nativeCommitTake)(JNIEnv* env, jobject, jlong h, jint track, js
     return riffley::commitTake(engine(h)->core(), track, toString(env, path)) != riffley::CommitResult::Failed;
 }
 
+// Retry of a failed save: writes the take the engine holds, replaced just now or not.
+JNI_FN(jboolean, nativeSaveTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    return riffley::saveEngineTake(engine(h)->core(), track, toString(env, path));
+}
+
+// Drops what played under a hum (its take stays).
+JNI_FN(void, nativeClearReference)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return;
+    riffley::clearReference(engine(h)->core(), track);
+}
+
+// Loads a take (or, with reference, what played under it) only if all of it can be read.
+JNI_FN(jboolean, nativeLoadWhole)(JNIEnv* env, jobject, jlong h, jint track, jstring path, jboolean reference) {
+    if (!validTrack(track)) return false;
+    return riffley::loadWhole(engine(h)->core(), track, toString(env, path), reference);
+}
+
 namespace {
 // samples[0, end) + (times - 1) more copies of samples[start, end) + samples[end, ...).
 std::vector<float> repeatRange(const std::vector<float>& in, int64_t start, int64_t end, int times) {

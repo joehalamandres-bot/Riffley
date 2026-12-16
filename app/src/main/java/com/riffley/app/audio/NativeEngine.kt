@@ -119,6 +119,18 @@ class NativeEngine {
      * False only when a new take couldn't be written (the file is then as it was).
      */
     fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
+    /**
+     * Writes the take the engine holds on [track] to [path], replaced just now or not: the retry of a
+     * save that failed. True only if all of it was written (an empty take is never written).
+     */
+    fun saveTake(track: Int, path: String): Boolean = nativeSaveTake(handle, track, path)
+    /**
+     * Loads [path] onto [track] (as its reference with [reference]) only if all of it can be read;
+     * otherwise the engine keeps what it holds. For discarding an unsaved take.
+     */
+    fun loadWhole(track: Int, path: String, reference: Boolean = false): Boolean = nativeLoadWhole(handle, track, path, reference)
+    /** Drops what played under the hum on [track]; its take stays. */
+    fun clearReference(track: Int) = nativeClearReference(handle, track)
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
@@ -246,6 +258,9 @@ class NativeEngine {
     private external fun nativeTakeReplaced(h: Long, track: Int): Boolean
     private external fun nativeGetPeaks(h: Long, track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int
     private external fun nativeCommitTake(h: Long, track: Int, path: String): Boolean
+    private external fun nativeSaveTake(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadWhole(h: Long, track: Int, path: String, reference: Boolean): Boolean
+    private external fun nativeClearReference(h: Long, track: Int)
     private external fun nativeLoadTrack(h: Long, track: Int, path: String): Boolean
     private external fun nativeClearTrack(h: Long, track: Int)
     private external fun nativeSaveTrack(h: Long, track: Int, path: String): Boolean

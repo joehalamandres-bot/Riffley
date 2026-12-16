@@ -28,6 +28,8 @@ data class TakePlan(
     val pushUndo: Boolean,
     /** Auto-cut and chords for a new guitar take, analysis for a new hum. */
     val followUp: Boolean,
+    /** The idea counts as changed now (its date in the Ideas list). */
+    val touchIdea: Boolean = replaced,
 ) {
     companion object {
         fun of(replaced: Boolean, guitar: Boolean, part: Int, continueFrom: Long): TakePlan = TakePlan(
@@ -40,14 +42,6 @@ data class TakePlan(
             pushUndo = replaced,
             followUp = replaced,
         )
-
-        /**
-         * Bars can only be added to a take that is saved. After a failed save the engine
-         * still plays the new take, but the disk (and the backup the bars are joined
-         * onto) hold the take before it: adding bars would silently join them to that
-         * older take instead of the one on screen.
-         */
-        fun canContinue(takeOnlyInEngine: Boolean): Boolean = !takeOnlyInEngine
     }
 }
 
@@ -119,6 +113,54 @@ object TakeSave {
                 trouble.engineKeptTake = ops.showSaved(file)
             }
             throw e
+        }
+    }
+}
+
+/** What the screen and the follow-up steps do once a finished recording has been dealt with. Main thread. */
+interface TakeFinishOps {
+    /** Reads the new guitar take from the engine: waveform, level and its (reset) cut. */
+    suspend fun reloadTake()
+    /**
+     * Display only: the guitar waveform as it was before Record was pressed (the live
+     * waveform drawn while recording goes). Writes nothing and changes no cut, chords or Undo.
+     */
+    fun showTakeAsBefore()
+    fun pushUndo()
+    /** Cut a new guitar take at the bar where the playing ended. */
+    fun autoTrim()
+    /** Listen for the new guitar take's chords. */
+    fun findChords()
+    /** Analyse a new hum. */
+    fun analyseHum()
+    /** Engine mutes only: the track a hum was recorded onto is heard again. */
+    fun applyMutes()
+}
+
+object TakeFinish {
+    /**
+     * After the save of a recording on the guitar ([guitar]) or instrument track [part]
+     * (-1 = none). A recording that didn't replace the take (cancelled, no usable audio,
+     * never started) only puts the screen back: the saved cut, the automatic-cut flag,
+     * the chord chart and its files, the linked bass, Undo and the idea's date stay as
+     * they were. [hasHum]: the engine holds audio on the hum's track.
+     */
+    suspend fun run(plan: TakePlan, guitar: Boolean, part: Int, hasHum: Boolean, ops: TakeFinishOps) {
+        if (guitar) {
+            if (plan.replaced) {
+                if (plan.pushUndo) ops.pushUndo()
+                ops.reloadTake()
+                if (plan.followUp) {
+                    ops.autoTrim()
+                    ops.findChords()
+                }
+            } else {
+                ops.showTakeAsBefore()
+            }
+        }
+        if (part >= 0) {
+            if (plan.pushUndo) ops.pushUndo()
+            if (plan.followUp && hasHum) ops.analyseHum() else ops.applyMutes()
         }
     }
 }

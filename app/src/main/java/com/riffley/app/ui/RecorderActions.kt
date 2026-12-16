@@ -120,8 +120,16 @@ interface RecorderActions {
     fun arm(lane: Lane)
 
     // Ideas (songs). All only when stopped (transport Idle).
-    /** Everything already saves as it goes; this names the idea (if [name] is given) and confirms. */
+    /**
+     * Everything already saves as it goes; this names the idea (if [name] is given) and confirms.
+     * While [RecorderUiState.unsaved] is showing, it tries again to save that recording.
+     */
     fun saveIdea(name: String? = null)
+    /**
+     * Throws away the recordings in [RecorderUiState.unsaved] (confirm first: they can't be brought
+     * back) and goes back to their saved versions.
+     */
+    fun discardUnsaved()
     /** Starts a blank idea and opens it. The current one stays saved. */
     fun newIdea()
     fun openIdeas()

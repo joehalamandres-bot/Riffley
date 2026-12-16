@@ -325,6 +325,109 @@ static void testNewTakeCommitFailureLeavesFileAndKeepsTake() {
     CHECK(commitTake(h.core, -1, tmpPath("bad_track")) == CommitResult::Failed);
 }
 
+// ---- a new take whose save failed: Save tries again, Discard goes back (#60 review, finding 2) ----
+
+// A new take B whose first save failed (storage full) is written by the retry,
+// replacing the saved take A: the engine still holds B, whatever a later commit says.
+static void testRetrySavesAnEngineOnlyTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_take");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));  // A, saved
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    const int64_t b = h.core.track(0).lengthFrames();
+    CHECK(b > 0 && b != 48000);
+    CHECK(readBack(path).size() == 48000);  // A is still the saved take
+    // A cancelled count-in in between changes neither (RS02).
+    cancelInCountIn(h, 0);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    // Save again: B reaches the disk.
+    CHECK(saveEngineTake(h.core, 0, path));
+    CHECK(static_cast<int64_t>(readBack(path).size()) == b);
+}
+
+// The first take ever: nothing on disk, the save failed, the retry writes it.
+static void testRetrySavesAFirstEverTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_first");
+    std::remove(path.c_str());
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    const int64_t b = h.core.track(0).lengthFrames();
+    CHECK(b > 0);
+    // A retry that fails too keeps the take in the engine.
+    CHECK(!saveEngineTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav"));
+    CHECK(h.core.track(0).lengthFrames() == b);
+    CHECK(saveEngineTake(h.core, 0, path));
+    CHECK(static_cast<int64_t>(readBack(path).size()) == b);
+}
+
+// An empty slot is never written over a saved take.
+static void testRetryNeverWritesAnEmptyTake() {
+    Harness h;
+    const std::string path = tmpPath("retry_empty");
+    CHECK(writeWavMono(path, std::vector<float>(1000, 0.25f), kRate));
+    CHECK(!saveEngineTake(h.core, 0, path));
+    CHECK(readBack(path).size() == 1000);
+    CHECK(!saveEngineTake(h.core, -1, path));
+}
+
+// Discard puts the saved take back only if all of it can be read; otherwise
+// the unsaved take stays in the engine (it must never become part of A).
+static void testDiscardLoadsOnlyAWholeSavedTake() {
+    namespace fs = std::filesystem;
+    Harness h;
+    const std::string saved = tmpPath("discard_saved");
+    CHECK(writeWavMono(saved, std::vector<float>(1000, 0.25f), kRate));
+    const std::string cut = tmpPath("discard_cut");
+    std::remove(cut.c_str());
+    fs::copy_file(saved, cut);
+    fs::resize_file(cut, fs::file_size(cut) - 400);
+    h.core.track(0).setTake(std::vector<float>(3000, 0.5f));  // B, only in the engine
+    CHECK(!loadWhole(h.core, 0, cut, false));
+    CHECK(h.core.track(0).lengthFrames() == 3000);
+    CHECK(!loadWhole(h.core, 0, tmpPath("discard_missing_file"), false));
+    CHECK(h.core.track(0).lengthFrames() == 3000);
+    CHECK(loadWhole(h.core, 0, saved, false));
+    CHECK(h.core.track(0).lengthFrames() == 1000);
+    CHECK(h.core.track(0).playEnd() == -1);  // the saved cut is applied by the app afterwards
+    // What played under a hum, the same way.
+    h.core.track(2).setReference(std::vector<float>(3000, 0.5f));
+    CHECK(!loadWhole(h.core, 2, cut, true));
+    CHECK(h.core.track(2).referenceCopy().size() == 3000);
+    CHECK(loadWhole(h.core, 2, saved, true));
+    CHECK(h.core.track(2).referenceCopy().size() == 1000);
+    CHECK(!loadWhole(h.core, -1, saved, false));
+}
+
+// Discarding a replacement hum whose saved backing can't be read: the
+// discarded hum's backing is dropped, and the saved hum (loaded whole) stays.
+static void testDiscardedHumBackingIsDropped() {
+    Harness h;
+    h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
+    h.core.track(2).setReference(std::vector<float>(3000, 0.5f));  // the discarded hum's backing
+    clearReference(h.core, 2);
+    CHECK(h.core.track(2).referenceCopy().empty());
+    CHECK(h.core.track(2).lengthFrames() == 1000);
+    clearReference(h.core, -1);  // ignored
+    // A hum recorded afterwards captures its own backing again.
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(2, 0, 10, true));
+    runPastCountInThenStop(h, 50);
+    h.core.track(2).compact();
+    CHECK(h.core.track(2).replacedByRecording());
+    CHECK(!h.core.track(2).referenceCopy().empty());
+}
+
 static void testCancelledRecordingKeepsOldReference() {
     Harness h;
     h.core.track(2).setTake(std::vector<float>(1000, 0.25f));
@@ -1694,6 +1797,11 @@ int main() {
     testZeroUsableFramesCommitLeavesSavedTakeAlone();
     testNewTakeCommitSavesIt();
     testNewTakeCommitFailureLeavesFileAndKeepsTake();
+    testRetrySavesAnEngineOnlyTake();
+    testRetrySavesAFirstEverTake();
+    testRetryNeverWritesAnEmptyTake();
+    testDiscardLoadsOnlyAWholeSavedTake();
+    testDiscardedHumBackingIsDropped();
     testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();
