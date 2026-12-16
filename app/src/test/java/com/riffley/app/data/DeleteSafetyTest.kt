@@ -43,9 +43,12 @@ class DeleteSafetyTest {
 
     @Test
     fun aCutThatCantBeSavedLeavesTheTakeAndTheEarlierBackupExactlyAsTheyWere() {
-        val t = Take(tmp()).also { it.writesFail = true }
+        val t = Take(tmp())
+        var calls = 0
+        // The cut write fails, the reinstatement of the earlier cut works.
+        val saveCut: (Long) -> Boolean = { frames -> t.cutWrites += frames; if (++calls == 1) false else { t.cutOnDisk = frames; true } }
         val e = runCatching {
-            Restoration.moveIntoBackup(t.file, t.backup, cutNow = 222, backupCutBefore = 111, saveBackupCut = t.saveBackupCut)
+            Restoration.moveIntoBackup(t.file, t.backup, cutNow = 222, backupCutBefore = 111, saveBackupCut = saveCut)
         }.exceptionOrNull()
         assertTrue(e is IOException && e !is BackupDisplaced)
         assertEquals("current take", t.file.readText())
@@ -64,6 +67,42 @@ class DeleteSafetyTest {
         assertEquals("current take", t.file.readText())
         assertEquals("take before", t.backup.readText())
         assertEquals("the earlier step still restores the earlier cut", 111L, t.cutOnDisk)
+    }
+
+    @Test
+    fun aFailedCutWriteIsFollowedByACheckedReinstatementOfTheEarlierCut() {
+        val t = Take(tmp()).also { it.writesFail = true }
+        runCatching { Restoration.moveIntoBackup(t.file, t.backup, 222, 111, t.saveBackupCut) }
+        assertEquals("the first write and then the reinstatement of the earlier cut", listOf(222L, 111L), t.cutWrites)
+    }
+
+    @Test
+    fun ifTheEarlierCutCantBeConfirmedEitherTheStepsRelyingOnTheBackupAreDropped() {
+        val t = Take(tmp()).also { it.writesFail = true } // every write fails, the reinstatement too
+        val e = runCatching { Restoration.moveIntoBackup(t.file, t.backup, 222, 111, t.saveBackupCut) }.exceptionOrNull()
+        assertTrue("a second failure is explicit, never taken for 'nothing changed'", e is BackupDisplaced)
+        assertEquals("current take", t.file.readText())
+        assertEquals("take before", t.backup.readText())
+    }
+
+    @Test
+    fun consecutiveFailuresThenARetryOnceStorageHasRoom() {
+        val t = Take(tmp())
+        // 1) the cut write fails and so does its reinstatement
+        t.writesFail = true
+        assertTrue(runCatching { Restoration.moveIntoBackup(t.file, t.backup, 222, 111, t.saveBackupCut) }.exceptionOrNull() is BackupDisplaced)
+        // 2) the cut write works but the move fails, and the reinstatement fails too
+        var writes = 0
+        t.writesFail = false
+        val e = runCatching {
+            Restoration.moveIntoBackup(t.file, t.backup, 222, 111, { f -> t.cutWrites += f; ++writes == 1 }, rename = { _, _ -> false })
+        }.exceptionOrNull()
+        assertTrue(e is BackupDisplaced)
+        // 3) a retry with everything working is a clean delete
+        Restoration.moveIntoBackup(t.file, t.backup, 222, 111, t.saveBackupCut)
+        assertFalse(t.file.exists())
+        assertEquals("current take", t.backup.readText())
+        assertEquals(222L, t.cutOnDisk)
     }
 
     @Test

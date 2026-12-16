@@ -73,7 +73,8 @@ object Restoration {
      * backup holds it, or nothing changed at all. The cut kept with the backup is saved first and put
      * back to [backupCutBefore] if the move fails, so the backup that was there before (and the Undo
      * steps relying on it) stay whole whenever this throws an ordinary [IOException].
-     * A [BackupDisplaced] says the earlier backup's cut couldn't be put back: those steps can't be trusted.
+     * A [BackupDisplaced] says the earlier backup's cut couldn't be put back or confirmed (a second failed
+     * write): those steps can't be trusted and must go.
      */
     fun moveIntoBackup(
         file: File,
@@ -84,8 +85,9 @@ object Restoration {
         rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) },
     ) {
         if (!saveBackupCut(cutNow)) {
-            // Nothing reached storage, so the earlier pair is as it was (this only puts the value in memory right).
-            saveBackupCut(backupCutBefore)
+            // The write that failed should have left the earlier cut as it was; writing it again makes sure
+            // (and puts the value in memory right). If even that fails, what the backup's cut is can't be known.
+            if (!saveBackupCut(backupCutBefore)) throw BackupDisplaced("The backup's cut couldn't be confirmed")
             throw IOException("Couldn't save the cut of the take before")
         }
         val moved = try { rename(file, backup) } catch (e: IOException) { false }
