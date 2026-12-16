@@ -12,6 +12,7 @@ add_library(riffley_core STATIC
         core/EngineCore.cpp
         core/Metronome.cpp
         core/Track.cpp
+        core/TakeCommit.cpp
         core/Synth.cpp
         core/Sampler.cpp
         core/Drums.cpp
