@@ -11,6 +11,7 @@
 #include "OboeEngine.h"
 #include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
+#include "core/TakeCommit.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
 
@@ -142,12 +143,9 @@ JNI_FN(jint, nativeGetPeaks)(JNIEnv* env, jobject, jlong h, jint track, jlong fr
 // spare buffer and writes the take to `path`.
 JNI_FN(jboolean, nativeCommitTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
     if (!validTrack(track)) return false;
-    EngineCore& core = engine(h)->core();
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    riffley::Track& t = core.track(track);
-    t.compact();
-    return riffley::writeWavMono(toString(env, path), t.takeCopy(), core.sampleRate());
+    // Writes only a take that a recording really replaced (see core/TakeCommit.h);
+    // a cancelled one leaves the file alone and counts as done.
+    return riffley::commitTake(engine(h)->core(), track, toString(env, path)) != riffley::CommitResult::Failed;
 }
 
 namespace {
