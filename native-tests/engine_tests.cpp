@@ -14,6 +14,7 @@
 #include "core/HumAnalyzer.h"
 #include "core/Synth.h"
 #include "core/Tuner.h"
+#include "core/TakeCommit.h"
 #include "core/WavFile.h"
 #include <random>
 
@@ -229,6 +230,99 @@ static void testContinueWithNoUsableFramesKeepsTake() {
     h.core.track(0).compact();
     CHECK(h.core.track(0).fullLengthFrames() == 96000);
     CHECK(h.core.track(0).sampleAt(95999) == 0.25f);
+}
+
+// RS02: committing a recording that didn't replace the take writes nothing,
+// whatever the engine holds. Engine-only performances (a take whose save failed,
+// so the engine holds B while the disk holds A) must never reach the file through
+// a later cancelled recording, and an emptied slot must never delete the file.
+static std::string tmpPath(const char* name) {
+    return std::string("/tmp/riffley_native_test_") + name + ".wav";
+}
+
+static std::vector<float> readBack(const std::string& path) {
+    std::vector<float> v;
+    if (!readWavMono(path, kRate, v)) v.clear();
+    return v;
+}
+
+static void cancelInCountIn(Harness& h, int track) {
+    CHECK(h.core.startRecording(track, 0, 10));
+    h.core.setAudioRunning(true);
+    h.run(10);
+    h.core.setAudioRunning(false);
+}
+
+static void testCancelledCommitLeavesSavedTakeAlone() {
+    const std::string path = tmpPath("cancel_b_over_a");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));  // take A on disk
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(24000, 0.5f));  // B: only in the engine (its save failed)
+    cancelInCountIn(h, 0);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    const std::vector<float> disk = readBack(path);
+    CHECK(disk.size() == 48000 && !disk.empty() && disk[0] == 0.25f);  // still A
+    CHECK(h.core.track(0).fullLengthFrames() == 24000);                // the engine still has B
+    std::remove(path.c_str());
+}
+
+static void testCancelledCommitNeverEmptiesTheFile() {
+    const std::string path = tmpPath("cancel_empty_slot");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(1).clear();  // the slot was emptied (its file couldn't be read back)
+    cancelInCountIn(h, 1);
+    CHECK(commitTake(h.core, 1, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    std::remove(path.c_str());
+}
+
+static void testZeroUsableFramesCommitLeavesSavedTakeAlone() {
+    const std::string path = tmpPath("zero_frames");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    CHECK(h.core.startRecording(0, 4800, 10));
+    runPastCountInThenStop(h, 2);  // inside the latency window
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Unchanged);
+    CHECK(readBack(path).size() == 48000);
+    CHECK(h.core.track(0).fullLengthFrames() == 48000);
+    std::remove(path.c_str());
+}
+
+static void testNewTakeCommitSavesIt() {
+    const std::string path = tmpPath("new_take");
+    CHECK(writeWavMono(path, std::vector<float>(48000, 0.25f), kRate));
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Saved);
+    const std::vector<float> disk = readBack(path);
+    CHECK(!disk.empty() && static_cast<int64_t>(disk.size()) == h.core.track(0).fullLengthFrames());
+    CHECK(!disk.empty() && disk[0] != 0.25f);  // the input (0.0 except the impulse), not A
+    // Committing again (no new recording since) still writes the same take: it is the take now.
+    CHECK(commitTake(h.core, 0, path) == CommitResult::Saved);
+    std::remove(path.c_str());
+}
+
+static void testNewTakeCommitFailureLeavesFileAndKeepsTake() {
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(1);
+    CHECK(h.core.startRecording(0, 0, 10));
+    runPastCountInThenStop(h, 50);
+    CHECK(commitTake(h.core, 0, "/tmp/riffley_no_such_dir/x/take.wav") == CommitResult::Failed);
+    CHECK(h.core.track(0).fullLengthFrames() > 0);  // the new take is still in the engine
+    CHECK(commitTake(h.core, -1, tmpPath("bad_track")) == CommitResult::Failed);
 }
 
 static void testCancelledRecordingKeepsOldReference() {
@@ -1595,6 +1689,11 @@ int main() {
     testStopInsideLatencyIsCancellation();
     testFirstUsableFramesReplace();
     testContinueWithNoUsableFramesKeepsTake();
+    testCancelledCommitLeavesSavedTakeAlone();
+    testCancelledCommitNeverEmptiesTheFile();
+    testZeroUsableFramesCommitLeavesSavedTakeAlone();
+    testNewTakeCommitSavesIt();
+    testNewTakeCommitFailureLeavesFileAndKeepsTake();
     testFinishedRecordingReplacesReference();
     testPlaybackPlaysTakeAndStopsAtEnd();
     testPlaybackRefusedWithoutAudio();

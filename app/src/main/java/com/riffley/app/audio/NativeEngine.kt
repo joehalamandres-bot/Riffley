@@ -113,7 +113,11 @@ class NativeEngine {
     fun peaks(track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int =
         nativeGetPeaks(handle, track, framesPerBucket, live, out)
 
-    /** After a recording: trims latency, frees memory and saves the take as a WAV file. */
+    /**
+     * After a recording: trims latency and frees memory, then saves the take as a WAV file, but only if the
+     * recording really replaced it ([takeReplaced]). A cancelled one writes nothing and returns true.
+     * False only when a new take couldn't be written (the file is then as it was).
+     */
     fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */

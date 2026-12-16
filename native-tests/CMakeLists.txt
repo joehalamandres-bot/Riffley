@@ -14,6 +14,7 @@ add_executable(engine_tests
         ${SRC}/core/EngineCore.cpp
         ${SRC}/core/Metronome.cpp
         ${SRC}/core/Track.cpp
+        ${SRC}/core/TakeCommit.cpp
         ${SRC}/core/Synth.cpp
         ${SRC}/core/Sampler.cpp
         ${SRC}/core/Drums.cpp
