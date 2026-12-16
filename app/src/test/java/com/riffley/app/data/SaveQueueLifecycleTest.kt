@@ -1,6 +1,8 @@
 package com.riffley.app.data
 
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -204,5 +206,129 @@ class SaveQueueLifecycleTest {
         r.drain()
         assertFalse(r.queue.busy)
         assertEquals(4, r.events.size)
+    }
+
+    // ---- Undo keeps its backups until everything it writes is saved; failed cut writes are never "saved" ----
+
+    private fun backupDir(): File = Files.createTempDirectory("undo").toFile().also { File(it, "track.wav").writeText("take before") }
+
+    @Test
+    fun undoWritesTheCutAndChordsBeforeItDropsTheBackups() {
+        val steps = ArrayList<String>()
+        Restoration.finishUndo(
+            saveCut = { steps += "cut"; true },
+            writeChords = { steps += "chords" },
+            dropBackups = { steps += "backups dropped" },
+        )
+        assertEquals(listOf("cut", "chords", "backups dropped"), steps)
+    }
+
+    @Test
+    fun aCutThatCouldNotBeWrittenKeepsTheBackupsAndTheStepCanBeRetried() {
+        val backups = backupDir()
+        var cutWorks = false
+        val chordsWritten = ArrayList<String>()
+        fun undoOnce() = Restoration.finishUndo(
+            saveCut = { cutWorks },
+            writeChords = { chordsWritten += "chords" },
+            dropBackups = { backups.deleteRecursively() },
+        )
+        val e = runCatching { undoOnce() }.exceptionOrNull()
+        assertTrue(e is IOException)
+        assertTrue(backups.exists() && File(backups, "track.wav").readText() == "take before")
+        assertTrue(chordsWritten.isEmpty()) // nothing after the failed write ran
+        cutWorks = true // storage has room again: the same Undo, tried again
+        undoOnce()
+        assertFalse(backups.exists())
+        assertEquals(1, chordsWritten.size)
+    }
+
+    @Test
+    fun chordFilesThatCouldNotBeWrittenKeepTheBackups() {
+        val backups = backupDir()
+        val e = runCatching {
+            Restoration.finishUndo(
+                saveCut = { true },
+                writeChords = { throw IOException("storage full") },
+                dropBackups = { backups.deleteRecursively() },
+            )
+        }.exceptionOrNull()
+        assertEquals("storage full", e?.message)
+        assertTrue(File(backups, "track.wav").exists())
+    }
+
+    @Test
+    fun anUndoThatDoesNotTouchTheCutNeverWritesOne() {
+        val steps = ArrayList<String>()
+        Restoration.finishUndo(saveCut = null, writeChords = { steps += "chords" }, dropBackups = { steps += "dropped" })
+        assertEquals(listOf("chords", "dropped"), steps)
+    }
+
+    @Test
+    fun aWriteThatDidNotReachStorageIsNeverTakenForSaved() {
+        Restoration.requireSaved(true, "the cut")
+        val e = runCatching { Restoration.requireSaved(false, "the cut") }.exceptionOrNull()
+        assertTrue(e is IOException)
+        assertEquals("Couldn't save the cut", e?.message)
+    }
+
+    @Test
+    fun aFailedUndoPersistOnTheQueueIsReportedKeepsTheBackupsAndTheNextTryDropsThem() {
+        val r = Rig()
+        val backups = backupDir()
+        var storageFull = true
+        fun undo() = r.queue.launch(
+            stillOpen = { true },
+            work = { r.events += "files restored"; 7L },
+            persist = { cut ->
+                Restoration.finishUndo(
+                    saveCut = { !storageFull && cut == 7L },
+                    writeChords = { r.events += "chords written" },
+                    dropBackups = { backups.deleteRecursively() },
+                )
+            },
+            onPersistError = { r.events += "retry offered: ${it.message}" },
+            after = { r.events += "screen updated" },
+        )
+        undo()
+        r.drain()
+        assertEquals(listOf("files restored", "retry offered: Couldn't save the cut", "screen updated"), r.events)
+        assertTrue(r.queue.failed) // Save must not say Saved
+        assertTrue(File(backups, "track.wav").exists())
+        r.events.clear()
+        storageFull = false
+        r.queue.clearFailure()
+        undo()
+        r.drain()
+        assertEquals(listOf("files restored", "chords written", "screen updated"), r.events)
+        assertFalse(r.queue.failed)
+        assertFalse(backups.exists())
+    }
+
+    @Test
+    fun anUndoWhoseAppClosesMidwayStillDropsItsBackupsOnlyAfterTheWrites() {
+        val r = Rig()
+        val backups = backupDir()
+        r.queue.launch(
+            stillOpen = { true },
+            work = { 1L },
+            persist = {
+                Restoration.finishUndo({ true }, { r.events += "chords written" }, { backups.deleteRecursively(); r.events += "backups dropped" })
+            },
+        )
+        r.scope.cancel()
+        r.drain()
+        assertEquals(listOf("chords written", "backups dropped"), r.events)
+        assertFalse(backups.exists())
+    }
+
+    @Test
+    fun aCutThatFailedOffTheQueueStopsSaveFromSayingSaved() {
+        val r = Rig()
+        assertFalse(r.queue.failed)
+        r.queue.noteFailure() // a cut dragged on the screen could not be written
+        assertTrue(r.queue.failed)
+        r.queue.clearFailure()
+        assertFalse(r.queue.failed)
     }
 }

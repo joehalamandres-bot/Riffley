@@ -40,6 +40,11 @@ class SaveQueue(private val scope: CoroutineScope, private val io: CoroutineDisp
     var failed: Boolean = false
         private set
 
+    /** A write made outside the queue (a cut dragged on the screen) failed: Save must not say Saved. */
+    fun noteFailure() {
+        failed = true
+    }
+
     /** Another idea was opened: what is shown now is read from its own files. */
     fun clearFailure() {
         failed = false
