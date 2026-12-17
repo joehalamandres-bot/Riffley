@@ -56,6 +56,7 @@ import com.riffley.app.data.RecoveryHold
 import com.riffley.app.data.UndoHistory
 import com.riffley.app.data.UndoRef
 import com.riffley.app.data.Restoration
+import com.riffley.app.data.FailedRestoreOps
 import com.riffley.app.data.TrackOps
 import com.riffley.app.data.SaveQueue
 import com.riffley.app.data.SafeFiles
@@ -1170,13 +1171,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val failMessage = "Couldn't fully put that back (storage full, or a saved recording is damaged). " +
             "Nothing was deleted: tap Undo to try again."
         // The backups are still there, so the step goes back on the Undo list.
-        suspend fun retryable() {
-            if (step !is UndoStep.Recover) undoSteps.addLast(step) // a recovery is worked out again from the held backups
-            refreshUndoLabel()
-            refreshTake()
-            // What the engine holds now may differ from before the attempt: show it as it is.
-            for (part in parts) updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
-        }
+        // What the engine holds now may differ from before the attempt: show it as it is, but only what the step
+        // restores (an instrument-only one never reloads the guitar, its cut or its chords).
+        suspend fun retryable() = Restoration.afterFailedRestore(guitar, parts, object : FailedRestoreOps {
+            override fun requeue() {
+                if (step !is UndoStep.Recover) undoSteps.addLast(step) // a recovery is worked out again from the held backups
+            }
+            override fun refreshUndoLabel() = this@RiffleyViewModel.refreshUndoLabel()
+            override suspend fun reloadTake() = refreshTake()
+            override fun showPart(part: Int) =
+                updatePart(part) { it.copy(hasTake = engine.trackLengthFrames(Slots.raw(part)) > 0) }
+        })
         save(
             work = { f ->
                 val trim = if (guitar) restoreGuitarFiles(f) else null
