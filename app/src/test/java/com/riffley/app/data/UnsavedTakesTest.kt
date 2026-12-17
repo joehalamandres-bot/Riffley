@@ -250,7 +250,10 @@ class UnsavedTakesTest {
                 File(path).writeText(engine.refs.getValue(hum0))
                 return true
             }
+            override fun holdHum() {}
             override fun clearOldNotes() { oldNotesCleared++ }
+            override fun restoreOldNotes() = true
+            override fun releaseHum() {}
             override fun showSaved(file: File) = false
         }
 

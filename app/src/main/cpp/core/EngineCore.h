@@ -78,13 +78,29 @@ public:
     bool startClickOnly();
     // While a hum is being analysed (see core/HumTake), the three starts above
     // refuse (return false, change nothing): the analysis installs its result
-    // when it ends, which must never stop a recording or playback. Both sides
-    // run under controlMutex(), so a start and an analysis can't overlap.
-    // beginAnalysisHold() succeeds only while the transport is Idle and no
-    // command is waiting (a Stop not yet taken is harmless): it never stops
-    // anything itself. Every successful begin needs one endAnalysisHold().
+    // when it ends, which must never stop a recording or playback. The hold is
+    // taken and checked under controlMutex(), which every start also takes.
+    //
+    // Admission (core/HumTake): under the lock, beginAnalysisHold() succeeds
+    // only if idleWithNothingToStart(); from then on no start can be posted.
+    // But the audio thread takes a posted command (clearing it) before it sets
+    // the state that command leads to, in the same block, so a start taken that
+    // very moment still reads as Idle. So, after letting go of the lock,
+    // waitForBlockAfter(blocksRendered() read at begin) must see a block end
+    // (state set by then) or no audio thread at all; only then is a second
+    // idleWithNothingToStart() under the lock trustworthy. A wait that times
+    // out proves nothing: the analysis must not start (end the hold, Busy).
+    // Every successful begin needs one endAnalysisHold().
     bool beginAnalysisHold();
     void endAnalysisHold();
+    // Idle, and no command waiting except a Stop (harmless when Idle).
+    bool idleWithNothingToStart() const;
+    int64_t blocksRendered() const { return mBlocksRendered.load(); }
+    // True once a block has ended since `mark`, or when no audio thread runs;
+    // false if none ended within kBlockWaitMs (a stalled callback). Any thread;
+    // takes no lock and never blocks the audio thread.
+    bool waitForBlockAfter(int64_t mark) const;
+    static constexpr int kBlockWaitMs = 500;
     bool analysisHeld() const { return mAnalysisHolds.load() > 0; }
     // Stops the transport and waits until the audio thread no longer touches
     // the tracks, so the caller may then change them.
@@ -143,8 +159,6 @@ private:
     void post(Command command);
     // Waits (up to 0.5 s) until the audio thread finishes the block it is in.
     void waitForOneBlock();
-    // Idle, and no command waiting except a Stop (harmless when Idle).
-    bool idleWithNothingToStart() const;
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }

@@ -37,7 +37,10 @@ class CombinedProtectionsTest {
             override fun splice(backupPath: String, from: Long, outPath: String) = false
             override fun length(): Long = engineTake.length.toLong()
             override fun saveReference(path: String) = true
+            override fun holdHum() { calls += "holdHum" }
             override fun clearOldNotes() { calls += "clearOldNotes" }
+            override fun restoreOldNotes() = true
+            override fun releaseHum() { calls += "releaseHum" }
             override fun showSaved(file: File) = true
         }
         fun save(): Result<Unit> = runCatching {

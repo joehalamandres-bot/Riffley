@@ -168,13 +168,18 @@ bool EngineCore::idleWithNothingToStart() const {
 bool EngineCore::beginAnalysisHold() {
     if (!idleWithNothingToStart()) return false;
     mAnalysisHolds.fetch_add(1);
-    // The audio thread takes a command before it sets the state that command
-    // leads to, in the same block: a start taken just now still reads as Idle.
-    // Once the block it is in has ended, it shows.
-    waitForOneBlock();
-    if (idleWithNothingToStart()) return true;
-    endAnalysisHold();
-    return false;
+    return true;
+}
+
+bool EngineCore::waitForBlockAfter(int64_t mark) const {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(kBlockWaitMs);
+    while (mAudioRunning.load()) {
+        if (mBlocksRendered.load() != mark) return true;
+        if (steady_clock::now() > deadline) return false;  // stalled or very late: nothing is known
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+    return true;  // no audio thread: commands apply at once, under the control lock
 }
 
 void EngineCore::endAnalysisHold() {

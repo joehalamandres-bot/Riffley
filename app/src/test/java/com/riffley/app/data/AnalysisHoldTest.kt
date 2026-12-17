@@ -32,10 +32,53 @@ class AnalysisHoldTest {
     }
 
     @Test
-    fun onlyTheTrackBeingAnalysedHasItsNotesHeld() {
-        assertFalse(AnalysisHold.mayEditNotes(1, listOf(1)))
-        assertTrue(AnalysisHold.mayEditNotes(0, listOf(1)))
-        assertTrue(AnalysisHold.mayEditNotes(1, emptyList()))
+    fun onlyTheAffectedTrackIsBusy() {
+        val none = PendingTakes()
+        val clean = UnsavedTakes()
+        assertTrue(AnalysisHold.trackBusy(1, listOf(1), none, clean))
+        assertFalse(AnalysisHold.trackBusy(0, listOf(1), none, clean)) // other tracks stay editable
+        assertFalse(AnalysisHold.trackBusy(-1, listOf(1), none, clean)) // no bass track
+        assertTrue(AnalysisHold.trackBusy(1, emptyList(), none.accepted(hum1), clean)) // saving
+        assertTrue(AnalysisHold.trackBusy(1, emptyList(), none, clean.withFailed(hum1))) // failed save, retry pending
+        assertFalse(AnalysisHold.trackBusy(1, emptyList(), none, clean))
+    }
+
+    /** The guard is never stored: it follows the states, so every way out of them releases it. */
+    @Test
+    fun theGuardEndsWithEveryWayOutOfTheHumLifecycle() {
+        fun busy(analysing: List<Int>, pending: PendingTakes, unsaved: UnsavedTakes) = AnalysisHold.trackBusy(1, analysing, pending, unsaved)
+        val accepted = PendingTakes().accepted(hum1)
+        assertTrue(busy(emptyList(), accepted, UnsavedTakes()))
+        // Cancelled (replaced nothing): settled, no analysis.
+        assertFalse(busy(emptyList(), accepted.settled(hum1), UnsavedTakes()))
+        // Saved: analysing until the analysis ends (done, failed or no notes).
+        assertTrue(busy(listOf(1), accepted.settled(hum1), UnsavedTakes()))
+        assertFalse(busy(emptyList(), accepted.settled(hum1), UnsavedTakes()))
+        // Save failed: held unsaved; a retry that works analyses, a confirmed Discard frees it.
+        val failed = UnsavedTakes().withFailed(hum1)
+        assertTrue(busy(emptyList(), accepted.settled(hum1), failed))
+        assertTrue(busy(listOf(1), PendingTakes(), failed.without(hum1)))
+        assertFalse(busy(emptyList(), PendingTakes(), failed.without(hum1)))
+    }
+
+    @Test
+    fun onlyNoteChangingSettingsWait() {
+        val s = HumSettings()
+        for (next in listOf(
+            s.copy(keyRoot = 2), s.copy(scale = Scale.entries.first { it != s.scale }), s.copy(octaveShift = 1),
+            s.copy(quantizeBeats = 0.25), s.copy(chords = true), s.copy(removeEcho = false), s.copy(keyFromChords = false),
+            s.copy(chordShape = ChordShape.entries.first { it != s.chordShape }),
+        )) assertTrue(next.toString(), AnalysisHold.changesNotes(s, next))
+        assertFalse(AnalysisHold.changesNotes(s, s.copy(sound = Sound.entries.first { it != s.sound })))
+        assertFalse(AnalysisHold.changesNotes(s, s.copy(hearCleanHum = true)))
+        assertFalse(AnalysisHold.changesNotes(s, s))
+    }
+
+    @Test
+    fun aHumOnItsWayIsNotALeftoverRecovery() {
+        assertEquals(setOf(1), AnalysisHold.inProgress(emptyList(), PendingTakes().accepted(hum1)))
+        assertEquals(setOf(2), AnalysisHold.inProgress(listOf(2), PendingTakes().accepted(0)))
+        assertTrue(AnalysisHold.inProgress(emptyList(), PendingTakes()).isEmpty())
     }
 
     @Test

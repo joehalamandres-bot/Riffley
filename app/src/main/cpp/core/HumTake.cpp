@@ -33,11 +33,22 @@ HumTakeResult analyseHumTake(EngineCore& core, int rawTrack, int cleanTrack, con
         return result;
     }
     std::vector<float> mic, ref;
-    std::optional<HoldRelease> release;  // declared first: it ends the hold after the lock below is let go
+    std::optional<HoldRelease> release;  // declared first: it ends the hold after any lock below is let go
+    int64_t mark = 0;
     {
         std::lock_guard<std::mutex> lock(core.controlMutex());
-        if (!core.beginAnalysisHold()) return result;  // Busy: something is running
+        if (!core.beginAnalysisHold()) return result;  // Busy: something is running or about to
         release.emplace(core);
+        mark = core.blocksRendered();
+    }
+    // From here no start can be posted. One the audio thread took just before
+    // shows once the block it was taken in has ended: wait for that without the
+    // lock (the audio thread never waits for it), at most kBlockWaitMs.
+    const bool settled = core.waitForBlockAfter(mark);
+    {
+        std::lock_guard<std::mutex> lock(core.controlMutex());
+        // A timed-out wait proves nothing about a start in flight: don't analyse.
+        if (!settled || !core.idleWithNothingToStart()) return result;  // Busy; the hold ends on return
         // Idle and nothing waiting: this only lets a block that began before go Idle finish.
         core.stopAndWait();
         core.track(rawTrack).compact();

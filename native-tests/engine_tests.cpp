@@ -1994,6 +1994,82 @@ static void testAnalysesAndRecordingsNeverOverlap() {
     CHECK(!core.analysisHeld());
 }
 
+// RS04 correction: admission needs a block to END after the hold was taken
+// (a start taken in the block then in progress shows by then). A stalled
+// callback that never ends a block within the wait proves nothing: refused.
+static void testStalledCallbackRefusesAnalysis() {
+    Harness h;
+    putHum(h.core, 2, 0.5);
+    const std::vector<float> rawBefore = h.core.track(2).takeCopy();
+    h.core.setAudioRunning(true);  // an audio thread "runs", but its callback never comes
+    const auto t0 = std::chrono::steady_clock::now();
+    const HumTakeResult r = analyseHumTake(h.core, 2, 1, HumOptions{});
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+    CHECK(r.outcome == HumTakeOutcome::Busy);
+    CHECK(waited.count() >= EngineCore::kBlockWaitMs);   // it did wait the full period...
+    CHECK(waited.count() < EngineCore::kBlockWaitMs * 4);  // ...and not indefinitely
+    CHECK(!h.core.analysisHeld());                       // the hold ended
+    CHECK(h.core.track(1).fullLengthFrames() == 0);       // nothing installed
+    CHECK(h.core.track(2).takeCopy() == rawBefore);       // nothing touched
+    // The wait itself: no block in the period = false; a block ending = true.
+    const int64_t mark = h.core.blocksRendered();
+    CHECK(!h.core.waitForBlockAfter(mark));
+    h.run(1);
+    CHECK(h.core.waitForBlockAfter(mark));
+    h.core.setAudioRunning(false);
+    CHECK(h.core.waitForBlockAfter(h.core.blocksRendered()));  // no audio thread: nothing to wait for
+}
+
+// A callback that is merely late (well inside the wait) still admits the analysis.
+static void testLateCallbackStillAdmitsAnalysis() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    putHum(core, 2, 0.5);
+    core.setAudioRunning(true);
+    std::atomic<bool> go{true};
+    std::thread audio([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));  // late, not stalled
+        std::vector<float> in(kBlock, 0.0f), out(kBlock * 2);
+        while (go) {
+            core.render(in.data(), kBlock, out.data(), kBlock, 2);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    });
+    const HumTakeResult r = analyseHumTake(core, 2, 1, HumOptions{});
+    go = false;
+    audio.join();
+    core.setAudioRunning(false);
+    CHECK(r.outcome == HumTakeOutcome::Done);
+    CHECK(core.track(1).fullLengthFrames() > 0);
+    CHECK(!core.analysisHeld());
+}
+
+// While admission waits for the block to end (lock let go), a start asked for
+// meanwhile is refused, and the engine stays Idle.
+static void testStartsRefusedWhileAdmissionWaits() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    putHum(core, 2, 0.5);
+    core.setAudioRunning(true);  // stalled: admission waits the full period
+    std::atomic<bool> refusedAll{true};
+    std::atomic<bool> done{false};
+    std::thread analysis([&] {
+        analyseHumTake(core, 2, 1, HumOptions{});
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int i = 0; i < 5 && !done; ++i) {
+        std::lock_guard<std::mutex> lock(core.controlMutex());  // not held by the waiting analysis
+        if (core.startPlayback(0) || core.startClickOnly() || core.startRecording(0, 0, 10)) refusedAll = false;
+    }
+    analysis.join();
+    core.setAudioRunning(false);
+    CHECK(refusedAll);
+    CHECK(core.status().state == TransportState::Idle);
+    CHECK(!core.analysisHeld());
+}
+
 int main() {
     gFailures += runChordTests();
     testPlaybackFromASpotMidSong();
@@ -2065,6 +2141,9 @@ int main() {
     testEmptyHumEndsTheHold();
     testAnalysisResultIsUnchanged();
     testAnalysesAndRecordingsNeverOverlap();
+    testStalledCallbackRefusesAnalysis();
+    testLateCallbackStillAdmitsAnalysis();
+    testStartsRefusedWhileAdmissionWaits();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

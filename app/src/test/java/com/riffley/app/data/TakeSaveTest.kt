@@ -62,7 +62,10 @@ class TakeSaveTest {
                 File(path).writeText("ref" + engineTake)
                 return true
             }
+            override fun holdHum() { calls += "holdHum" }
             override fun clearOldNotes() { calls += "clearOldNotes" }
+            override fun restoreOldNotes(): Boolean { calls += "restoreOldNotes"; return true }
+            override fun releaseHum() { calls += "releaseHum" }
             override fun showSaved(file: File): Boolean {
                 calls += "showSaved"
                 engineTake = file.readText()
@@ -277,26 +280,26 @@ class TakeSaveTest {
         } catch (e: IOException) {
         }
         assertTrue(trouble.referenceNotSaved)
-        assertEquals(listOf("backUpHum", "commit", "clearOldNotes", "saveReference"), idea.calls)
+        assertEquals(listOf("backUpHum", "holdHum", "clearOldNotes", "commit", "saveReference"), idea.calls)
         assertEquals("humB", idea.file.readText())
     }
 
-    // RS04: a new hum takes the old hum's notes, analysis and cleaned audio off disk once it is
-    // saved itself (they are in its backup), so an idea closed before the new hum's analysis
-    // finished reopens with the new hum and no notes, never the old hum's notes on it.
+    // RS04: a new hum takes the old hum's notes, analysis, cleaned audio and reference off disk (held
+    // in its backup) before it is written itself, so an idea closed at any point never shows the old
+    // hum's notes on the new hum (see ReplacementHumTest for interruptions with real files).
 
     @Test
-    fun aSavedNewHumClearsTheOldNotesAfterItIsWritten() {
+    fun aSavedNewHumClearsTheOldNotesBeforeItIsWritten() {
         val idea = Idea(tmp())
         idea.engineTake = "humB"
         idea.replaced = true
         idea.save(hum(true))
-        assertEquals(listOf("backUpHum", "commit", "clearOldNotes", "saveReference"), idea.calls)
+        assertEquals(listOf("backUpHum", "holdHum", "clearOldNotes", "commit", "saveReference"), idea.calls)
         assertTrue(hum(true).clearOldNotes)
     }
 
     @Test
-    fun aHumThatCouldntBeSavedLeavesTheOldNotes() {
+    fun aHumThatCouldntBeSavedPutsTheOldNotesBack() {
         val idea = Idea(tmp())
         idea.engineTake = "humB"
         idea.replaced = true
@@ -306,7 +309,8 @@ class TakeSaveTest {
             fail()
         } catch (e: IOException) {
         }
-        assertFalse("clearOldNotes" in idea.calls)
+        // RS04 correction: the old notes went first (held), and are put back before the hold is released.
+        assertEquals(listOf("backUpHum", "holdHum", "clearOldNotes", "commit", "restoreOldNotes", "releaseHum"), idea.calls)
         assertEquals("A", idea.file.readText())
     }
 

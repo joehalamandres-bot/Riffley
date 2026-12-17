@@ -24,6 +24,7 @@ class TakeFinishTest {
         override fun findChords() { calls += "findChords" }
         override fun analyseHum() { calls += "analyseHum" }
         override fun applyMutes() { calls += "applyMutes" }
+        override fun releaseHum() { calls += "releaseHum" }
     }
 
     private fun finish(replaced: Boolean, guitar: Boolean, part: Int = -1, continueFrom: Long = 0, hasHum: Boolean = true): List<String> {
@@ -88,6 +89,7 @@ class TakeFinishTest {
     fun newHumIsAnalysedAfterItsUndoStep() {
         assertEquals(listOf("pushUndo", "analyseHum"), finish(replaced = true, guitar = false, part = 0))
         // A new hum the engine holds nothing of isn't analysed (can't happen: no audio = not replaced).
-        assertEquals(listOf("pushUndo", "applyMutes"), finish(replaced = true, guitar = false, part = 0, hasHum = false))
+        // RS04: a new hum that won't be analysed releases its recovery hold at once (no leftover recovery).
+        assertEquals(listOf("pushUndo", "applyMutes", "releaseHum"), finish(replaced = true, guitar = false, part = 0, hasHum = false))
     }
 }

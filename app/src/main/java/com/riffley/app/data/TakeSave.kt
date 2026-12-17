@@ -31,9 +31,11 @@ data class TakePlan(
     /** The idea counts as changed now (its date in the Ideas list). */
     val touchIdea: Boolean = replaced,
     /**
-     * A new hum: the old hum's notes, analysis and cleaned audio are removed once the new hum is
-     * saved (they were backed up with it, for Undo). Until the new hum's own analysis is saved, the
-     * idea reopens with the new hum and no notes, never with the old hum's notes on it.
+     * A new hum replaces an instrument track (see [TakeSave.run]): its backup is held, the old hum's
+     * notes, analysis, cleaned audio and reference are removed, then the new hum is written. The hold
+     * stays until the new hum's analysis is saved, so if the app closes first the idea reopens with
+     * the hum on disk and no notes (never the old hum's notes on a new hum), and Undo offers to bring
+     * the old hum back whole, hand-edited notes included.
      */
     val clearOldNotes: Boolean = saveReference,
 ) {
@@ -65,8 +67,17 @@ interface TakeSaveOps {
     fun length(): Long
     /** Saves what played under the hum. */
     fun saveReference(path: String): Boolean
-    /** Removes the old hum's notes, analysis and cleaned audio files ([TakePlan.clearOldNotes]). */
+    /**
+     * Holds the instrument track's backup ([RecoveryHold.begin]): until released, it is the complete copy
+     * of the old hum and a recovery stays on offer, even after the app closes. Throws if it can't be held.
+     */
+    fun holdHum()
+    /** Removes the old hum's notes, analysis, cleaned audio and reference. Throws unless all of them are gone. */
     fun clearOldNotes()
+    /** Puts those files back from the backup; true if all of them are back as they were. */
+    fun restoreOldNotes(): Boolean
+    /** Releases the hold of [holdHum] (best effort: one that can't be released leaves a recovery on offer). */
+    fun releaseHum()
     /** After a failed continuation: show the saved take again; true if all of it was read. */
     fun showSaved(file: File): Boolean
 }
@@ -88,11 +99,22 @@ object TakeSave {
         // Continuing: the new bars alone go to a side file, so the whole take before them stays in
         // place until the joined take is complete.
         val added = if (plan.splice) File(file.path + ".new") else file
+        var held = false
+        var newHumWritten = false
         try {
             // The take before this one is backed up first: if that fails, nothing is written over it.
             if (plan.backUpTake) ops.backUpTake()
             // The track's old hum, before the new one replaces it.
             if (plan.backUpHum) ops.backUpHum()
+            if (plan.clearOldNotes) {
+                // From here the backup is the only complete copy of the old hum: held first (nothing is touched if
+                // that fails), and kept held until the new hum's analysis is saved (see TakeFinish).
+                ops.holdHum()
+                held = true
+                // The old hum's notes go BEFORE the new hum is written: whenever the app closes, the hum on disk
+                // never has another hum's notes, analysis, cleaned audio or reference with it.
+                ops.clearOldNotes()
+            }
             // Also stops the run and frees its memory when nothing was recorded (then it writes nothing).
             var saved = ops.commit(added.absolutePath)
             if (plan.splice) {
@@ -103,8 +125,8 @@ object TakeSave {
             }
             if (!plan.replaced) return // nothing recorded: no file is touched
             if (!saved) throw IOException("Couldn't save the recording")
+            newHumWritten = held
             if (ops.length() == 0L) file.delete() // can't happen (no usable audio = not replaced); kept as a guard
-            if (plan.clearOldNotes) ops.clearOldNotes()
             if (plan.saveReference && ops.length() > 0) {
                 if (!ops.saveReference(reference.absolutePath)) {
                     // The new hum is saved but what played under it is still the old one's: the hum is kept
@@ -114,6 +136,12 @@ object TakeSave {
                 }
             }
         } catch (e: Exception) {
+            if (held && !newHumWritten) {
+                // The new hum isn't on disk: the old one is still there whole once its notes are back. Only then is
+                // the hold released; if they can't all be put back it stays, and Undo offers the old hum.
+                if (ops.restoreOldNotes()) ops.releaseHum()
+            }
+            // A new hum that is written (only what played under it failed) keeps the hold until it is analysed.
             if (plan.splice) {
                 // However it failed (even before anything was written), the engine holds only the new
                 // bars, which belong to no take: show the saved take instead. The new bars are dropped.
@@ -140,8 +168,10 @@ interface TakeFinishOps {
     fun autoTrim()
     /** Listen for the new guitar take's chords. */
     fun findChords()
-    /** Analyse a new hum. */
+    /** Analyse a new hum (its analysis releases the hold of [TakeSaveOps.holdHum]). */
     fun analyseHum()
+    /** A new hum that won't be analysed: release its hold now. */
+    fun releaseHum()
     /** Engine mutes only: the track a hum was recorded onto is heard again. */
     fun applyMutes()
 }
@@ -169,7 +199,12 @@ object TakeFinish {
         }
         if (part >= 0) {
             if (plan.pushUndo) ops.pushUndo()
-            if (plan.followUp && hasHum) ops.analyseHum() else ops.applyMutes()
+            if (plan.followUp && hasHum) {
+                ops.analyseHum()
+            } else {
+                ops.applyMutes()
+                if (plan.clearOldNotes) ops.releaseHum()
+            }
         }
     }
 }

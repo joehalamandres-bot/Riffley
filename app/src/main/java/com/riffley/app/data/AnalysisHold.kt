@@ -21,10 +21,24 @@ object AnalysisHold {
         analysing.isNotEmpty() || pending.tracks.any { Slots.partOfRaw(it) >= 0 }
 
     /**
-     * May the notes of instrument track [part] be edited? Not while a new hum's
-     * analysis is under way on it: the analysis replaces them when it ends (an
-     * edit would be lost, and its Undo would bring the old hum's notes back
-     * onto the new hum).
+     * Is instrument track [part]'s musical data about to be replaced? From the moment a new hum on it
+     * is accepted, through its save (or, if that failed, until it is saved again or discarded), to the
+     * end of its analysis. Anything that would write its notes meanwhile (an edit, a key or octave
+     * change, a written bass, a chord change the bass follows) must wait: the new hum's notes replace
+     * them, and their Undo would put the old hum's notes onto the new hum. Other tracks, and sound and
+     * mix changes on this one, are unaffected.
      */
-    fun mayEditNotes(part: Int, analysing: Collection<Int>): Boolean = part !in analysing
+    fun trackBusy(part: Int, analysing: Collection<Int>, pending: PendingTakes, unsaved: UnsavedTakes): Boolean =
+        part >= 0 && (part in analysing || pending.reserves(part) || unsaved.reserves(part))
+
+    /** Instrument tracks with a new hum in progress (saving or being analysed): their recovery hold is not a leftover. */
+    fun inProgress(analysing: Collection<Int>, pending: PendingTakes): Set<Int> =
+        analysing.toSet() + pending.tracks.map { Slots.partOfRaw(it) }.filter { it >= 0 }
+
+    /** Does going from [before] to [next] change (or rewrite) the track's notes, rather than only its sound or mix? */
+    fun changesNotes(before: HumSettings, next: HumSettings): Boolean =
+        before.keyRoot != next.keyRoot || before.scale != next.scale || before.octaveShift != next.octaveShift ||
+            before.quantizeBeats != next.quantizeBeats || before.chords != next.chords ||
+            before.chordShape != next.chordShape || before.removeEcho != next.removeEcho ||
+            before.keyFromChords != next.keyFromChords
 }
