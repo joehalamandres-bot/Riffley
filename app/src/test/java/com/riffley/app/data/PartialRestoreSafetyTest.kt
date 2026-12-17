@@ -39,7 +39,7 @@ class PartialRestoreSafetyTest {
             for (f in listOf(notes, raw, reference, text)) File(this, f.name).writeText(f.readText())
         }
         val part = PartFiles(3, notes, 4, raw, reference, listOf(notes, raw, reference, text))
-        val hold = RecoveryHold(root, File(root, "track1_previous.wav"))
+        val hold = RecoveryHold(root, File(root, "track1_previous.wav"), listOf(0, 1, 2, 3))
     }
 
     /** A delete that fails on the text files and whose restore fails on the raw hum: only partly back (as the app runs it). */
@@ -80,9 +80,9 @@ class PartialRestoreSafetyTest {
     fun theHoldSurvivesTheAppClosing() {
         val idea = Idea(tmp())
         failedDeleteThatCantBePutBack(idea, Engine())
-        val afterRestart = RecoveryHold(idea.root, File(idea.root, "track1_previous.wav"))
+        val afterRestart = RecoveryHold(idea.root, File(idea.root, "track1_previous.wav"), listOf(0, 1, 2, 3))
         assertTrue(afterRestart.isHeld(1))
-        assertEquals("the track is offered for recovery again", listOf(1), afterRestart.held(listOf(0, 1, 2)))
+        assertEquals("the track is offered for recovery again", listOf(1), afterRestart.heldKeys())
         assertFalse(afterRestart.isHeld(2))
     }
 

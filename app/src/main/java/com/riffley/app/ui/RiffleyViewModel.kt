@@ -52,6 +52,8 @@ import com.riffley.app.data.BackupDisplaced
 import com.riffley.app.data.PartDeleteFailed
 import com.riffley.app.data.PartFiles
 import com.riffley.app.data.RecoveryHold
+import com.riffley.app.data.UndoHistory
+import com.riffley.app.data.UndoRef
 import com.riffley.app.data.Restoration
 import com.riffley.app.data.TrackOps
 import com.riffley.app.data.SaveQueue
@@ -122,7 +124,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             song,
             List(MAX_PARTS) { HumStore(getApplication(), id, it) },
             ChordStore(getApplication(), id),
-            RecoveryHold(song.trackFile(GUITAR_TRACK).parentFile!!, song.backupFile(GUITAR_TRACK)),
+            RecoveryHold(song.trackFile(GUITAR_TRACK).parentFile!!, song.backupFile(GUITAR_TRACK), Slots.parts.toList()),
         )
     }
 
@@ -604,14 +606,19 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (follows) metaBefore.copy(written = notesOf(metaBefore.bassPart) ?: metaBefore.written) else metaBefore
         // Set if the edit failed: what could and couldn't be put back.
         var rollback: Rollback? = null
+        // The whole arrangement: the guitar take and its cut, the chord files, every track (audio, analysis, notes).
+        val editKeys = listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS) + Slots.parts
         save(
             work = { f ->
                 backUpGuitarTake(f)
                 for (part in Slots.parts) backUpHum(f, part)
+                backUpChords(f)
                 // From here the backups are the complete copy until the edit is whole: held first, so that if
                 // that can't be written nothing is touched, and so a failed rollback survives the app closing.
+                // The hold is kept through the cut and chord writes below (persist) and released when they are saved.
                 f.recovery.guarded(
-                    keys = listOf(RecoveryHold.GUITAR) + Slots.parts,
+                    keys = editKeys,
+                    releaseWhenDone = false,
                     // Never leave half an edit: every track goes back as it was, on disk and in the engine. Only if all
                     // of it came back are the backups ordinary ones again; otherwise they stay held.
                     rollBack = { rollBack(f).also { rollback = it }.failed.isEmpty() },
@@ -641,14 +648,19 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
             },
             failText = { EditRecovery.message(rollback?.failed ?: emptyList()) },
-            persistFailMessage = "The edit is made, but its cut or chords couldn't be saved. Is the phone's storage full?",
+            persistFailMessage = "The edit is made, but its cut or chords couldn't be saved. Is the phone's storage full? " +
+                "Tap Undo to put the idea back as it was.",
             persist = { f, edited ->
                 // The edit is on disk: its cut and the chords that follow it must be too, even if the app closes now.
                 Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, newTrim(trim)), "the cut")
                 if (chartBefore != null) {
                     writeChords(f, chartAfter, detectedAfter, chromaAfter, metaAfter { edited[it]?.second ?: partState(it)?.notes })
                 }
+                // Everything the edit needs is saved: only now are its backups ordinary ones again. If anything above
+                // failed they stay held, and Undo offers to put the whole arrangement back.
+                f.recovery.releaseOrThrow(editKeys)
             },
+            onPersistError = { refreshUndoLabel() },
             onError = {
                 val r = rollback
                 refreshTake()
@@ -769,18 +781,24 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         SafeFiles.copyIntoDir(partFiles(f, part), humBackupDir(f, part))
     }
 
+    /** Keeps the chord files as they are, so a half-saved arrangement edit can put them back. Save queue. */
+    private fun backUpChords(f: IdeaFiles) {
+        f.recovery.requireFree(RecoveryHold.CHORDS)
+        SafeFiles.copyIntoDir(f.chords.files(), f.recovery.chordsBackupDir())
+    }
+
     /**
      * True (and says why) if one of [keys] (the guitar, or instrument tracks) is left half changed by a
      * failed Delete or arrangement edit: its backup is the only complete copy, so nothing that would replace
      * it may start until Undo has put everything back.
      */
-    private fun recoveryHeld(keys: Iterable<Int> = listOf(RecoveryHold.GUITAR) + Slots.parts): Boolean {
+    private fun recoveryHeld(keys: Iterable<Int> = listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS) + Slots.parts): Boolean {
         val held = files.recovery.held(keys)
         if (held.isEmpty()) return false
-        val message = if (RecoveryHold.GUITAR in held) {
+        val message = if (RecoveryHold.GUITAR in held || RecoveryHold.CHORDS in held) {
             "An edit didn't finish cleanly. Tap Undo to put the idea back before changing it, so nothing is lost."
         } else {
-            val names = held.joinToString(", ") { "track ${it + 1}" }
+            val names = held.filter { it >= 0 }.joinToString(", ") { "track ${it + 1}" }
             "${names.replaceFirstChar { c -> c.uppercase() }} didn't delete cleanly. Tap Undo to bring it back before changing it, so nothing is lost."
         }
         _state.update { it.copy(message = message) }
@@ -789,9 +807,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** What an Undo must recover first: the guitar and tracks left half changed, whatever the Undo history holds. */
     private fun recoveryStep(): UndoStep.Recover? {
-        val held = files.recovery.heldKeys(Slots.parts)
+        val held = files.recovery.heldKeys()
         if (held.isEmpty()) return null
-        return UndoStep.Recover(guitar = RecoveryHold.GUITAR in held, partList = held.filter { it >= 0 })
+        return UndoStep.Recover(
+            guitar = RecoveryHold.GUITAR in held, chords = RecoveryHold.CHORDS in held, partList = held.filter { it >= 0 },
+        )
     }
 
     /** The Undo button's label: a recovery first, else the newest step. */
@@ -914,7 +934,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     // ---- undo for the guitar take ----
 
-    private sealed class UndoStep(val label: String) {
+    private sealed class UndoStep(val label: String) : UndoRef {
         /** Put the cut back where it was ([frames], -1 = no cut). */
         class Cut(val frames: Long) : UndoStep("Undo cut")
         /** Bring back the take kept in the backup file. */
@@ -944,13 +964,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
          * [partList] back from their backups. Not on the Undo list: it is worked out from the held backups,
          * so no amount of Undo history can push it out.
          */
-        class Recover(val guitar: Boolean, val partList: List<Int>) :
-            UndoStep(if (guitar) "Undo failed edit" else "Undo failed delete")
+        class Recover(val guitar: Boolean, val chords: Boolean, val partList: List<Int>) :
+            UndoStep(if (guitar || chords) "Undo failed edit" else "Undo failed delete")
 
         /** Uses the one guitar take backup. */
-        val usesTakeBackup: Boolean get() = this is RestoreTake || this is RestoreAll
+        override val usesTakeBackup: Boolean get() = this is RestoreTake || this is RestoreAll
+        /** Never relies on an instrument track's backup folder. */
+        override val ignoresPartBackups: Boolean get() = this is Cut || this is RestoreTake
         /** The instrument tracks whose hum backup this step uses (or whose notes it belongs to). */
-        val parts: Set<Int> get() = when (this) {
+        override val parts: Set<Int> get() = when (this) {
             is RestoreHum -> setOf(part)
             is Notes -> setOf(part)
             is RestoreAll -> Slots.parts.toSet()
@@ -977,10 +999,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      * of that track ends them too.
      */
     private fun forgetBackups(take: Boolean, parts: Set<Int>) {
-        undoSteps.removeAll {
-            (take && it.usesTakeBackup) ||
-                (it !is UndoStep.Cut && it !is UndoStep.RestoreTake && it.parts.any { p -> p in parts })
-        }
+        val keep = UndoHistory.withoutBackedUpBy(undoSteps, take, parts)
+        undoSteps.clear()
+        undoSteps.addAll(keep)
         refreshUndoLabel()
     }
 
@@ -1039,7 +1060,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if ((recover == null && undoSteps.isEmpty()) || stillSaving()) return
         if (recover != null) {
             // Whatever the Undo history holds, a half-done change is put right first.
-            restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList) {}
+            restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList, chordFiles = recover.chords) {}
             return
         }
         val step = undoSteps.removeLastOrNull() ?: return
@@ -1092,6 +1113,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         step: UndoStep, guitar: Boolean, parts: List<Int>,
         /** The chord files the step brings back (saved with the tracks, so the app closing can't separate them). */
         persistChords: (IdeaFiles) -> Unit = {},
+        /** A recovery of an arrangement edit: the chord files go back from their backup too. */
+        chordFiles: Boolean = false,
         then: () -> Unit,
     ) {
         engine.stopTransport()
@@ -1109,6 +1132,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             work = { f ->
                 val trim = if (guitar) restoreGuitarFiles(f) else null
                 val loaded = parts.associateWith { restoreHumFiles(f, it) }
+                if (chordFiles) SafeFiles.restoreFromDir(f.chords.files(), f.recovery.chordsBackupDir())
                 // The backups stay until everything the Undo writes has reached storage (see persist below).
                 trim to loaded
             },
@@ -1119,8 +1143,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     writeChords = { persistChords(f) },
                     dropBackups = {
                         // The holds go first: if one can't be removed, nothing is dropped and the Undo can be tried again.
-                        f.recovery.finishRecovery((if (guitar) listOf(RecoveryHold.GUITAR) else emptyList()) + parts) {
+                        val keys = (if (guitar) listOf(RecoveryHold.GUITAR) else emptyList()) +
+                            (if (chordFiles) listOf(RecoveryHold.CHORDS) else emptyList()) + parts
+                        f.recovery.finishRecovery(keys) {
                             if (guitar) f.song.backupFile(GUITAR_TRACK).delete()
+                            if (chordFiles) f.recovery.chordsBackupDir().deleteRecursively()
                             for (part in parts) humBackupDir(f, part).deleteRecursively()
                         }
                     },
@@ -1135,6 +1162,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
         ) { (trim, loaded) ->
             if (trim != null) refreshTake()
+            if (step is UndoStep.Recover) {
+                // The backups are consumed: steps that relied on them (the half-done change's own, for one) are gone.
+                forgetBackups(take = step.guitar, parts = step.partList.toSet())
+                if (step.chords) loadChords() // the chart on screen is the one the restored files hold
+            }
             refreshUndoLabel() // a recovery that worked is no longer on offer
             val dropIfEmpty = (step as? UndoStep.RestoreHum)?.dropIfEmpty == true
             for ((part, l) in loaded) {
@@ -2111,6 +2143,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun changeChart(next: ChordChart, undoLabel: String?) {
         val before = _state.value.chords.chart ?: return
         if (next == before) return
+        if (recoveryHeld(listOf(RecoveryHold.CHORDS))) return // a recovery would put the saved chords back over this
         if (undoLabel != null) pushUndo(UndoStep.ChartEdit(undoLabel, before))
         setChart(next, followBass = true)
         saveChords()
