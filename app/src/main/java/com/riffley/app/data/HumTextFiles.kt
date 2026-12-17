@@ -2,6 +2,7 @@ package com.riffley.app.data
 
 import com.riffley.app.audio.HumAnalysis
 import java.io.File
+import java.io.IOException
 
 /**
  * An instrument track's two text files: the hum analysis and the hand-edited notes. Saved with
@@ -69,8 +70,9 @@ class HumTextFiles(private val file: File, private val notesFile: File) {
         }
     }.getOrNull()
 
+    /** Deletes both files; throws if one is still there (so a delete is never reported done when it isn't). */
     fun clear() {
-        file.delete()
-        notesFile.delete()
+        val left = listOf(file, notesFile).filter { it.exists() && !it.delete() && it.exists() }
+        if (left.isNotEmpty()) throw IOException("Couldn't remove ${left.joinToString { it.name }}")
     }
 }
