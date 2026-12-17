@@ -35,6 +35,8 @@ import com.riffley.app.data.LiveHum
 import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
 import com.riffley.app.data.Parts
+import com.riffley.app.data.PartRemoval
+import com.riffley.app.data.PendingTakes
 import com.riffley.app.data.Slots
 import com.riffley.app.data.BassLink
 import com.riffley.app.data.ChordMeta
@@ -198,6 +200,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             failMessage = "Couldn't open this idea's recordings.",
         ) { (hasGuitar, parts) ->
             unsaved = UnsavedTakes() // the engine now holds what this idea's files hold
+            pendingTakes = PendingTakes() // no recording of this idea is on its way
             if (hasGuitar) refreshTake()
             for (part in Slots.parts) {
                 val loaded = parts[part] ?: continue
@@ -868,6 +871,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun beginRecording(track: Int) {
         recordingTrack = track
+        // Its track is reserved from here until the save answers (see settleTake).
+        pendingTakes = pendingTakes.accepted(track)
         sawRun = false
         stopAsked = false
         takeShownBefore = _state.value.take
@@ -1339,14 +1344,25 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun removeEmptyPart(part: Int) {
         val p = partState(part) ?: return
-        if (p.hasContent || _state.value.transport != Transport.Idle) return
-        if (unsavedBlocks(unsaved.mayRemovePart(part))) return
-        dropPart(part)
+        val why = PartRemoval.check(
+            part, hasContent = p.hasContent, idle = _state.value.transport == Transport.Idle,
+            underWay = RecordingStart.underWay(recordingTrack), pending = pendingTakes, unsaved = unsaved,
+        )
+        when (why) {
+            PartRemoval.Allowed -> dropPart(part)
+            PartRemoval.HasContent, PartRemoval.NotIdle -> Unit
+            PartRemoval.RecordingUnderWay -> recordingUnderWay() // says why
+            // A first hum shows nothing until its save answers: the track isn't empty, just not shown yet.
+            PartRemoval.Saving -> _state.update { it.copy(message = "One moment, Riffley is still saving.") }
+            PartRemoval.Unsaved -> unsavedBlocks(false)
+        }
     }
 
     private fun dropPart(part: Int) {
         // Never the only copy of a hum: the track stays until it is saved or discarded.
         if (unsavedBlocks(unsaved.mayRemovePart(part))) return
+        // Nor a track whose recording is still being saved.
+        if (!PartRemoval.mayDrop(part, pendingTakes, unsaved)) return
         val mix = _state.value.mix.reset(Lane.Part(part))
         store.saveMix(mix)
         _state.update {
@@ -1865,6 +1881,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                         applyMutes()
                     }
                 }
+                settleTake(track, part)
             },
             // A new take starts untrimmed: the old cut must not apply to it, even if the app closes now.
             persist = { f, _ ->
@@ -1877,7 +1894,18 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
                 ops = takeFinishOps(track, part, from, takeShownBefore),
             )
+            settleTake(track, part)
         }
+    }
+
+    /**
+     * The save of the recording on [track] answered: its instrument track ([part]) is no longer reserved
+     * by [pendingTakes], and shows whether the engine holds a hum there, so a first hum (saved, or held
+     * unsaved) is never taken for an empty track, and a recording that replaced nothing leaves it empty.
+     */
+    private fun settleTake(track: Int, part: Int) {
+        pendingTakes = pendingTakes.settled(track)
+        if (part >= 0 && engine.trackLengthFrames(track) > 0) updatePart(part) { it.copy(hasTake = true) }
     }
 
     /** The engine and file steps of saving the recording on [track] ([commit] writes the take). Save queue. */
@@ -1914,6 +1942,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun partName(part: Int): String = _state.value.partNames[part]?.lowercase() ?: "melody"
 
     // ---- recordings whose save failed (they exist only in the engine) ----
+
+    /** Recordings accepted whose save hasn't answered yet: their instrument tracks stay (see [PendingTakes]). */
+    private var pendingTakes = PendingTakes()
 
     /** New recordings the engine holds whose save failed. Shown as a warning for as long as there are any. */
     private var unsaved = UnsavedTakes()
