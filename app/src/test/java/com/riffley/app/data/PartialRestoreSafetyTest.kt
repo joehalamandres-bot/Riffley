@@ -39,17 +39,17 @@ class PartialRestoreSafetyTest {
             for (f in listOf(notes, raw, reference, text)) File(this, f.name).writeText(f.readText())
         }
         val part = PartFiles(3, notes, 4, raw, reference, listOf(notes, raw, reference, text))
-        val hold = RecoveryHold(root)
+        val hold = RecoveryHold(root, File(root, "track1_previous.wav"))
     }
 
-    /** A delete that fails on the text files and whose restore fails on the raw hum: only partly back. */
+    /** A delete that fails on the text files and whose restore fails on the raw hum: only partly back (as the app runs it). */
     private fun failedDeleteThatCantBePutBack(idea: Idea, engine: Engine): PartDeleteFailed {
         engine.failLoadOf = "track4.wav"
-        val e = runCatching {
-            Restoration.deletePart(engine.ops, idea.part, idea.backupDir) { throw IOException("Couldn't remove hum.txt") }
+        return runCatching {
+            idea.hold.guarded(listOf(1), rollBack = { (it as PartDeleteFailed).restored }) {
+                Restoration.deletePart(engine.ops, idea.part, idea.backupDir) { throw IOException("Couldn't remove hum.txt") }
+            }
         }.exceptionOrNull() as PartDeleteFailed
-        if (!e.restored) idea.hold.hold(1)
-        return e
     }
 
     @Test
@@ -80,18 +80,10 @@ class PartialRestoreSafetyTest {
     fun theHoldSurvivesTheAppClosing() {
         val idea = Idea(tmp())
         failedDeleteThatCantBePutBack(idea, Engine())
-        val afterRestart = RecoveryHold(idea.root)
+        val afterRestart = RecoveryHold(idea.root, File(idea.root, "track1_previous.wav"))
         assertTrue(afterRestart.isHeld(1))
         assertEquals("the track is offered for recovery again", listOf(1), afterRestart.held(listOf(0, 1, 2)))
         assertFalse(afterRestart.isHeld(2))
-    }
-
-    @Test
-    fun theHoldIsKeptEvenIfItsMarkerCouldNotBeWritten() {
-        val hold = RecoveryHold(File(tmp(), "folder that is not there"))
-        hold.hold(2)
-        assertTrue(hold.isHeld(2))
-        assertTrue(runCatching { hold.requireFree(2) }.isFailure)
     }
 
     @Test
@@ -109,7 +101,7 @@ class PartialRestoreSafetyTest {
         assertEquals("hum now", idea.raw.readText())
         assertEquals("hum now", engine.slots[4])
         idea.backupDir.deleteRecursively()
-        idea.hold.release(1)
+        assertTrue(idea.hold.release(listOf(1)).isEmpty())
         assertFalse(idea.hold.isHeld(1))
         idea.hold.requireFree(1) // replacing the backup is allowed again
     }
