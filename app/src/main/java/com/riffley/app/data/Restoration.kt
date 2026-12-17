@@ -25,6 +25,17 @@ class PartFiles(
 )
 
 /** The earlier Undo backup (the take's file or its cut) was changed and could not be put back as it was. */
+/** What [Restoration.afterFailedRestore] does on screen. */
+interface FailedRestoreOps {
+    /** Put the step back on the Undo list (a recovery is worked out again from the held backups). */
+    fun requeue()
+    fun refreshUndoLabel()
+    /** Show the guitar take the engine holds, with its saved cut. */
+    suspend fun reloadTake()
+    /** Show whether instrument track [part] holds a hum in the engine. */
+    fun showPart(part: Int)
+}
+
 class BackupDisplaced(message: String) : IOException(message)
 
 /** Deleting an instrument track failed; [restored]: it was put back from its backup (false: it wasn't, the backup is kept). */
@@ -66,6 +77,20 @@ object Restoration {
         if (saveCut != null) requireSaved(saveCut(), "the cut")
         writeChords()
         dropBackups()
+    }
+
+    /**
+     * The screen after an Undo or recovery that couldn't finish (its backups are all still there): the step
+     * is offered again ([ops] requeue), and what the engine holds now is shown, but only for what the step
+     * restores. The guitar take is reloaded only when [guitar] is part of it: an instrument-only restore
+     * never touches the guitar, so reloading it would only put the saved cut (and the chord work that
+     * follows a cut) over whatever the guitar holds now, which may be a newer take not saved yet.
+     */
+    suspend fun afterFailedRestore(guitar: Boolean, parts: List<Int>, ops: FailedRestoreOps) {
+        ops.requeue()
+        ops.refreshUndoLabel()
+        if (guitar) ops.reloadTake()
+        for (part in parts) ops.showPart(part)
     }
 
     /**
