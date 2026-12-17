@@ -14,7 +14,13 @@ import java.io.IOException
  *
  * The marker is ONE file listing every held key, replaced atomically. So a hold set can never be released
  * halfway: a change to it either happens whole or not at all, and a failure always leaves *more* held, never
- * less. A marker that can't be read holds everything that has a backup.
+ * less.
+ *
+ * A marker that can't be read is different: nothing says which backups are the unfinished ones, and a
+ * backup is older than what has been recorded since, so restoring any of them could overwrite newer work.
+ * So that state ([unverified]) *protects* every backup (nothing replaces one, no hold is begun or released,
+ * the unreadable marker is never rewritten into a readable one) but offers NO automatic restore. The way out
+ * is [setAside]: every old copy is moved, not deleted, into a folder of its own and the marker with it.
  *
  * Keys: [GUITAR] for the guitar take (its backup file and the cut kept with it), [CHORDS] for the chord files,
  * or an instrument track's part index (its backup folder: audio, analysis and edited notes).
@@ -23,6 +29,7 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File, privat
     companion object {
         const val GUITAR = -1
         const val CHORDS = -2
+        const val SET_ASIDE_DIR = "recovery_set_aside"
     }
 
     private val marker = File(dir, "recovery.incomplete")
@@ -44,14 +51,38 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File, privat
         else -> backupDir(key).exists()
     }
 
-    /** The keys the marker lists (unreadable: every key). */
-    private fun listed(): Set<Int> {
-        if (!marker.exists()) return emptySet()
+    private sealed interface Marker {
+        object None : Marker
+        class Keys(val keys: Set<Int>) : Marker
+        object Unreadable : Marker
+    }
+
+    private fun read(): Marker {
+        if (!marker.exists()) return Marker.None
         return try {
-            marker.readLines().filter { it.isNotBlank() }.map { it.trim().toInt() }.toSet()
+            Marker.Keys(marker.readLines().filter { it.isNotBlank() }.map { it.trim().toInt() }.toSet())
         } catch (e: Exception) {
-            everyKey.toSet()
+            Marker.Unreadable
         }
+    }
+
+    private fun anyBackup() = everyKey.any(::backupPresent)
+
+    /**
+     * The keys the readable marker lists. An unreadable marker lists none: with backups around, nothing may be
+     * written over it (see [begin]); without any, it has nothing to protect and is plain junk.
+     */
+    private fun listed(): Set<Int> = (read() as? Marker.Keys)?.keys ?: emptySet()
+
+    /**
+     * True if the marker can't be read and some backup exists: those backups are kept as they are, but which
+     * of them (if any) belong to an unfinished change is unknown, so none is ever restored automatically.
+     */
+    fun unverified(): Boolean {
+        if (read() !is Marker.Unreadable) return false
+        if (anyBackup()) return true
+        runCatching { marker.delete() } // nothing left to protect: an unreadable marker is just junk
+        return false
     }
 
     /** Replaces the marker with [keys] (or removes it when empty), whole or not at all. Throws on failure. */
@@ -67,13 +98,18 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File, privat
      * Holds [keys] (as well as whatever is held). Throws, changing nothing, if the marker can't be written: the
      * caller must then not start the change, because it couldn't be recovered after the app closed.
      */
-    fun begin(keys: Collection<Int>) = write(listed() + keys)
+    fun begin(keys: Collection<Int>) {
+        // Never replace an unreadable marker with a readable one: that would make every backup look unfinished.
+        if (unverified()) throw IOException("The recovery information can't be read, so nothing can be changed safely")
+        write(listed() + keys)
+    }
 
     /**
      * Stops holding [keys], all of them or none. Returns the keys that are still held because the marker
      * couldn't be changed (empty = released); nothing is ever half released.
      */
     fun release(keys: Collection<Int>): List<Int> {
+        if (unverified()) return keys.filter(::backupPresent) // can't be told apart from the rest: stays as it is
         val now = listed()
         if (now.none { it in keys }) return emptyList()
         return try {
@@ -88,17 +124,46 @@ class RecoveryHold(private val dir: File, private val guitarBackup: File, privat
     private fun live(): Set<Int> {
         val listed = listed()
         val live = listed.filter(::backupPresent).toSet()
-        if (live.size != listed.size) runCatching { write(live) } // best effort; stale keys never count as held either way
+        if (live.size != listed.size && read() is Marker.Keys) runCatching { write(live) } // best effort; stale keys never count as held either way
         return live
     }
 
-    fun isHeld(key: Int): Boolean = key in live()
+    /** Protected: the key's backup must not be replaced (listed in the marker, or the marker can't be read). */
+    fun isHeld(key: Int): Boolean = backupPresent(key) && (key in live() || unverified())
 
-    /** The held keys among [keys], in order. */
-    fun held(keys: Iterable<Int>): List<Int> = live().let { l -> keys.filter { it in l } }
+    /** The protected keys among [keys], in order. */
+    fun held(keys: Iterable<Int>): List<Int> = keys.filter(::isHeld)
 
-    /** Everything held: the guitar, the chords and the instrument tracks. What Undo must recover first. */
+    /** Everything protected: the guitar, the chords and the instrument tracks. */
     fun heldKeys(): List<Int> = held(everyKey)
+
+    /** The keys among [keys] a readable marker says are unfinished: what Undo may recover. Never any if it is unreadable. */
+    fun restorable(keys: Iterable<Int>): List<Int> = live().let { l -> keys.filter { it in l } }
+
+    /** What Undo recovers first: the guitar, the chords and the tracks left unfinished, in a fixed order. */
+    fun restorableKeys(): List<Int> = restorable(everyKey)
+
+    /**
+     * Moves every old copy (and the marker) into a new folder of its own, so the idea carries on from what is
+     * recorded now. Nothing is deleted: the copies stay on the phone, in the folder this returns. Throws if
+     * something couldn't be moved (what was already moved stays moved, the rest stays protected).
+     */
+    fun setAside(rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) }): File {
+        val root = File(dir, SET_ASIDE_DIR)
+        var n = 1
+        while (File(root, "set_aside_$n").exists()) n++
+        val target = File(root, "set_aside_$n")
+        if (!target.mkdirs() && !target.isDirectory) throw IOException("Couldn't make the folder for the old copies")
+        fun move(from: File, name: String = from.name) {
+            if (!from.exists()) return
+            if (!rename(from, File(target, name))) throw IOException("Couldn't move ${from.name} aside")
+        }
+        move(guitarBackup)
+        move(chordsBackupDir())
+        for (part in parts) move(backupDir(part))
+        move(marker) // last: until every copy is out of the way, they all stay protected
+        return target
+    }
 
     /**
      * Runs [change] with [keys] held. If they can't be held, [change] never starts. One that throws is rolled
