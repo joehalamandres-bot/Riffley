@@ -104,26 +104,41 @@ class ChordLearningStore(
     }
 }
 
-/** The open idea's chord chart, the detector's own version of it, and the bass it wrote. */
-class ChordStore(context: Context, songId: String) {
-    private val dir = File(context.filesDir, "songs/$songId").apply { mkdirs() }
+/**
+ * The open idea's chord chart, the detector's own version of it, and the bass it wrote. Each is a text
+ * file saved by staged replacement ([SafeFiles.writeTextAtomically]): a full phone or a killed app leaves
+ * the previous contents, never half a file.
+ */
+class ChordStore(private val dir: File) {
+    constructor(context: Context, songId: String) : this(File(context.filesDir, "songs/$songId").apply { mkdirs() })
+
     private val chartFile = File(dir, "chords.txt")
     private val detectedFile = File(dir, "chords_detected.txt")
     private val chromaFile = File(dir, "chords_chroma.txt")
     private val metaFile = File(dir, "chords_meta.txt")
 
     fun loadChart(): ChordChart? = chartFile.takeIf { it.exists() }?.let { ChordChart.decode(it.readText()) }
-    fun saveChart(c: ChordChart?) = if (c == null) chartFile.delete().let {} else chartFile.writeText(ChordChart.encode(c))
+    fun saveChart(c: ChordChart?) = write(chartFile, c?.let(ChordChart::encode))
 
     fun loadDetected(): ChordChart? = detectedFile.takeIf { it.exists() }?.let { ChordChart.decode(it.readText()) }
-    fun saveDetected(c: ChordChart?) = if (c == null) detectedFile.delete().let {} else detectedFile.writeText(ChordChart.encode(c))
+    fun saveDetected(c: ChordChart?) = write(detectedFile, c?.let(ChordChart::encode))
 
     fun loadChroma(): List<FloatArray> = chromaFile.takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() }
         ?.map { l -> l.trim().split(" ").map { it.toFloatOrNull() ?: 0f }.toFloatArray() } ?: emptyList()
     fun saveChroma(c: List<FloatArray>) =
-        chromaFile.writeText(c.joinToString("\n") { x -> x.joinToString(" ") { "%.4f".format(java.util.Locale.ROOT, it) } })
+        write(chromaFile, c.joinToString("\n") { x -> x.joinToString(" ") { "%.4f".format(java.util.Locale.ROOT, it) } })
 
     /** The bass written from the chart and where it lives (see [ChordMeta]). */
     fun loadMeta(): ChordMeta = if (metaFile.exists()) ChordMeta.decode(metaFile.readText()) else ChordMeta()
-    fun saveMeta(m: ChordMeta) = metaFile.writeText(ChordMeta.encode(m))
+    fun saveMeta(m: ChordMeta) = write(metaFile, ChordMeta.encode(m))
+
+    /** null deletes the file (there is nothing to keep). */
+    private fun write(file: File, text: String?) {
+        if (text == null) {
+            file.delete()
+            return
+        }
+        file.parentFile?.mkdirs()
+        SafeFiles.writeTextAtomically(file, text)
+    }
 }
