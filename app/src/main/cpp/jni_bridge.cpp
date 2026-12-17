@@ -11,6 +11,7 @@
 #include "OboeEngine.h"
 #include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
+#include "core/TakeCommit.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
 
@@ -114,6 +115,13 @@ JNI_FN(void, nativeGetStatus)(JNIEnv* env, jobject, jlong h, jdoubleArray out) {
     env->SetDoubleArrayRegion(out, 0, n, values);
 }
 
+// True once the last recording on `track` really replaced its take (it got past
+// the count-in); false when it was cancelled during the count-in.
+JNI_FN(jboolean, nativeTakeReplaced)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return false;
+    return engine(h)->core().track(track).replacedByRecording();
+}
+
 JNI_FN(jlong, nativeTrackLength)(JNIEnv*, jobject, jlong h, jint track) {
     if (!validTrack(track)) return 0;
     return engine(h)->core().track(track).lengthFrames();
@@ -135,12 +143,27 @@ JNI_FN(jint, nativeGetPeaks)(JNIEnv* env, jobject, jlong h, jint track, jlong fr
 // spare buffer and writes the take to `path`.
 JNI_FN(jboolean, nativeCommitTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
     if (!validTrack(track)) return false;
-    EngineCore& core = engine(h)->core();
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    riffley::Track& t = core.track(track);
-    t.compact();
-    return riffley::writeWavMono(toString(env, path), t.takeCopy(), core.sampleRate());
+    // Writes only a take that a recording really replaced (see core/TakeCommit.h);
+    // a cancelled one leaves the file alone and counts as done.
+    return riffley::commitTake(engine(h)->core(), track, toString(env, path)) != riffley::CommitResult::Failed;
+}
+
+// Retry of a failed save: writes the take the engine holds, replaced just now or not.
+JNI_FN(jboolean, nativeSaveTake)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    return riffley::saveEngineTake(engine(h)->core(), track, toString(env, path));
+}
+
+// Drops what played under a hum (its take stays).
+JNI_FN(void, nativeClearReference)(JNIEnv*, jobject, jlong h, jint track) {
+    if (!validTrack(track)) return;
+    riffley::clearReference(engine(h)->core(), track);
+}
+
+// Loads a take (or, with reference, what played under it) only if all of it can be read.
+JNI_FN(jboolean, nativeLoadWhole)(JNIEnv* env, jobject, jlong h, jint track, jstring path, jboolean reference) {
+    if (!validTrack(track)) return false;
+    return riffley::loadWhole(engine(h)->core(), track, toString(env, path), reference);
 }
 
 namespace {
@@ -202,22 +225,23 @@ JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
 
 // After a recording that continued the song from startFrame: puts the old
 // take (read from oldPath) before it, cut or padded with silence to
-// startFrame, and saves the joined take to outPath.
+// startFrame, and saves the joined take to outPath. False, with the engine
+// and the file at outPath left as they were, if the old take can't be read
+// completely or the joined take can't be written.
 JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, jstring oldPath, jlong startFrame,
                                    jstring outPath) {
     if (!validTrack(track) || startFrame < 0) return false;
     EngineCore& core = engine(h)->core();
-    std::vector<float> joined;
-    if (!riffley::readWavMono(toString(env, oldPath), core.sampleRate(), joined)) joined.clear();
-    joined.resize(static_cast<size_t>(startFrame), 0.0f);
     std::lock_guard<std::mutex> lock(core.controlMutex());
     core.stopAndWait();
     riffley::Track& t = core.track(track);
-    const std::vector<float> added = t.takeCopy();
-    joined.insert(joined.end(), added.begin(), added.end());
-    const bool ok = riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate());
+    // The take before must be read completely: if not, nothing is written and the engine is left as it was.
+    std::vector<float> joined;
+    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined)) return false;
+    // Replaces the file only once the joined take is complete; the engine follows only if it was saved.
+    if (!riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate())) return false;
     t.setTake(std::move(joined));
-    return ok;
+    return true;
 }
 
 JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
@@ -229,6 +253,20 @@ JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jst
     core.stopAndWait();
     core.track(track).setTake(std::move(samples));
     return true;
+}
+
+// Like nativeLoadTrack, but true only if the file held all the audio its header
+// promises. A damaged file is still loaded as far as it goes, as when opening.
+JNI_FN(jboolean, nativeLoadTrackChecked)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> samples;
+    bool complete = false;
+    if (!riffley::readWavMono(toString(env, path), core.sampleRate(), samples, &complete)) return false;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setTake(std::move(samples));
+    return complete;
 }
 
 JNI_FN(void, nativeClearTrack)(JNIEnv*, jobject, jlong h, jint track) {
@@ -458,6 +496,19 @@ JNI_FN(jboolean, nativeLoadReference)(JNIEnv* env, jobject, jlong h, jint track,
     core.stopAndWait();
     core.track(track).setReference(std::move(samples));
     return true;
+}
+
+// As nativeLoadTrackChecked, for the reference (what played while recording).
+JNI_FN(jboolean, nativeLoadReferenceChecked)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
+    if (!validTrack(track)) return false;
+    EngineCore& core = engine(h)->core();
+    std::vector<float> samples;
+    bool complete = false;
+    if (!riffley::readWavMono(toString(env, path), core.sampleRate(), samples, &complete)) return false;
+    std::lock_guard<std::mutex> lock(core.controlMutex());
+    core.stopAndWait();
+    core.track(track).setReference(std::move(samples));
+    return complete;
 }
 
 // Trim: the take plays up to `frames` (-1 for all of it).

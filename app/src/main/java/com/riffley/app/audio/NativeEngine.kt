@@ -97,6 +97,13 @@ class NativeEngine {
 
     /** Length as it plays, after any trim. */
     fun trackLengthFrames(track: Int): Long = nativeTrackLength(handle, track)
+
+    /**
+     * Whether the last recording on [track] really replaced its take: it got past the
+     * count-in, however briefly. Asked of the engine itself, so it is right even if the
+     * app never saw the Recording state between two status polls.
+     */
+    fun takeReplaced(track: Int): Boolean = nativeTakeReplaced(handle, track)
     /** Length of the whole recording, ignoring the trim. */
     fun fullLengthFrames(track: Int): Long = nativeFullLength(handle, track)
     /** Trim: play the take only up to [frames]; -1 plays all of it. */
@@ -106,8 +113,24 @@ class NativeEngine {
     fun peaks(track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int =
         nativeGetPeaks(handle, track, framesPerBucket, live, out)
 
-    /** After a recording: trims latency, frees memory and saves the take as a WAV file. */
+    /**
+     * After a recording: trims latency and frees memory, then saves the take as a WAV file, but only if the
+     * recording really replaced it ([takeReplaced]). A cancelled one writes nothing and returns true.
+     * False only when a new take couldn't be written (the file is then as it was).
+     */
     fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
+    /**
+     * Writes the take the engine holds on [track] to [path], replaced just now or not: the retry of a
+     * save that failed. True only if all of it was written (an empty take is never written).
+     */
+    fun saveTake(track: Int, path: String): Boolean = nativeSaveTake(handle, track, path)
+    /**
+     * Loads [path] onto [track] (as its reference with [reference]) only if all of it can be read;
+     * otherwise the engine keeps what it holds. For discarding an unsaved take.
+     */
+    fun loadWhole(track: Int, path: String, reference: Boolean = false): Boolean = nativeLoadWhole(handle, track, path, reference)
+    /** Drops what played under the hum on [track]; its take stays. */
+    fun clearReference(track: Int) = nativeClearReference(handle, track)
     fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
@@ -120,6 +143,14 @@ class NativeEngine {
     fun saveTrack(track: Int, path: String): Boolean = nativeSaveTrack(handle, track, path)
     fun saveReference(track: Int, path: String): Boolean = nativeSaveReference(handle, track, path)
     fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
+
+    /**
+     * Like [loadTrack] (a damaged file is loaded as far as it goes, so it can still be opened), but true only
+     * if the whole file was there. For putting a saved take back, where a part is not good enough.
+     */
+    fun loadTrackChecked(track: Int, path: String): Boolean = nativeLoadTrackChecked(handle, track, path)
+    /** As [loadTrackChecked], for what played while a hum was recorded. */
+    fun loadReferenceChecked(track: Int, path: String): Boolean = nativeLoadReferenceChecked(handle, track, path)
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
@@ -224,13 +255,19 @@ class NativeEngine {
     private external fun nativeStopTransport(h: Long)
     private external fun nativeGetStatus(h: Long, out: DoubleArray)
     private external fun nativeTrackLength(h: Long, track: Int): Long
+    private external fun nativeTakeReplaced(h: Long, track: Int): Boolean
     private external fun nativeGetPeaks(h: Long, track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int
     private external fun nativeCommitTake(h: Long, track: Int, path: String): Boolean
+    private external fun nativeSaveTake(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadWhole(h: Long, track: Int, path: String, reference: Boolean): Boolean
+    private external fun nativeClearReference(h: Long, track: Int)
     private external fun nativeLoadTrack(h: Long, track: Int, path: String): Boolean
     private external fun nativeClearTrack(h: Long, track: Int)
     private external fun nativeSaveTrack(h: Long, track: Int, path: String): Boolean
     private external fun nativeSaveReference(h: Long, track: Int, path: String): Boolean
     private external fun nativeLoadReference(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadTrackChecked(h: Long, track: Int, path: String): Boolean
+    private external fun nativeLoadReferenceChecked(h: Long, track: Int, path: String): Boolean
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
     private external fun nativeSetTrackFx(h: Long, track: Int, values: FloatArray)

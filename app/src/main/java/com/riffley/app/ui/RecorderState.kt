@@ -55,8 +55,11 @@ data class RecorderUiState(
     val drums: DrumUiState = DrumUiState(),
     val tuner: TunerUiState = TunerUiState(),
     val ideas: IdeasUiState = IdeasUiState(),
-    /** The track Record records onto (DAW-style record arm): Guitar or an instrument track ([Lane.Part]). */
-    val armed: Lane = Lane.Guitar,
+    /**
+     * The track Record records onto (DAW-style record arm): Guitar or an instrument
+     * track ([Lane.Part]). Null = nothing armed: the mic is closed and Record is greyed out.
+     */
+    val armed: Lane? = Lane.Guitar,
     /** Record guitar adds bars after the take (from [continueFromBar]) instead of replacing it. */
     val continueTake: Boolean = false,
     /** The bar (from 1) a continued take starts at: the first bar after the take. */
@@ -69,6 +72,11 @@ data class RecorderUiState(
     val exporting: Boolean = false,
     /** A file ready to share: the screen opens the phone's share sheet, then calls shareOpened(). */
     val share: ShareRequest? = null,
+    /**
+     * A new recording couldn't be saved and exists only until Riffley closes. Shown for as long
+     * as it lasts, with Save (tries again) and Discard (confirm first: goes back to the saved version).
+     */
+    val unsaved: UnsavedUi? = null,
 ) {
     private val takingTake: Boolean get() = transport == Transport.Recording || transport == Transport.CountIn
     /** Counting in for, or recording, the guitar. */
@@ -91,6 +99,9 @@ data class RecorderUiState(
     /** Track names: the sound, numbered when two tracks share it ("Piano 2"). */
     val partNames: Map<Int, String> get() = Parts.names(parts.map { it.index to it.settings.sound })
 }
+
+/** The warning for a recording that isn't saved; [text] says what is at risk and what to do. */
+data class UnsavedUi(val text: String)
 
 /** The mixed-down idea as an audio file, to hand to the phone's share sheet. */
 data class ShareRequest(val path: String, val mimeType: String, val title: String)

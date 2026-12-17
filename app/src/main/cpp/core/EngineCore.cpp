@@ -60,6 +60,14 @@ void EngineCore::setEchoTempo(double framesPerBeat) {
 
 void EngineCore::setAudioRunning(bool running) { mAudioRunning.store(running); }
 
+void EngineCore::audioStopped() {
+    mAudioRunning.store(false);
+    // Left pending, it would run on the next audio callback after the streams
+    // reopen, long after the run it belonged to was stopped.
+    mPending.store(Command::None);
+    finishRecordingAndIdle();
+}
+
 void EngineCore::setTempo(double bpm) { mBpm.store(std::clamp(bpm, kMinBpm, kMaxBpm)); }
 
 void EngineCore::setBeatsPerBar(int beats) { mBeatsPerBar.store(std::clamp(beats, 1, 12)); }
@@ -180,6 +188,15 @@ void EngineCore::applyCommand(Command command) {
             return;
         default:
             break;
+    }
+    if (command == Command::CountIn) {
+        const int armed = mArmed.load();
+        if (armed < 0 || armed >= kMaxTracks) {
+            // No track to record onto (the run it was posted for was stopped
+            // meanwhile): don't start a count-in that has nowhere to record.
+            finishRecordingAndIdle();
+            return;
+        }
     }
     mRunFramesPerBeat = Metronome::framesPerBeat(mSampleRate, mBpm.load());
     mRunBeatsPerBar = mBeatsPerBar.load();
@@ -304,7 +321,12 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         }
 
         if (state != TransportState::Idle) ++frame;
-        if (state == TransportState::CountIn && frame >= countIn) {
+        if (state == TransportState::CountIn && frame >= countIn && armed < 0) {
+            // Nothing armed to record onto (see applyCommand): end the run.
+            finishRecordingAndIdle();
+            state = TransportState::Idle;
+            recordFromInput = -1;
+        } else if (state == TransportState::CountIn && frame >= countIn) {
             mTracks[static_cast<size_t>(armed)].beginRecording(mArmLatency.load(std::memory_order_relaxed));
             state = TransportState::Recording;
             setStateFromAudio(state);
