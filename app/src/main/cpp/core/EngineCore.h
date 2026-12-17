@@ -76,6 +76,16 @@ public:
                         int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
     bool startPlayback(int64_t fromFrame = 0);  // song frame to start at; 0 = the top
     bool startClickOnly();
+    // While a hum is being analysed (see core/HumTake), the three starts above
+    // refuse (return false, change nothing): the analysis installs its result
+    // when it ends, which must never stop a recording or playback. Both sides
+    // run under controlMutex(), so a start and an analysis can't overlap.
+    // beginAnalysisHold() succeeds only while the transport is Idle and no
+    // command is waiting (a Stop not yet taken is harmless): it never stops
+    // anything itself. Every successful begin needs one endAnalysisHold().
+    bool beginAnalysisHold();
+    void endAnalysisHold();
+    bool analysisHeld() const { return mAnalysisHolds.load() > 0; }
     // Stops the transport and waits until the audio thread no longer touches
     // the tracks, so the caller may then change them.
     void stopAndWait();
@@ -133,6 +143,8 @@ private:
     void post(Command command);
     // Waits (up to 0.5 s) until the audio thread finishes the block it is in.
     void waitForOneBlock();
+    // Idle, and no command waiting except a Stop (harmless when Idle).
+    bool idleWithNothingToStart() const;
     void applyCommand(Command command);
     void finishRecordingAndIdle();
     void setStateFromAudio(TransportState s) { mState.store(s, std::memory_order_release); }
@@ -169,6 +181,7 @@ private:
     std::mutex mControlMutex;
 
     std::atomic<Command> mPending{Command::None};
+    std::atomic<int> mAnalysisHolds{0};
     std::atomic<TransportState> mState{TransportState::Idle};
     std::atomic<bool> mAudioRunning{false};
     // bounce() is rendering on the control thread: the audio thread leaves the

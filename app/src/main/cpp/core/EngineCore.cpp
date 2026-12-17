@@ -123,6 +123,7 @@ void EngineCore::stopAndWait() {
 bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference,
                                 int64_t stopAtSongFrame, int64_t songStartFrame) {
     if (track < 0 || track >= kMaxTracks) return false;
+    if (analysisHeld()) return false;  // a hum analysis would stop it when it ends
     stopAndWait();
     const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
     mTracks[static_cast<size_t>(track)].prepareRecording(
@@ -140,6 +141,7 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
 }
 
 bool EngineCore::startPlayback(int64_t fromFrame) {
+    if (analysisHeld()) return false;
     stopAndWait();
     const int64_t length = songLengthFrames();
     if (length <= 0) return false;
@@ -150,10 +152,33 @@ bool EngineCore::startPlayback(int64_t fromFrame) {
 }
 
 bool EngineCore::startClickOnly() {
+    if (analysisHeld()) return false;
     stopAndWait();
     mSongStart.store(0);
     post(Command::Click);
     return true;
+}
+
+bool EngineCore::idleWithNothingToStart() const {
+    if (mState.load() != TransportState::Idle) return false;
+    const Command pending = mPending.load();
+    return pending == Command::None || pending == Command::Stop;
+}
+
+bool EngineCore::beginAnalysisHold() {
+    if (!idleWithNothingToStart()) return false;
+    mAnalysisHolds.fetch_add(1);
+    // The audio thread takes a command before it sets the state that command
+    // leads to, in the same block: a start taken just now still reads as Idle.
+    // Once the block it is in has ended, it shows.
+    waitForOneBlock();
+    if (idleWithNothingToStart()) return true;
+    endAnalysisHold();
+    return false;
+}
+
+void EngineCore::endAnalysisHold() {
+    if (mAnalysisHolds.load() > 0) mAnalysisHolds.fetch_sub(1);
 }
 
 int64_t EngineCore::songLengthFrames() const {

@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.riffley.app.audio.DemoExporter
 import com.riffley.app.audio.EngineStatus
 import com.riffley.app.audio.HumAnalysis
+import com.riffley.app.audio.HumAnalysisOutcome
 import com.riffley.app.audio.NativeEngine
 import com.riffley.app.audio.Transport
+import com.riffley.app.data.AnalysisHold
 import com.riffley.app.data.Arrange
 import com.riffley.app.data.RecordArm
 import com.riffley.app.data.BassStyle
@@ -217,6 +219,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         ) { (hasGuitar, parts) ->
             unsaved = UnsavedTakes() // the engine now holds what this idea's files hold
             pendingTakes = PendingTakes() // no recording of this idea is on its way
+            analysisWaiting.clear() // nor an analysis of one
             if (hasGuitar) refreshTake()
             for (part in Slots.parts) {
                 val loaded = parts[part] ?: continue
@@ -543,6 +546,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         pollJob?.cancel()
         engine.stop()
         // A take still being written as the app closes needs the engine: free it once that's done.
+        // A hum analysis, chord detection or export still running in the engine is waited for too
+        // (NativeEngine.release); its result isn't kept (a hum analysed only partly reopens without notes).
         saves.whenIdle { engine.release() }
     }
 
@@ -558,6 +563,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             engine.stopTransport()
             return
         }
+        // A new hum's notes are being found: the engine won't start a recording until that's done.
+        if (analysisHolds()) return
         // The last take may still be on its way to disk: a new recording would cut it short.
         if (stillSaving(alsoAnalysing = false)) return
         // A new take (or bars added to one) would replace, or be heard over, a recording only the engine holds.
@@ -985,6 +992,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         when (_state.value.transport) {
             Transport.Playing -> engine.stopTransport()
             Transport.Idle, Transport.ClickOnly -> {
+                if (analysisHolds()) return
                 if (notesDirty.isNotEmpty()) applyDirtyNotes()
                 val from = (_state.value.playFromSeconds * sampleRate).toLong()
                 if (!engine.startPlayback(from)) {
@@ -1012,7 +1020,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Tapping the metronome starts or stops the click on its own. */
     override fun onMetronomePressed() {
         when (_state.value.transport) {
-            Transport.Idle -> if (!recordingUnderWay()) engine.startClickOnly()
+            Transport.Idle -> if (!recordingUnderWay() && !analysisHolds()) engine.startClickOnly()
             Transport.ClickOnly -> engine.stopTransport()
             else -> Unit
         }
@@ -1357,6 +1365,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     override fun shareIdea() {
         val s = _state.value
         if (s.exporting) return
+        // The export would leave out the notes of a hum still being analysed.
+        if (analysisHolds()) return
         if (s.transport == Transport.ClickOnly) engine.stopTransport()
         else if (!idle()) return
         _state.update { it.copy(exporting = true) }
@@ -1566,7 +1576,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** Replaces the notes of instrument track [part] (a hum's or written ones) with [notes]. Undo puts them back. */
     fun setPartNotes(part: Int, notes: List<PlayedNote>, undoLabel: String, undoMeta: ChordMeta? = null) {
-        if (partState(part) == null || editBlocked(MusicEdits.notes(part))) return
+        if (partState(part) == null || editBlocked(MusicEdits.notes(part)) || notesBeingFound(part)) return
         pushNotesUndo(part, undoLabel, undoMeta)
         setEditedNotes(part, notes)
     }
@@ -1684,14 +1694,32 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val p = partState(part) ?: return
         if (p.analysing || editBlocked(MusicEdits.notes(part))) return
         updatePart(part) { it.copy(analysing = true) }
+        runAnalysis(part)
+    }
+
+    /**
+     * Analyses the hum on instrument track [part], already shown as analysing. The engine does it
+     * only while nothing plays or records, and meanwhile refuses Record, Play and the click (see
+     * [AnalysisHold]), so it never cuts anything short. If something was playing it does nothing:
+     * [onStatus] tries again once the transport is idle.
+     */
+    private fun runAnalysis(part: Int) {
+        val p = partState(part) ?: return
+        analysisWaiting -= part
         val removeEcho = p.settings.removeEcho
         // Work for this idea only (canLeaveIdea waits for this anyway).
         val f = files
-        viewModelScope.launch {
-            val analysis = withContext(Dispatchers.Default) {
+        analysisJobs[part] = viewModelScope.launch {
+            val outcome = withContext(Dispatchers.Default) {
                 engine.analyzeHum(Slots.raw(part), Slots.notes(part), cancelEcho = removeEcho)
             }
             if (f !== files) return@launch
+            if (outcome is HumAnalysisOutcome.Busy) {
+                // Nothing was analysed or changed; the track keeps showing that its notes are on the way.
+                analysisWaiting += part
+                return@launch
+            }
+            val analysis = (outcome as? HumAnalysisOutcome.Done)?.analysis
             if (analysis != null) {
                 save(work = { idea ->
                     if (!engine.saveTrack(Slots.notes(part), idea.song.trackFile(Slots.notes(part)).absolutePath)) {
@@ -1706,6 +1734,37 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             else if (analysis.notes.isEmpty()) _state.update { it.copy(message = "No notes found. Try humming louder or closer.") }
             reshapeNotes(part)
             applyMutes()
+        }
+    }
+
+    /** Running hum analyses, by instrument track. */
+    private val analysisJobs = HashMap<Int, Job>()
+
+    /** Instrument tracks whose analysis found something playing: analysed once the transport is idle. */
+    private val analysisWaiting = LinkedHashSet<Int>()
+
+    private fun analysingParts(): List<Int> = _state.value.parts.filter { it.analysing }.map { it.index }
+
+    /** True (and says so) if Record, Play, the click or a drum preview must wait for a hum's notes. */
+    private fun analysisHolds(): Boolean {
+        if (!AnalysisHold.blocksStart(analysingParts(), pendingTakes)) return false
+        _state.update { it.copy(message = AnalysisHold.MESSAGE) }
+        return true
+    }
+
+    /** True (and says so) if [part]'s notes are about to be replaced by its new hum's analysis. */
+    private fun notesBeingFound(part: Int): Boolean {
+        if (AnalysisHold.mayEditNotes(part, analysingParts())) return false
+        _state.update { it.copy(message = AnalysisHold.MESSAGE) }
+        return true
+    }
+
+    /** Analyses that found the transport running, run again now that it is idle. */
+    private fun retryWaitingAnalyses() {
+        if (RecordingStart.underWay(recordingTrack)) return
+        for (part in analysisWaiting.toList()) {
+            if (analysisJobs[part]?.isActive == true) continue
+            if (partState(part)?.analysing != true) analysisWaiting -= part else runAnalysis(part)
         }
     }
 
@@ -1748,7 +1807,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun editNote(part: Int, index: Int, note: PlayedNote) {
         val h = partState(part) ?: return
-        if (editBlocked(MusicEdits.notes(part))) return
+        if (editBlocked(MusicEdits.notes(part)) || notesBeingFound(part)) return
         if (index !in h.notes.indices || h.notes[index] == note) return
         pushNotesUndo(part, "Undo note change")
         setEditedNotes(part, NoteEdit.replace(h.notes, index, note))
@@ -1756,7 +1815,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun deleteNote(part: Int, index: Int) {
         val h = partState(part) ?: return
-        if (editBlocked(MusicEdits.notes(part))) return
+        if (editBlocked(MusicEdits.notes(part)) || notesBeingFound(part)) return
         if (index !in h.notes.indices) return
         pushNotesUndo(part, "Undo delete note")
         setEditedNotes(part, NoteEdit.remove(h.notes, index))
@@ -1764,7 +1823,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun evenNoteVelocities(part: Int) {
         val h = partState(part) ?: return
-        if (editBlocked(MusicEdits.notes(part))) return
+        if (editBlocked(MusicEdits.notes(part)) || notesBeingFound(part)) return
         val even = NoteEdit.evenVelocities(h.notes)
         if (even == h.notes) return
         pushNotesUndo(part, "Undo even out")
@@ -1773,7 +1832,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun quantizeNotes(part: Int, beats: Double) {
         val h = partState(part) ?: return
-        if (editBlocked(MusicEdits.notes(part))) return
+        if (editBlocked(MusicEdits.notes(part)) || notesBeingFound(part)) return
         if (h.analysis == null && !h.edited) return
         if (!h.edited) {
             // Untouched notes are remade from the hum's own timing, so any grid (or none) works.
@@ -1975,6 +2034,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
         if (st.transport == Transport.CountIn || st.transport == Transport.Recording) sawRun = true
         if (st.transport == Transport.Idle && notesDirty.isNotEmpty()) applyDirtyNotes()
+        if (st.transport == Transport.Idle && analysisWaiting.isNotEmpty()) retryWaitingAnalyses()
         if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
             if (st.transport != Transport.Recording && st.transport != Transport.CountIn) {
@@ -2104,6 +2164,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             engine.spliceTake(GUITAR_TRACK, backupPath, from, outPath)
         override fun length() = engine.trackLengthFrames(track)
         override fun saveReference(path: String) = engine.saveReference(track, path)
+        override fun clearOldNotes() {
+            // Best effort: if a file can't go, the idea reopens as it did before this was added.
+            runCatching { f.hums[part].clear() }
+            f.song.trackFile(Slots.notes(part)).delete()
+        }
         override fun showSaved(file: java.io.File) = showSavedGuitar(file)
     }
 
@@ -2724,6 +2789,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun startTapping() {
         if (recordingUnderWay()) return // tapping would stop the recording
+        if (analysisHolds()) return // the engine won't start playing while a hum is analysed
         engine.stopTransport()
         updateDrums { it.copy(tapping = true, auditioningId = null) }
         applyDrumsToEngine()
@@ -2774,6 +2840,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             engine.stopTransport()
             return
         }
+        if (analysisHolds()) return // the engine won't start playing while a hum is analysed
         updateDrums { it.copy(auditioningId = id, tapping = false) }
         applyDrumsToEngine()
         applyMutes()

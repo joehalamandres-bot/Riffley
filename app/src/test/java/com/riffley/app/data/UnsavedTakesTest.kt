@@ -231,6 +231,7 @@ class UnsavedTakesTest {
             if (savedRef != null) refs[hum0] = savedRef
         }
         var full = false
+        var oldNotesCleared = 0
         var unsaved = UnsavedTakes()
 
         private fun ops(alwaysWrite: Boolean, replaced: Boolean) = object : TakeSaveOps {
@@ -249,6 +250,7 @@ class UnsavedTakesTest {
                 File(path).writeText(engine.refs.getValue(hum0))
                 return true
             }
+            override fun clearOldNotes() { oldNotesCleared++ }
             override fun showSaved(file: File) = false
         }
 

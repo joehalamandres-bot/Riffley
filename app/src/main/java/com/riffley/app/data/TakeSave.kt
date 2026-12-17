@@ -30,6 +30,12 @@ data class TakePlan(
     val followUp: Boolean,
     /** The idea counts as changed now (its date in the Ideas list). */
     val touchIdea: Boolean = replaced,
+    /**
+     * A new hum: the old hum's notes, analysis and cleaned audio are removed once the new hum is
+     * saved (they were backed up with it, for Undo). Until the new hum's own analysis is saved, the
+     * idea reopens with the new hum and no notes, never with the old hum's notes on it.
+     */
+    val clearOldNotes: Boolean = saveReference,
 ) {
     companion object {
         fun of(replaced: Boolean, guitar: Boolean, part: Int, continueFrom: Long): TakePlan = TakePlan(
@@ -59,6 +65,8 @@ interface TakeSaveOps {
     fun length(): Long
     /** Saves what played under the hum. */
     fun saveReference(path: String): Boolean
+    /** Removes the old hum's notes, analysis and cleaned audio files ([TakePlan.clearOldNotes]). */
+    fun clearOldNotes()
     /** After a failed continuation: show the saved take again; true if all of it was read. */
     fun showSaved(file: File): Boolean
 }
@@ -96,6 +104,7 @@ object TakeSave {
             if (!plan.replaced) return // nothing recorded: no file is touched
             if (!saved) throw IOException("Couldn't save the recording")
             if (ops.length() == 0L) file.delete() // can't happen (no usable audio = not replaced); kept as a guard
+            if (plan.clearOldNotes) ops.clearOldNotes()
             if (plan.saveReference && ops.length() > 0) {
                 if (!ops.saveReference(reference.absolutePath)) {
                     // The new hum is saved but what played under it is still the old one's: the hum is kept

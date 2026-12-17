@@ -62,6 +62,7 @@ class TakeSaveTest {
                 File(path).writeText("ref" + engineTake)
                 return true
             }
+            override fun clearOldNotes() { calls += "clearOldNotes" }
             override fun showSaved(file: File): Boolean {
                 calls += "showSaved"
                 engineTake = file.readText()
@@ -276,7 +277,67 @@ class TakeSaveTest {
         } catch (e: IOException) {
         }
         assertTrue(trouble.referenceNotSaved)
-        assertEquals(listOf("backUpHum", "commit", "saveReference"), idea.calls)
+        assertEquals(listOf("backUpHum", "commit", "clearOldNotes", "saveReference"), idea.calls)
         assertEquals("humB", idea.file.readText())
+    }
+
+    // RS04: a new hum takes the old hum's notes, analysis and cleaned audio off disk once it is
+    // saved itself (they are in its backup), so an idea closed before the new hum's analysis
+    // finished reopens with the new hum and no notes, never the old hum's notes on it.
+
+    @Test
+    fun aSavedNewHumClearsTheOldNotesAfterItIsWritten() {
+        val idea = Idea(tmp())
+        idea.engineTake = "humB"
+        idea.replaced = true
+        idea.save(hum(true))
+        assertEquals(listOf("backUpHum", "commit", "clearOldNotes", "saveReference"), idea.calls)
+        assertTrue(hum(true).clearOldNotes)
+    }
+
+    @Test
+    fun aHumThatCouldntBeSavedLeavesTheOldNotes() {
+        val idea = Idea(tmp())
+        idea.engineTake = "humB"
+        idea.replaced = true
+        idea.writeFails = true
+        try {
+            idea.save(hum(true))
+            fail()
+        } catch (e: IOException) {
+        }
+        assertFalse("clearOldNotes" in idea.calls)
+        assertEquals("A", idea.file.readText())
+    }
+
+    @Test
+    fun onlyANewHumClearsNotes() {
+        assertFalse(hum(false).clearOldNotes) // cancelled, no usable audio, never started
+        assertFalse(guitar(true).clearOldNotes)
+        assertFalse(guitar(true, from = 96000).clearOldNotes)
+        val idea = Idea(tmp())
+        idea.save(hum(false))
+        assertFalse("clearOldNotes" in idea.calls)
+        val guitarIdea = Idea(tmp())
+        guitarIdea.engineTake = "B"
+        guitarIdea.replaced = true
+        guitarIdea.save(guitar(true))
+        assertFalse("clearOldNotes" in guitarIdea.calls)
+    }
+
+    @Test
+    fun aHumWhoseBackupFailsLeavesTheOldNotes() {
+        val idea = Idea(tmp())
+        idea.engineTake = "humB"
+        idea.replaced = true
+        val failing = object : TakeSaveOps by idea.ops {
+            override fun backUpHum() = throw IOException("full")
+        }
+        try {
+            TakeSave.run(hum(true), idea.file, idea.backup, idea.reference, 0L, failing, TakeSaveTrouble())
+            fail()
+        } catch (e: IOException) {
+        }
+        assertFalse("clearOldNotes" in idea.calls)
     }
 }

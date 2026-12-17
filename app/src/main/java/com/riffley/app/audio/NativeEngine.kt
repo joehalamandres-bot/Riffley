@@ -23,6 +23,30 @@ data class HumAnalysis(
     val echoCancelled: Boolean,
 )
 
+/** What [NativeEngine.analyzeHum] did. */
+sealed interface HumAnalysisOutcome {
+    /** Something was playing or recording, so nothing was analysed or changed. */
+    data object Busy : HumAnalysisOutcome
+    /** Nothing could be analysed. */
+    data object Failed : HumAnalysisOutcome
+    data class Done(val analysis: HumAnalysis) : HumAnalysisOutcome
+}
+
+/** The native analysis result ([NativeEngine.analyzeHum]'s layout), or null if it holds none. */
+internal fun parseHumAnalysis(a: FloatArray): HumAnalysis? {
+    if (a.size < 5) return null
+    val count = a[0].toInt()
+    val notes = List(count) { i -> HumNote(a[5 + i * 3].toDouble(), a[6 + i * 3].toDouble(), a[7 + i * 3]) }
+    return HumAnalysis(
+        notes = notes,
+        frameSeconds = a[1].toDouble(),
+        pitchTrack = a.copyOfRange(5 + count * 3, a.size),
+        echoReductionDb = a[2],
+        delayMs = a[3],
+        echoCancelled = a[4] > 0.5f,
+    )
+}
+
 /** A snapshot of the native engine, read many times a second by the UI. */
 data class EngineStatus(
     val transport: Transport = Transport.Idle,
@@ -45,23 +69,24 @@ data class EngineStatus(
  * the main thread.
  */
 class NativeEngine {
-    private var handle: Long = nativeCreate()
+    /** The native engine; every call goes through it (see [EngineLease]). */
+    private val lease = EngineLease(nativeCreate(), ::nativeDestroy)
     private val statusBuffer = DoubleArray(10)
 
     /** Opens the audio streams. [withInput] needs the RECORD_AUDIO permission. */
     /** [phoneEchoCancel] opens the mic in voice-call mode, which turns on the phone's own echo canceller. */
     fun start(withInput: Boolean, phoneEchoCancel: Boolean = false): Boolean =
-        nativeStart(handle, withInput, phoneEchoCancel)
-    fun stop() = nativeStop(handle)
-    val hasInput: Boolean get() = nativeHasInput(handle)
+        lease.use(false) { h -> nativeStart(h, withInput, phoneEchoCancel) }
+    fun stop() = lease.use(Unit) { h -> nativeStop(h) }
+    val hasInput: Boolean get() = lease.use(false) { h -> nativeHasInput(h) }
 
-    fun setTempo(bpm: Double) = nativeSetTempo(handle, bpm)
-    fun setBeatsPerBar(beats: Int) = nativeSetBeatsPerBar(handle, beats)
-    fun setCountInBars(bars: Int) = nativeSetCountInBars(handle, bars)
-    fun setClickVolume(volume: Float) = nativeSetClickVolume(handle, volume)
-    fun setClickWhileRecording(on: Boolean) = nativeSetClickWhileRecording(handle, on)
-    fun setClickWhilePlaying(on: Boolean) = nativeSetClickWhilePlaying(handle, on)
-    fun setInputGainDb(db: Float) = nativeSetInputGainDb(handle, db)
+    fun setTempo(bpm: Double) = lease.use(Unit) { h -> nativeSetTempo(h, bpm) }
+    fun setBeatsPerBar(beats: Int) = lease.use(Unit) { h -> nativeSetBeatsPerBar(h, beats) }
+    fun setCountInBars(bars: Int) = lease.use(Unit) { h -> nativeSetCountInBars(h, bars) }
+    fun setClickVolume(volume: Float) = lease.use(Unit) { h -> nativeSetClickVolume(h, volume) }
+    fun setClickWhileRecording(on: Boolean) = lease.use(Unit) { h -> nativeSetClickWhileRecording(h, on) }
+    fun setClickWhilePlaying(on: Boolean) = lease.use(Unit) { h -> nativeSetClickWhilePlaying(h, on) }
+    fun setInputGainDb(db: Float) = lease.use(Unit) { h -> nativeSetInputGainDb(h, db) }
 
     /** [captureReference] keeps what was played during the take, so it can be removed from the mic later. */
     /** [stopAtSongFrame]: stop by itself there (e.g. after N bars); -1 to run until stopped. */
@@ -73,13 +98,13 @@ class NativeEngine {
         stopAtSongFrame: Long = -1,
         /** Where in the song the take starts; later than 0 continues the song (see [spliceTake]). */
         songStartFrame: Long = 0,
-    ): Boolean = nativeStartRecording(handle, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame, songStartFrame)
-    fun startPlayback(fromFrame: Long = 0): Boolean = nativeStartPlayback(handle, fromFrame)
-    fun startClickOnly(): Boolean = nativeStartClickOnly(handle)
-    fun stopTransport() = nativeStopTransport(handle)
+    ): Boolean = lease.use(false) { h -> nativeStartRecording(h, track, latencyOffsetMs, maxSeconds, captureReference, stopAtSongFrame, songStartFrame) }
+    fun startPlayback(fromFrame: Long = 0): Boolean = lease.use(false) { h -> nativeStartPlayback(h, fromFrame) }
+    fun startClickOnly(): Boolean = lease.use(false) { h -> nativeStartClickOnly(h) }
+    fun stopTransport() = lease.use(Unit) { h -> nativeStopTransport(h) }
 
     fun status(): EngineStatus {
-        nativeGetStatus(handle, statusBuffer)
+        lease.use(Unit) { h -> nativeGetStatus(h, statusBuffer) }
         val s = statusBuffer
         return EngineStatus(
             transport = Transport.fromNative(s[0].toInt()),
@@ -96,77 +121,77 @@ class NativeEngine {
     }
 
     /** Length as it plays, after any trim. */
-    fun trackLengthFrames(track: Int): Long = nativeTrackLength(handle, track)
+    fun trackLengthFrames(track: Int): Long = lease.use(0L) { h -> nativeTrackLength(h, track) }
 
     /**
      * Whether the last recording on [track] really replaced its take: it got past the
      * count-in, however briefly. Asked of the engine itself, so it is right even if the
      * app never saw the Recording state between two status polls.
      */
-    fun takeReplaced(track: Int): Boolean = nativeTakeReplaced(handle, track)
+    fun takeReplaced(track: Int): Boolean = lease.use(false) { h -> nativeTakeReplaced(h, track) }
     /** Length of the whole recording, ignoring the trim. */
-    fun fullLengthFrames(track: Int): Long = nativeFullLength(handle, track)
+    fun fullLengthFrames(track: Int): Long = lease.use(0L) { h -> nativeFullLength(h, track) }
     /** Trim: play the take only up to [frames]; -1 plays all of it. */
-    fun setPlayEnd(track: Int, frames: Long) = nativeSetPlayEnd(handle, track, frames)
+    fun setPlayEnd(track: Int, frames: Long) = lease.use(Unit) { h -> nativeSetPlayEnd(h, track, frames) }
 
     /** Waveform peaks, one per [framesPerBucket] frames. Returns the number of filled values. */
     fun peaks(track: Int, framesPerBucket: Long, live: Boolean, out: FloatArray): Int =
-        nativeGetPeaks(handle, track, framesPerBucket, live, out)
+        lease.use(0) { h -> nativeGetPeaks(h, track, framesPerBucket, live, out) }
 
     /**
      * After a recording: trims latency and frees memory, then saves the take as a WAV file, but only if the
      * recording really replaced it ([takeReplaced]). A cancelled one writes nothing and returns true.
      * False only when a new take couldn't be written (the file is then as it was).
      */
-    fun commitTake(track: Int, path: String): Boolean = nativeCommitTake(handle, track, path)
+    fun commitTake(track: Int, path: String): Boolean = lease.use(false) { h -> nativeCommitTake(h, track, path) }
     /**
      * Writes the take the engine holds on [track] to [path], replaced just now or not: the retry of a
      * save that failed. True only if all of it was written (an empty take is never written).
      */
-    fun saveTake(track: Int, path: String): Boolean = nativeSaveTake(handle, track, path)
+    fun saveTake(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveTake(h, track, path) }
     /**
      * Loads [path] onto [track] (as its reference with [reference]) only if all of it can be read;
      * otherwise the engine keeps what it holds. For discarding an unsaved take.
      */
-    fun loadWhole(track: Int, path: String, reference: Boolean = false): Boolean = nativeLoadWhole(handle, track, path, reference)
+    fun loadWhole(track: Int, path: String, reference: Boolean = false): Boolean = lease.use(false) { h -> nativeLoadWhole(h, track, path, reference) }
     /** Drops what played under the hum on [track]; its take stays. */
-    fun clearReference(track: Int) = nativeClearReference(handle, track)
-    fun loadTrack(track: Int, path: String): Boolean = nativeLoadTrack(handle, track, path)
+    fun clearReference(track: Int) = lease.use(Unit) { h -> nativeClearReference(h, track) }
+    fun loadTrack(track: Int, path: String): Boolean = lease.use(false) { h -> nativeLoadTrack(h, track, path) }
     /** Plays song frames [start, end) of a track [times] times in a row; later audio moves on. Stops the transport. */
-    fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = nativeRepeatFrames(handle, track, start, end, times)
+    fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = lease.use(Unit) { h -> nativeRepeatFrames(h, track, start, end, times) }
     /** Takes song frames [start, end) out of a track; later audio moves earlier. Stops the transport. */
-    fun deleteFrames(track: Int, start: Long, end: Long) = nativeDeleteFrames(handle, track, start, end)
+    fun deleteFrames(track: Int, start: Long, end: Long) = lease.use(Unit) { h -> nativeDeleteFrames(h, track, start, end) }
     /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
     fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
-        nativeSpliceTake(handle, track, oldPath, startFrame, outPath)
-    fun clearTrack(track: Int) = nativeClearTrack(handle, track)
-    fun saveTrack(track: Int, path: String): Boolean = nativeSaveTrack(handle, track, path)
-    fun saveReference(track: Int, path: String): Boolean = nativeSaveReference(handle, track, path)
-    fun loadReference(track: Int, path: String): Boolean = nativeLoadReference(handle, track, path)
+        lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, outPath) }
+    fun clearTrack(track: Int) = lease.use(Unit) { h -> nativeClearTrack(h, track) }
+    fun saveTrack(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveTrack(h, track, path) }
+    fun saveReference(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveReference(h, track, path) }
+    fun loadReference(track: Int, path: String): Boolean = lease.use(false) { h -> nativeLoadReference(h, track, path) }
 
     /**
      * Like [loadTrack] (a damaged file is loaded as far as it goes, so it can still be opened), but true only
      * if the whole file was there. For putting a saved take back, where a part is not good enough.
      */
-    fun loadTrackChecked(track: Int, path: String): Boolean = nativeLoadTrackChecked(handle, track, path)
+    fun loadTrackChecked(track: Int, path: String): Boolean = lease.use(false) { h -> nativeLoadTrackChecked(h, track, path) }
     /** As [loadTrackChecked], for what played while a hum was recorded. */
-    fun loadReferenceChecked(track: Int, path: String): Boolean = nativeLoadReferenceChecked(handle, track, path)
+    fun loadReferenceChecked(track: Int, path: String): Boolean = lease.use(false) { h -> nativeLoadReferenceChecked(h, track, path) }
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
-        nativeSetTrackMuted(handle, track, audioMuted, notesMuted)
+        lease.use(Unit) { h -> nativeSetTrackMuted(h, track, audioMuted, notesMuted) }
     /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
     /** One recorded note of a sampled instrument (engine index 3+). Safe while playing. */
     fun loadInstrumentZone(instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray) =
-        nativeLoadInstrumentZone(handle, instrument, layer, root, sourceRate, samples)
+        lease.use(Unit) { h -> nativeLoadInstrumentZone(h, instrument, layer, root, sourceRate, samples) }
 
-    fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = nativeLoadDrumSample(handle, piece, layer, samples)
+    fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = lease.use(Unit) { h -> nativeLoadDrumSample(h, piece, layer, samples) }
     /** Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport. */
-    fun setDrumHits(track: Int, hits: FloatArray) = nativeSetDrumHits(handle, track, hits)
+    fun setDrumHits(track: Int, hits: FloatArray) = lease.use(Unit) { h -> nativeSetDrumHits(h, track, hits) }
     /** The pitch the mic hears now in Hz, 0 when there is none (tuner). */
-    fun tunerPitch(): Float = nativeTunerPitch(handle)
+    fun tunerPitch(): Float = lease.use(0f) { h -> nativeTunerPitch(h) }
     /** Plays a drum now (tap pads), even when stopped. */
-    fun tapDrum(piece: Int, velocity: Float) = nativeTapDrum(handle, piece, velocity)
+    fun tapDrum(piece: Int, velocity: Float) = lease.use(Unit) { h -> nativeTapDrum(h, piece, velocity) }
     /** Where in the song the listener is right now, in seconds. */
-    fun heardSongSeconds(): Double = nativeHeardSongSeconds(handle)
+    fun heardSongSeconds(): Double = lease.use(0.0) { h -> nativeHeardSongSeconds(h) }
 
     /**
      * The whole song mixed down for export, as Play sounds without the click
@@ -175,42 +200,35 @@ class NativeEngine {
      * there is nothing to play. Stops the transport and takes a moment: call
      * off the main thread.
      */
-    fun bounce(tailSeconds: Double = 8.0): ShortArray = nativeBounce(handle, tailSeconds)
+    fun bounce(tailSeconds: Double = 8.0): ShortArray = lease.use(ShortArray(0)) { h -> nativeBounce(h, tailSeconds) }
 
     /** Playback level of a track's audio and of its notes (1 = as recorded). Live. */
     fun setTrackGain(track: Int, audioGain: Float, notesGain: Float) =
-        nativeSetTrackGain(handle, track, audioGain, notesGain)
+        lease.use(Unit) { h -> nativeSetTrackGain(h, track, audioGain, notesGain) }
 
     /** A track's effects (TrackFx.toEngine order). Live; also used by the export render. */
-    fun setTrackFx(track: Int, values: FloatArray) = nativeSetTrackFx(handle, track, values)
+    fun setTrackFx(track: Int, values: FloatArray) = lease.use(Unit) { h -> nativeSetTrackFx(h, track, values) }
 
     /**
      * Notes as (start s, end s, MIDI pitch) triples. Overlapping notes (chords)
      * need a sampled instrument. Stops the transport.
      */
-    fun setNotes(track: Int, notes: FloatArray, instrument: Int) = nativeSetNotes(handle, track, notes, instrument)
+    fun setNotes(track: Int, notes: FloatArray, instrument: Int) = lease.use(Unit) { h -> nativeSetNotes(h, track, notes, instrument) }
 
     /** Like [setNotes] but while playing: the track switches to these notes and sound at once, no stop. */
-    fun queueNotes(track: Int, notes: FloatArray, instrument: Int) = nativeQueueNotes(handle, track, notes, instrument)
+    fun queueNotes(track: Int, notes: FloatArray, instrument: Int) = lease.use(Unit) { h -> nativeQueueNotes(h, track, notes, instrument) }
 
     /**
      * Removes the playback from the hum take on [rawTrack], puts the cleaned
      * audio on [cleanTrack] and finds the notes. Takes a few seconds: call off
-     * the main thread.
+     * the main thread. Meanwhile the engine refuses to start Record, Play and
+     * the click. [HumAnalysisOutcome.Busy]: the transport was running, so
+     * nothing was done (analysis never stops it); try again once it is idle.
      */
-    fun analyzeHum(rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): HumAnalysis? {
-        val a = nativeAnalyzeHum(handle, rawTrack, cleanTrack, cancelEcho)
-        if (a.size < 5) return null
-        val count = a[0].toInt()
-        val notes = List(count) { i -> HumNote(a[5 + i * 3].toDouble(), a[6 + i * 3].toDouble(), a[7 + i * 3]) }
-        return HumAnalysis(
-            notes = notes,
-            frameSeconds = a[1].toDouble(),
-            pitchTrack = a.copyOfRange(5 + count * 3, a.size),
-            echoReductionDb = a[2],
-            delayMs = a[3],
-            echoCancelled = a[4] > 0.5f,
-        )
+    fun analyzeHum(rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): HumAnalysisOutcome {
+        val a = lease.use(null) { h -> nativeAnalyzeHum(h, rawTrack, cleanTrack, cancelEcho) }
+            ?: return HumAnalysisOutcome.Busy // or the engine is gone (the app closed): nothing to show
+        return parseHumAnalysis(a)?.let { HumAnalysisOutcome.Done(it) } ?: HumAnalysisOutcome.Failed
     }
 
     /**
@@ -220,14 +238,13 @@ class NativeEngine {
      * two: call off the main thread.
      */
     fun detectChords(track: Int, bpm: Int, beatsPerBar: Int, drones: IntArray, examples: FloatArray): DetectedChords? =
-        ChordChart.parseNative(nativeDetectChords(handle, track, bpm.toDouble(), beatsPerBar, drones, examples))
+        ChordChart.parseNative(lease.use(FloatArray(0)) { h -> nativeDetectChords(h, track, bpm.toDouble(), beatsPerBar, drones, examples) })
 
-    fun release() {
-        if (handle != 0L) {
-            nativeDestroy(handle)
-            handle = 0L
-        }
-    }
+    /**
+     * Frees the native engine once every call already inside it has returned (an analysis can
+     * take seconds); calls after this do nothing. Waits, so never on the main thread.
+     */
+    fun release() = lease.release()
 
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(h: Long)
@@ -283,7 +300,7 @@ class NativeEngine {
         h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,
     ): FloatArray
     private external fun nativeBounce(h: Long, tailSeconds: Double): ShortArray
-    private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray
+    private external fun nativeAnalyzeHum(h: Long, rawTrack: Int, cleanTrack: Int, cancelEcho: Boolean): FloatArray?
 
     companion object {
         init {
