@@ -1,0 +1,641 @@
+package com.riffley.app.data
+
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Five-generation, session-only recording history (G1): real temporary files, injected failures, and "process
+ * death" simulated by an [Error] that skips every clean-up and a fresh [OpenSessions] for the next process.
+ */
+class RecordingHistoryTest {
+    /** The app stopping mid-step: not an Exception, so no catch block runs. */
+    private class Killed : Error("killed")
+
+    /** File operations that can be made to fail; every failure is armed for one call by default. */
+    private class FlakyIo : HistoryIo() {
+        var failCopyNamed: String? = null
+        var truncateCopy = false
+        var failRenameTo: ((File) -> Boolean)? = null
+        var killOnRenameTo: ((File) -> Boolean)? = null
+        var failWriteNamed: String? = null
+        var space = Long.MAX_VALUE
+
+        override fun copyFile(src: File, dst: File) {
+            if (failCopyNamed != null && src.name == failCopyNamed) {
+                dst.writeBytes(src.readBytes().copyOf(src.length().toInt() / 2)) // half written, then the phone is full
+                throw IOException("No space left on device")
+            }
+            if (truncateCopy) {
+                dst.writeBytes(src.readBytes().copyOf((src.length() - 1).coerceAtLeast(0).toInt()))
+                return
+            }
+            super.copyFile(src, dst)
+        }
+
+        override fun rename(from: File, to: File): Boolean {
+            if (killOnRenameTo?.invoke(to) == true) throw Killed()
+            if (failRenameTo?.invoke(to) == true) return false
+            return super.rename(from, to)
+        }
+
+        override fun writeText(file: File, text: String) {
+            if (file.name == failWriteNamed) throw IOException("No space left on device")
+            super.writeText(file, text)
+        }
+
+        override fun usableSpace(dir: File): Long = space
+    }
+
+    private class Idea(val dir: File) {
+        val take = File(dir, "track1.wav")
+        val chart = File(dir, "chords.txt")
+        val detected = File(dir, "chords_detected.txt")
+        val chroma = File(dir, "chords_chroma.txt")
+        val meta = File(dir, "chords_meta.txt")
+        var cut = -1L
+        val files get() = RecordingFiles(take, listOf(chart, detected, chroma, meta), cut)
+
+        /** A take and chords that say which performance [n] they are. */
+        fun perform(n: Int, cutFrames: Long = n * 1000L) {
+            take.writeBytes(ByteArray(4000 + n) { (it * 31 + n).toByte() })
+            chart.writeText("chart $n")
+            detected.writeText("detected $n")
+            chroma.writeText("chroma $n")
+            meta.writeText("meta $n")
+            cut = cutFrames
+        }
+
+        fun assertIsPerformance(n: Int) {
+            assertArrayEquals("take $n", ByteArray(4000 + n) { (it * 31 + n).toByte() }, take.readBytes())
+            assertEquals("chart $n", chart.readText())
+            assertEquals("detected $n", detected.readText())
+            assertEquals("chroma $n", chroma.readText())
+            assertEquals("meta $n", meta.readText())
+        }
+
+        fun snapshot(): Map<String, ByteArray> =
+            dir.walkTopDown().filter { it.isFile && !it.path.contains("/${RecordingHistory.DIR}/") }
+                .associate { it.relativeTo(dir).path to it.readBytes() }
+    }
+
+    private fun idea(name: String = "current"): Idea =
+        Idea(File(Files.createTempDirectory("rechistory").toFile(), "songs/$name").apply { mkdirs() }.canonicalFile)
+
+    private fun history(idea: Idea, io: HistoryIo = HistoryIo.Real, process: OpenSessions = OpenSessions(), sid: String? = null) =
+        if (sid == null) RecordingHistory(idea.dir, io, sessions = process)
+        else RecordingHistory(idea.dir, io, sessionId = sid, sessions = process)
+
+    /** A successful recording: history first, then the new take, cut and chords, then commit. */
+    private fun record(h: RecordingHistory, idea: Idea, n: Int): RecordingGeneration {
+        val tx = h.begin(idea.files, newTakeBytes = 5000)
+        idea.perform(n)
+        return tx.commit(idea.take)
+    }
+
+    private fun undo(h: RecordingHistory, idea: Idea) {
+        val g = h.latest()!!
+        assertTrue(h.followsFrom(g, idea.take))
+        idea.cut = h.restore(g, idea.files)
+        h.finishRestore(g)
+    }
+
+    private fun rootOf(idea: Idea) = File(idea.dir, RecordingHistory.DIR)
+    private fun pendingOf(idea: Idea) = File(rootOf(idea), "pending")
+
+    // ---------------------------------------------------------------- generations and capacity
+
+    @Test
+    fun eachSuccessfulReplacementKeepsItsPredecessorInOrder() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        record(h, idea, 3)
+        record(h, idea, 4)
+        val gens = h.generations()
+        assertEquals(listOf(1, 2, 3), gens.map { it.seq })
+        assertEquals(listOf(1000L, 2000L, 3000L), gens.map { it.cutFrames })
+        assertTrue(gens.all { it.hadTake && it.looksIntact })
+        assertFalse(pendingOf(idea).exists())
+        idea.assertIsPerformance(4)
+    }
+
+    @Test
+    fun fiveUndosBringBackEveryPredecessorWithItsCutAndChords() {
+        val idea = idea() // no take yet, no chords: the first recording replaces nothing
+        val h = history(idea)
+        for (n in 1..5) record(h, idea, n)
+        assertEquals(5, h.generations().size)
+        for (n in 4 downTo 1) {
+            undo(h, idea)
+            idea.assertIsPerformance(n)
+            assertEquals(n * 1000L, idea.cut)
+        }
+        val first = h.latest()!!
+        assertFalse(first.hadTake)
+        idea.cut = h.restore(first, idea.files)
+        h.finishRestore(first)
+        assertFalse(idea.take.exists())
+        assertFalse(idea.chart.exists())
+        assertFalse(idea.meta.exists())
+        assertEquals(-1L, idea.cut)
+        assertTrue(h.generations().isEmpty())
+    }
+
+    @Test
+    fun theSixthReplacementDisplacesOnlyTheOldest() {
+        val idea = idea().apply { perform(0) }
+        val h = history(idea)
+        for (n in 1..5) record(h, idea, n)
+        assertEquals(listOf(1, 2, 3, 4, 5), h.generations().map { it.seq })
+        record(h, idea, 6)
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq })
+        for (n in 5 downTo 1) {
+            undo(h, idea)
+            idea.assertIsPerformance(n)
+        }
+        assertTrue(h.generations().isEmpty())
+        // Nothing half-deleted is left behind.
+        assertTrue(File(rootOf(idea), "session-${h.sessionId}").listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun manyReplacementsNeverKeepMoreThanFive() {
+        val idea = idea().apply { perform(0) }
+        val h = history(idea)
+        for (n in 1..12) record(h, idea, n)
+        assertEquals(listOf(8, 9, 10, 11, 12), h.generations().map { it.seq })
+    }
+
+    @Test
+    fun undoThenAnotherRecordingKeepsTheEarlierGenerations() {
+        val idea = idea().apply { perform(0) }
+        val h = history(idea)
+        for (n in 1..3) record(h, idea, n)
+        undo(h, idea) // back to 2
+        idea.assertIsPerformance(2)
+        record(h, idea, 7) // replaces 2
+        assertEquals(listOf(1, 2, 4), h.generations().map { it.seq }) // numbers never go back
+        undo(h, idea); idea.assertIsPerformance(2)
+        undo(h, idea); idea.assertIsPerformance(1)
+        undo(h, idea); idea.assertIsPerformance(0)
+    }
+
+    // ---------------------------------------------------------------- failed and cancelled replacements
+
+    @Test
+    fun aCancelledOrFailedReplacementUsesNoGeneration() {
+        val idea = idea().apply { perform(0) }
+        val h = history(idea)
+        for (n in 1..5) record(h, idea, n)
+        val before = idea.snapshot()
+        repeat(3) { h.begin(idea.files, 5000).abandon() } // cancelled in the count-in, no usable audio, take write failed
+        assertEquals(listOf(1, 2, 3, 4, 5), h.generations().map { it.seq })
+        assertEquals(before.keys, idea.snapshot().keys)
+        assertFalse(pendingOf(idea).exists())
+        record(h, idea, 6)
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq })
+    }
+
+    @Test
+    fun anUncommittedReplacementNeverDisplacesHistoryAndIsntOfferedForUndo() {
+        val idea = idea().apply { perform(0) }
+        val h = history(idea)
+        for (n in 1..5) record(h, idea, n)
+        val tx = h.begin(idea.files, 5000)
+        assertEquals(listOf(1, 2, 3, 4, 5), h.generations().map { it.seq })
+        assertEquals(5, h.latest()!!.seq)
+        tx.abandon()
+        assertEquals(listOf(1, 2, 3, 4, 5), h.generations().map { it.seq })
+        try {
+            tx.commit(idea.take)
+            fail("A finished replacement can't be committed")
+        } catch (e: IllegalStateException) {
+        }
+    }
+
+    @Test
+    fun aReplacementThatChangedFilesAndFailedIsRolledBack() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        val tx = h.begin(idea.files, 5000)
+        idea.take.writeBytes(ByteArray(10)) // the new take went in, then the cut couldn't be saved
+        idea.chart.writeText("half")
+        assertEquals(1000L, tx.rollBack(idea.files))
+        idea.assertIsPerformance(1)
+        assertTrue(h.generations().isEmpty())
+        assertFalse(pendingOf(idea).exists())
+    }
+
+    @Test
+    fun aRollBackThatFailsKeepsTheCopyAndCanBeRetried() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(2)
+        io.failRenameTo = { it == idea.take }
+        assertTrue(runCatching { tx.rollBack(idea.files) }.exceptionOrNull() is IOException)
+        assertTrue(pendingOf(idea).exists())
+        io.failRenameTo = null
+        tx.rollBack(idea.files)
+        idea.assertIsPerformance(1)
+        assertFalse(pendingOf(idea).exists())
+    }
+
+    // ---------------------------------------------------------------- storage and write failures
+
+    @Test
+    fun notEnoughStorageRefusesBeforeTouchingAnything() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        record(h, idea, 2)
+        val before = idea.snapshot()
+        io.space = 4000L + RecordingHistory.STORAGE_MARGIN // room for the copy, not for the new take as well
+        val e = runCatching { h.begin(idea.files, newTakeBytes = 5000) }.exceptionOrNull()
+        assertTrue(e is NotEnoughStorage)
+        assertEquals(before.keys, idea.snapshot().keys)
+        idea.assertIsPerformance(2)
+        assertEquals(listOf(1), h.generations().map { it.seq })
+        assertFalse(pendingOf(idea).exists())
+    }
+
+    @Test
+    fun aCopyThatRunsOutOfSpaceLeavesTheOriginalAndNoGeneration() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo().apply { failCopyNamed = "track1.wav" }
+        val h = history(idea, io)
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        idea.assertIsPerformance(1)
+        assertTrue(h.generations().isEmpty())
+        assertFalse(pendingOf(idea).exists())
+        assertTrue(File(rootOf(idea), "session-${h.sessionId}").listFiles()!!.isEmpty()) // no staging left
+        io.failCopyNamed = null
+        record(h, idea, 2) // and the next one works, as generation 1
+        assertEquals(listOf(1), h.generations().map { it.seq })
+    }
+
+    @Test
+    fun aCopyThatDoesntMatchIsRefused() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea, FlakyIo().apply { truncateCopy = true })
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        idea.assertIsPerformance(1)
+        assertTrue(h.generations().isEmpty())
+    }
+
+    @Test
+    fun theMarkerOrTheFinalRenameFailingLeavesNothing() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo().apply { failWriteNamed = "pending" }
+        val h = history(idea, io)
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        io.failWriteNamed = null
+        io.failRenameTo = { it.name.startsWith("g0") }
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        idea.assertIsPerformance(1)
+        assertTrue(h.generations().isEmpty())
+        assertFalse(pendingOf(idea).exists())
+    }
+
+    @Test
+    fun aFailedEvictionKeepsHistoryAndTriesAgainLater() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        for (n in 1..5) record(h, idea, n)
+        io.failRenameTo = { it.name.endsWith(".del") }
+        record(h, idea, 6)
+        assertEquals(6, h.generations().size) // over by one, never under
+        io.failRenameTo = null
+        record(h, idea, 7)
+        assertEquals(listOf(3, 4, 5, 6, 7), h.generations().map { it.seq })
+    }
+
+    // ---------------------------------------------------------------- damaged generations
+
+    @Test
+    fun aMissingOrDamagedGenerationIsRefusedWithoutChangingAnything() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        record(h, idea, 3)
+        val newest = h.latest()!!
+        File(newest.dir, "take.wav").delete()
+        assertFalse(newest.looksIntact)
+        assertTrue(runCatching { h.restore(newest, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(3)
+        assertFalse(pendingOf(idea).exists())
+
+        val older = h.generations().first()
+        File(older.dir, "take.wav").let { f -> f.writeBytes(f.readBytes().also { it[100] = (it[100] + 1).toByte() }) }
+        assertTrue(older.looksIntact) // same size: only the full check finds it
+        assertTrue(runCatching { h.restore(older, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(3)
+
+        h.discard(newest)
+        assertEquals(listOf(1), h.generations().map { it.seq })
+    }
+
+    @Test
+    fun aCommitWhoseMetaCantBeUpdatedKeepsItsUndo() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(2)
+        io.failWriteNamed = "meta.txt"
+        tx.commit(idea.take)
+        io.failWriteNamed = null
+        undo(h, idea)
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun discardingAGenerationWhoseUndoFailedLetsRecordingGoOn() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        record(h, idea, 2)
+        io.failRenameTo = { it == idea.take }
+        assertTrue(runCatching { h.restore(h.latest()!!, idea.files) }.exceptionOrNull() is IOException)
+        io.failRenameTo = null
+        h.discard(h.latest()!!)
+        record(h, idea, 3)
+        assertEquals(listOf(2), h.generations().map { it.seq })
+    }
+
+    @Test
+    fun aGenerationWithUnreadableMetaIsRefused() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        File(h.latest()!!.dir, "meta.txt").writeText("garbage")
+        val g = h.latest()!!
+        assertFalse(g.looksIntact)
+        assertTrue(runCatching { h.restore(g, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(2)
+    }
+
+    @Test
+    fun undoIsOnlyOfferedOverTheTakeThatRecordingMade() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        val g = record(h, idea, 2)
+        assertTrue(h.followsFrom(g, idea.take))
+        idea.take.writeBytes(ByteArray(99)) // a bar edit that wasn't undone
+        assertFalse(h.followsFrom(h.latest()!!, idea.take))
+    }
+
+    // ---------------------------------------------------------------- the app stopping mid-change
+
+    @Test
+    fun interruptedStagingIsClearedByTheNextSession() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo().apply { killOnRenameTo = { it.name.startsWith("g0") } }
+        val first = history(idea, io)
+        runCatching { first.begin(idea.files, 5000) }.exceptionOrNull().let { assertTrue(it is Killed) }
+        assertTrue(pendingOf(idea).exists())
+
+        val next = history(idea) // a new process
+        assertTrue(next.reconcile(idea.files).isEmpty())
+        assertFalse(pendingOf(idea).exists())
+        assertEquals(1, next.clearExpired(arrangementSettled = true))
+        assertEquals(listOf<String>(), rootOf(idea).list()!!.toList())
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun aReplacementThatNeverReachedTheTakeLeavesNothingToRecover() {
+        val idea = idea().apply { perform(1) }
+        history(idea).begin(idea.files, 5000) // then the app is killed before the new take is written
+        val next = history(idea)
+        assertTrue(next.reconcile(idea.files).isEmpty())
+        assertEquals(1, next.clearExpired(true))
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun aReplacementCutShortIsKeptAsAnInterruptedChangeUntilResolved() {
+        val idea = idea().apply { perform(1) }
+        history(idea).begin(idea.files, 5000)
+        idea.take.writeBytes(ByteArray(50)) // the new take was written; the app died before the cut and chords
+        val next = history(idea)
+        val found = next.reconcile(idea.files)
+        assertEquals(1, found.size)
+        assertEquals(InterruptedChange.Kind.REPLACE, found[0].kind)
+        assertEquals(1000L, found[0].cutFrames)
+        assertFalse(pendingOf(idea).exists())
+
+        // Clearing expired history never removes it, however often it runs.
+        next.clearExpired(true)
+        next.clearExpired(true)
+        assertEquals(1, next.interrupted().size)
+
+        idea.cut = next.restoreInterrupted(found[0], idea.files)
+        idea.assertIsPerformance(1)
+        assertEquals(1, next.interrupted().size) // kept until the caller says it is resolved
+        next.release(found[0])
+        assertTrue(next.interrupted().isEmpty())
+    }
+
+    @Test
+    fun aCommitWhoseMarkerWasLeftIsRecognisedAsFinished() {
+        val idea = idea().apply { perform(1) }
+        val first = history(idea)
+        record(first, idea, 2)
+        pendingOf(idea).writeText("replace ${first.sessionId} 1\n") // as if removing it was the step that didn't happen
+        val next = history(idea)
+        assertTrue(next.reconcile(idea.files).isEmpty())
+        assertEquals(1, next.clearExpired(true))
+        idea.assertIsPerformance(2)
+    }
+
+    @Test
+    fun anUndoCutShortIsKeptSoItCanBeFinished() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val first = history(idea, io)
+        record(first, idea, 2)
+        io.killOnRenameTo = { it == idea.take } // the chords are back, the take isn't
+        runCatching { first.restore(first.latest()!!, idea.files) }.exceptionOrNull().let { assertTrue(it is Killed) }
+        assertEquals("chart 1", idea.chart.readText())
+
+        val next = history(idea)
+        val found = next.reconcile(idea.files)
+        assertEquals(listOf(InterruptedChange.Kind.RESTORE), found.map { it.kind })
+        next.restoreInterrupted(found[0], idea.files)
+        idea.assertIsPerformance(1)
+        next.release(found[0])
+    }
+
+    @Test
+    fun anUndoThatFinishedButLeftItsMarkerIsFinished() {
+        val idea = idea().apply { perform(1) }
+        val first = history(idea)
+        record(first, idea, 2)
+        val g = first.latest()!!
+        idea.cut = first.restore(g, idea.files) // the app dies before finishRestore
+        val next = history(idea)
+        assertTrue(next.reconcile(idea.files).isEmpty())
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun aSessionOpenInThisProcessIsNeverSettledOrCleared() {
+        val idea = idea().apply { perform(1) }
+        val process = OpenSessions()
+        val a = history(idea, process = process)
+        record(a, idea, 2)
+        a.begin(idea.files, 5000) // under way
+        val b = history(idea, process = process)
+        assertTrue(b.reconcile(idea.files).isEmpty())
+        assertTrue(pendingOf(idea).exists())
+        assertEquals(0, b.clearExpired(true))
+        assertEquals(listOf(1), a.generations().map { it.seq })
+    }
+
+    // ---------------------------------------------------------------- clearing expired sessions
+
+    @Test
+    fun expiredHistoryIsClearedOnlyOnceTheArrangementIsSettled() {
+        val idea = idea().apply { perform(1) }
+        val old = history(idea)
+        record(old, idea, 2)
+        record(old, idea, 3) // the process dies: no endSession
+        val next = history(idea)
+        next.reconcile(idea.files)
+        assertEquals(0, next.clearExpired(arrangementSettled = false))
+        assertTrue(File(rootOf(idea), "session-${old.sessionId}").exists())
+        assertEquals(1, next.clearExpired(arrangementSettled = true))
+        assertFalse(File(rootOf(idea), "session-${old.sessionId}").exists())
+        idea.assertIsPerformance(3)
+        assertTrue(next.generations().isEmpty()) // session-only: the earlier session's Undo is gone
+    }
+
+    @Test
+    fun clearingNeverTouchesTheCurrentSessionUnsettledChangesOrUnrelatedFiles() {
+        val idea = idea().apply { perform(1) }
+        File(idea.dir, "track1_previous.wav").writeBytes(ByteArray(77) { 7 })
+        File(idea.dir, "recovery.incomplete").writeText("-1")
+        File(idea.dir, "hum_previous").mkdirs(); File(idea.dir, "hum_previous/hum.wav").writeText("hum")
+        File(idea.dir, "recovery_set_aside/set_aside_1").mkdirs()
+        val root = rootOf(idea).apply { mkdirs() }
+        File(root, "notes.txt").writeText("not ours")
+        File(root, "session-file").writeText("a file, not a session")
+        File(root, "session-bad.name").mkdirs()
+        File(root, "other").mkdirs()
+
+        val dead = history(idea)
+        record(dead, idea, 2)
+        val unsettled = history(idea)
+        record(unsettled, idea, 3)
+        unsettled.begin(idea.files, 5000) // dies mid-change; its marker names its session
+        // Make the marker unreadable: nothing may be judged.
+        val markerText = pendingOf(idea).readText()
+        pendingOf(idea).writeText("??")
+        val now = history(idea)
+        assertEquals(0, now.clearExpired(true))
+        pendingOf(idea).writeText(markerText)
+
+        val legacy = idea.snapshot()
+        val mine = history(idea)
+        // Recording waits until the unsettled change is settled.
+        assertTrue(runCatching { mine.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        assertEquals(1, mine.clearExpired(true)) // only `dead`'s folder; `unsettled` is named by the marker
+        assertTrue(File(root, "session-${unsettled.sessionId}").exists())
+        // Settled: nothing had changed, so its copy goes, and its folder becomes ordinary expired history.
+        assertTrue(mine.reconcile(idea.files).isEmpty())
+        record(mine, idea, 4)
+        assertEquals(1, mine.clearExpired(true))
+        assertFalse(File(root, "session-${unsettled.sessionId}").exists())
+        assertTrue(File(root, "session-${mine.sessionId}").exists())
+        for (keep in listOf("notes.txt", "session-file", "session-bad.name", "other")) assertTrue(keep, File(root, keep).exists())
+        val after = idea.snapshot()
+        for (name in listOf("track1_previous.wav", "recovery.incomplete", "hum_previous/hum.wav")) {
+            assertArrayEquals(name, legacy[name], after[name])
+        }
+        assertTrue(File(idea.dir, "recovery_set_aside/set_aside_1").isDirectory)
+    }
+
+    @Test
+    fun endingASessionDeletesItsHistoryUnlessAChangeIsUnderWay() {
+        val idea = idea().apply { perform(1) }
+        val process = OpenSessions()
+        val a = history(idea, process = process)
+        record(a, idea, 2)
+        a.endSession()
+        assertFalse(File(rootOf(idea), "session-${a.sessionId}").exists())
+
+        val b = history(idea, process = process)
+        record(b, idea, 3)
+        b.begin(idea.files, 5000)
+        idea.take.writeBytes(ByteArray(3)) // part-way through
+        b.endSession()
+        assertTrue(File(rootOf(idea), "session-${b.sessionId}").exists())
+        val c = history(idea, process = process)
+        assertEquals(listOf(InterruptedChange.Kind.REPLACE), c.reconcile(idea.files).map { it.kind })
+    }
+
+    @Test
+    fun aSessionIdCanOnlyBeOpenOnce() {
+        val idea = idea()
+        val process = OpenSessions()
+        history(idea, process = process, sid = "abc")
+        assertTrue(runCatching { history(idea, process = process, sid = "abc") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { history(idea, process = process, sid = "../x") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    // ---------------------------------------------------------------- isolation and compatibility
+
+    @Test
+    fun ideasNeverShareOrClearEachOthersHistory() {
+        val a = idea("a").apply { perform(1) }
+        val b = Idea(File(a.dir.parentFile, "b").apply { mkdirs() }).apply { perform(10) }
+        val process = OpenSessions()
+        val ha = history(a, process = process)
+        val hb = history(b, process = process)
+        record(ha, a, 2)
+        record(hb, b, 11)
+        assertTrue(runCatching { ha.begin(b.files, 5000) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { ha.restore(hb.latest()!!, a.files) }.exceptionOrNull() is IllegalArgumentException)
+
+        val deadB = history(b)
+        record(deadB, b, 12)
+        val a2 = history(a, process = process)
+        assertEquals(0, a2.clearExpired(true)) // a has none expired, and b's are never looked at
+        assertTrue(File(rootOf(b), "session-${deadB.sessionId}").exists())
+        undo(ha, a); a.assertIsPerformance(1)
+        assertFalse(hb.followsFrom(hb.latest()!!, b.take)) // b's take changed in another session since
+        undo(deadB, b); b.assertIsPerformance(11)
+        undo(hb, b); b.assertIsPerformance(10)
+    }
+
+    @Test
+    fun anExistingIdeaIsLeftExactlyAsItWas() {
+        val idea = idea().apply { perform(1) }
+        File(idea.dir, "track1_previous.wav").writeBytes(ByteArray(64) { 3 })
+        File(idea.dir, "chords_previous").mkdirs(); File(idea.dir, "chords_previous/chords.txt").writeText("old chart")
+        File(idea.dir, "hum.txt").writeText("hum analysis")
+        val before = idea.snapshot()
+        val h = history(idea)
+        assertTrue(h.reconcile(idea.files).isEmpty())
+        assertEquals(0, h.clearExpired(true))
+        assertFalse(rootOf(idea).exists()) // opening creates nothing
+        assertNull(h.latest())
+
+        record(h, idea, 2)
+        undo(h, idea)
+        val after = idea.snapshot()
+        assertEquals(before.keys, after.keys)
+        for ((k, v) in before) assertArrayEquals(k, v, after[k])
+    }
+}
