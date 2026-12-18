@@ -1,56 +1,50 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.riffley.app.ui
 
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.riffley.app.ui.theme.Background
-import com.riffley.app.ui.theme.Cream
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -58,19 +52,15 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import com.riffley.app.data.Parts
-import com.riffley.app.data.Sound
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,26 +68,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Lane
-import com.riffley.app.data.TrackFx
+import com.riffley.app.data.Parts
 import com.riffley.app.data.SongSettings
+import com.riffley.app.data.Sound
 import com.riffley.app.ui.theme.Accent
+import com.riffley.app.ui.theme.Background
+import com.riffley.app.ui.theme.Beat
+import com.riffley.app.ui.theme.Cream
 import com.riffley.app.ui.theme.FontSizes
+import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.RiffleyFonts
 import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Sizes
 import com.riffley.app.ui.theme.Spacing
-import com.riffley.app.ui.theme.Beat
-import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.Surface
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
@@ -113,11 +114,6 @@ private val RECORD_LENGTHS = listOf(0 to "Until Stop", 4 to "4 bars", 8 to "8 ba
 fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val busy = state.transport != Transport.Idle
-    val locked = busy && state.transport != Transport.ClickOnly
-    // Pin the visual click to the top only while recording. Playback keeps the
-    // card where it is, so pressing Play doesn't shove the whole page around.
-    val pinMetronome = state.transport == Transport.Recording || state.transport == Transport.CountIn
-
     // Keep the screen awake while the metronome or a take is running.
     val view = LocalView.current
     DisposableEffect(busy) {
@@ -172,178 +168,304 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         return
     }
 
+    key(state.ideas.currentId) {
+        ArrangementScreen(state, actions, onAskMic, window, setWindow, snackbar)
+    }
+}
+
+private enum class Panel { Timing, Click, Gain }
+
+@Composable
+private fun ArrangementScreen(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    onAskMic: () -> Unit,
+    window: LaneWindow,
+    setWindow: (LaneWindow) -> Unit,
+    snackbar: SnackbarHostState,
+) {
+    val take = state.take
+    val idle = state.transport == Transport.Idle && !state.capturing
+    val locked = !idle && state.transport != Transport.ClickOnly
+    val scroll = rememberScrollState()
+    var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(state.parts.isEmpty() && state.drums.chosen == null) }
+    var chords by rememberSaveable { mutableStateOf(false) }
+    var openPart by rememberSaveable { mutableIntStateOf(-1) }
+    var focusPart by remember { mutableIntStateOf(-1) }
+    var pickFrom by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
+    var pickTo by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
+    val picked = if (pickFrom > 0) minOf(pickFrom, pickTo)..maxOf(pickFrom, pickTo) else null
+    val pick: (IntRange?) -> Unit = { pickFrom = it?.first ?: 0; pickTo = it?.last ?: 0 }
+    val toggle: (Panel) -> Unit = { panel = if (it == panel) null else it }
+    val firstTake = !take.hasAudio && !state.capturing
+    val short = LocalConfiguration.current.screenHeightDp < 520 ||
+        (LocalDensity.current.fontScale > 1.45f && LocalConfiguration.current.screenHeightDp < 700)
+
+    LaunchedEffect(panel, state.tuner.open, state.ideas.listOpen) {
+        if (panel != null || state.tuner.open || state.ideas.listOpen) scroll.scrollTo(0)
+    }
+    LaunchedEffect(state.capturing, state.recordingGuitar) {
+        if (state.capturing) panel = null
+        if (state.recordingGuitar) {
+            expanded = true
+            scroll.scrollTo(0)
+        }
+    }
+    LaunchedEffect(firstTake) {
+        if (firstTake) {
+            expanded = true
+            chords = false
+        }
+    }
+    val header: @Composable () -> Unit = {
+        RecorderHeader(state, actions, panel, locked, toggle)
+    }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        // Keep the visual click in view even when recording from further down the page.
+        containerColor = Background,
         topBar = {
-            if (pinMetronome) {
-                Box(Modifier.statusBarsPadding().padding(horizontal = Spacing.xl)) {
-                    MetronomeCard(state, onClick = actions::onMetronomePressed)
-                }
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = Spacing.xl)) {
+                if (!short) header()
+                BeatRow(state, compact = short || (take.hasAudio && !state.capturing),
+                    onClick = actions::onMetronomePressed)
             }
         },
-        bottomBar = {
-            Column(
-                Modifier.fillMaxWidth().background(Background).navigationBarsPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // A recording that isn't saved: the warning stays in view until it is saved or discarded.
-                UnsavedBanner(state, actions)
-                // Greyed out rather than hidden while busy, so the bar keeps its height.
-                state.undoLabel?.let { label ->
-                    TextButton(onClick = actions::undo, enabled = state.transport == Transport.Idle) { Text(label) }
-                }
-                TransportRow(
-                    state,
-                    onRecord = actions::onRecordPressed,
-                    onPlay = actions::onPlayPressed,
-                )
-            }
-        },
+        bottomBar = { PlaybackBar(state, actions, picked, { pick(null) }, short) },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            // Leave room below the tracks rather than stretching both gaps around the beat lights.
-            // Taller content can still use the entire viewport before it needs to scroll.
-            val minimumContentHeight = maxHeight * 0.8f
-            // The instrument track whose card is open (HumUiState.index), -1 for none.
-            var openPart by rememberSaveable { mutableIntStateOf(-1) }
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                    .heightIn(min = minimumContentHeight).padding(horizontal = Spacing.xxl, vertical = Spacing.xl),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Header(state, actions)
-                        if (!state.tuner.open) {
-                            TextButton(onClick = actions::openTuner, enabled = state.micReady && state.transport == Transport.Idle) { Text("Tuner & tuning") }
-                        }
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(scroll)
+                .padding(horizontal = Spacing.xl, vertical = Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            if (short) header()
+            if (state.engineReady && !state.micReady) MicCard(onAskMic)
+            when (panel) {
+                Panel.Gain -> RCard { GuitarGain(state, actions) }
+                Panel.Timing -> TempoCard(
+                    settings = state.settings,
+                    locked = locked,
+                    onNudge = actions::nudgeBpm,
+                    onBpm = actions::setBpm,
+                    onTap = { actions.tapTempo(System.currentTimeMillis()) },
+                    onBeats = actions::setBeatsPerBar,
+                    onCountIn = actions::setCountInBars,
+                    onRecordBars = actions::setRecordBars,
+                )
+                Panel.Click -> ClickSettingsCard(
+                    settings = state.settings,
+                    onVolume = actions::setClickVolume,
+                    onClickWhileRecording = actions::setClickWhileRecording,
+                    onClickWhilePlaying = actions::setClickWhilePlaying,
+                    onLatency = actions::setLatencyOffset,
+                    locked = locked,
+                )
+                null -> Unit
+            }
+            if (state.ideas.listOpen) IdeasCard(state, actions)
+            if (state.tuner.open) TunerCard(state, actions)
+            if (firstTake) {
+                CaptureCard(state, actions, panel != Panel.Gain, locked)
+            } else {
+                GuitarLane(
+                    state, actions, window, setWindow, picked, pick,
+                    expanded, onToggle = {
+                        expanded = !expanded
+                        if (!expanded) pick(null)
+                    },
+                    chords, onChords = { chords = !chords },
+                )
+            }
+            if (state.parts.isNotEmpty() || state.drums.chosen != null) HorizontalDivider(color = SurfaceHigh)
+            // Instrument tracks, each named after its sound ("Bass", "Piano 2"),
+            // with M, S and the record-arm dot in its header like the other tracks.
+            // One track's card is open at a time.
+            val names = state.partNames
+            val partTrack: @Composable (HumUiState) -> Unit = { hum -> key(hum.index) {
+                val i = hum.index
+                val open = openPart == i
+                val hasContent = hum.hasContent
+                val reveal = remember { BringIntoViewRequester() }
+                LaunchedEffect(focusPart == i, state.recordingPart == i) {
+                    if (focusPart == i || state.recordingPart == i) {
+                        reveal.bringIntoView()
+                        if (focusPart == i) focusPart = -1
                     }
-                    IdeaButtons(state, actions)
-                    if (state.ideas.listOpen) IdeasCard(state, actions)
-                    if (state.tuner.open) TunerCard(state, actions)
-                    TempoCard(
-                        settings = state.settings,
-                        locked = locked,
-                        onNudge = actions::nudgeBpm,
-                        onBpm = actions::setBpm,
-                        onTap = { actions.tapTempo(System.currentTimeMillis()) },
-                        onBeats = actions::setBeatsPerBar,
-                        onCountIn = actions::setCountInBars,
-                        onRecordBars = actions::setRecordBars,
-                    ) {
-                        ClickSettingsCard(
-                            settings = state.settings,
-                            onVolume = actions::setClickVolume,
-                            onClickWhileRecording = actions::setClickWhileRecording,
-                            onClickWhilePlaying = actions::setClickWhilePlaying,
-                            onLatency = actions::setLatencyOffset,
-                        )
-                    }
-                    if (state.engineReady && !state.micReady) MicCard(onAskMic)
                 }
-                if (!pinMetronome) MetronomeCard(state, onClick = actions::onMetronomePressed)
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
-                    TrackLane(
-                        state, window, setWindow,
-                        onMute = actions::toggleMute,
-                        onSolo = actions::toggleSolo,
+                Column(Modifier.bringIntoViewRequester(reveal)) {
+                    TrackHeading(
+                        state, hum.lane, names[i] ?: hum.settings.sound.label, Instrument.Melody, open,
+                        {
+                            // Tapping anywhere on the heading (the "Hum it" hint included) only
+                            // folds or opens the card. An empty track stays, and stays armed;
+                            // Cancel in its card is what drops it.
+                            openPart = Parts.openAfterTap(openPart, i)
+                        },
+                        onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
+                        armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },
+                    ) {
+                        if (hasContent) MelodyStrip(state, hum, if (expanded) window else window.fitted())
+                        else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
+                    }
+                }
+                // Shown whether or not the card is open: you see your hum as you go.
+                if (state.recordingPart == i) {
+                    LiveHumRoll(state, hum)
+                    Spacer(Modifier.height(Spacing.ml))
+                }
+                if (open) {
+                    if (i == state.bassTrack) BassCard(state, actions)
+                    HumTestCard(
+                        state = state,
+                        window = window,
+                        onWindow = setWindow,
+                        hum = hum,
+                        onChange = { change -> actions.updateHum(i, change) },
+                        onGuessKey = { actions.guessKey(i) },
+                        onDelete = { actions.deleteHum(i) },
+                        onCancel = {
+                            openPart = -1
+                            actions.removeEmptyPart(i)
+                        },
                         onVolume = actions::setVolume,
                         onFx = actions::setEffects,
                         onResetFx = actions::resetEffects,
-                        onDelete = actions::deleteTake,
-                        onDeleteBars = actions::deleteBars,
-                        onMicGain = actions::setMicGain,
-                        onTrimAt = actions::trimAt,
-                        onUndoTrim = actions::undoTrim,
-                        onArm = actions::arm,
+                        onEditNote = { n, note -> actions.editNote(i, n, note) },
+                        onDeleteNote = { n -> actions.deleteNote(i, n) },
+                        onEvenVelocities = { actions.evenNoteVelocities(i) },
+                        onQuantize = { beats -> actions.quantizeNotes(i, beats) },
                         onPlayFrom = actions::setPlayFrom,
                     )
-                    // Instrument tracks, each named after its sound ("Bass", "Piano 2"),
-                    // with M, S and the record-arm dot in its header like the other tracks.
-                    // One track's card is open at a time.
-                    val names = state.partNames
-                    val partTrack: @Composable (HumUiState) -> Unit = { hum -> key(hum.index) {
-                        val i = hum.index
-                        val open = openPart == i
-                        val hasContent = hum.hasContent
-                        TrackHeading(
-                            state, hum.lane, names[i] ?: hum.settings.sound.label, Instrument.Melody, open,
-                            {
-                                // Tapping anywhere on the heading (the "Hum it" hint included) only
-                                // folds or opens the card. An empty track stays, and stays armed;
-                                // Cancel in its card is what drops it.
-                                openPart = Parts.openAfterTap(openPart, i)
-                            },
-                            onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
-                            armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },
-                        ) {
-                            if (hasContent) MelodyStrip(state, hum, window.fit)
-                            else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
-                        }
-                        // Shown whether or not the card is open: you see your hum as you go.
-                        if (state.recordingPart == i) {
-                            LiveHumRoll(state, hum)
-                            Spacer(Modifier.height(Spacing.ml))
-                        }
-                        if (open) {
-                            HumTestCard(
-                                state = state,
-                                window = window,
-                                onWindow = setWindow,
-                                hum = hum,
-                                onChange = { change -> actions.updateHum(i, change) },
-                                onGuessKey = { actions.guessKey(i) },
-                                onDelete = { actions.deleteHum(i) },
-                                onCancel = {
-                                    openPart = -1
-                                    actions.removeEmptyPart(i)
-                                },
-                                onVolume = actions::setVolume,
-                                onFx = actions::setEffects,
-                                onResetFx = actions::resetEffects,
-                                onEditNote = { n, note -> actions.editNote(i, n, note) },
-                                onDeleteNote = { n -> actions.deleteNote(i, n) },
-                                onEvenVelocities = { actions.evenNoteVelocities(i) },
-                                onQuantize = { beats -> actions.quantizeNotes(i, beats) },
-                                onPlayFrom = actions::setPlayFrom,
-                            )
-                        }
-                    } }
-                    // Workflow order: guitar, its chords, then the bass written from them.
-                    ChordCard(state, actions)
-                    val bass = state.part(state.bassTrack)
-                    if (bass != null) partTrack(bass)
-                    BassCard(state, actions)
-                    BarsCard(state, actions)
-                    if (state.drums.chosen != null) DrumCard(state, actions)
-                    for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
-                    AddTrackButton(
-                        state,
-                        onDrums = actions::openDrumFinder,
-                        onMelody = { sound ->
-                            // A new instrument track, armed so Record hums onto it.
-                            val part = actions.addPart(sound)
-                            if (part >= 0) openPart = part
-                        },
-                    )
                 }
+            } }
+            val bass = state.part(state.bassTrack)
+            if (bass != null) partTrack(bass)
+            if (state.drums.chosen != null) DrumCard(state, actions)
+            for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
+            if (!state.capturing) {
+                AddTrackButton(
+                    state,
+                    onDrums = actions::openDrumFinder,
+                    onMelody = { sound ->
+                        val part = actions.addPart(sound)
+                        if (part >= 0) {
+                            pick(null)
+                            panel = null
+                            expanded = false
+                            openPart = part
+                            focusPart = part
+                        }
+                    },
+                )
             }
+            Spacer(Modifier.height(Spacing.m))
         }
     }
 }
 
 @Composable
-private fun Header(state: RecorderUiState, actions: RecorderActions) {
-    Column {
-        Text(
-            "Riffley", fontSize = FontSizes.brand, fontWeight = FontWeight.Black,
-            fontFamily = RiffleyFonts.display, fontStyle = FontStyle.Italic,
-            letterSpacing = FontSizes.brandTracking, color = Cream,
-        )
-        Spacer(Modifier.height(Spacing.l))
-        IdeaTitle(state, actions)
+private fun RecorderHeader(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    panel: Panel?,
+    locked: Boolean,
+    toggle: (Panel) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(com.riffley.app.R.drawable.rifftape_cassette), "Rifftape", Modifier.size(40.dp))
+        Spacer(Modifier.width(Spacing.m))
+        Box(Modifier.weight(1f)) { IdeaTitle(state, actions) }
+        IconButton(onClick = { toggle(Panel.Gain) }, enabled = !state.capturing) {
+            val color = if (panel == Panel.Gain) Accent else Cream
+            Canvas(Modifier.size(24.dp).semantics { contentDescription = "Guitar mic gain" }) {
+                val u = size.width / 24f
+                drawRoundRect(color, Offset(8*u, 1*u), Size(8*u, 13*u), CornerRadius(4*u))
+                drawArc(color, 0f, 180f, false, Offset(4*u, 2*u), Size(16*u, 16*u), style = Stroke(2*u))
+                drawLine(color, Offset(12*u, 18*u), Offset(12*u, 22*u), 2*u)
+                drawLine(color, Offset(8*u, 22*u), Offset(16*u, 22*u), 2*u)
+            }
+        }
+        IdeaButtons(state, actions)
+    }
+    HorizontalDivider(color = SurfaceHigh)
+    val settings = state.settings
+    val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            onClick = { toggle(Panel.Timing) }, enabled = !locked || panel == Panel.Timing,
+            modifier = Modifier.weight(1.9f), contentPadding = PaddingValues(Spacing.xs),
+        ) {
+            Text("${settings.bpm} BPM    ·    ${signature ?: settings.beatsPerBar}  ▾",
+                color = if (locked) TextDim else if (panel == Panel.Timing) Accent else Cream,
+                fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.width(1.dp).height(20.dp).background(SurfaceHigh))
+        TextButton(
+            onClick = { toggle(Panel.Click) }, enabled = !state.capturing,
+            modifier = Modifier.weight(1f), contentPadding = PaddingValues(Spacing.xs),
+        ) {
+            val on = state.transport == Transport.ClickOnly ||
+                (state.transport == Transport.Playing && settings.clickWhilePlaying)
+            Text("Click " + if (panel == Panel.Click) "▴" else "▾",
+                color = if (on || panel == Panel.Click) Accent else Cream,
+                fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun CaptureCard(state: RecorderUiState, actions: RecorderActions, gain: Boolean, locked: Boolean) {
+    RCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            InstrumentArt(Instrument.Guitar, Cream, Modifier.size(Sizes.trackBadge))
+            Spacer(Modifier.width(Spacing.m))
+            Text("Guitar", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            ArmButton(state.armed == Lane.Guitar, state.transport == Transport.Idle,
+                { actions.arm(Lane.Guitar) }, "Guitar")
+        }
+        InputMeter(state.inputLevel, state.micReady)
+        if (gain) GuitarGain(state, actions)
+    }
+    RCard {
+        SettingChoice("Count-in", COUNT_INS, state.settings.countInBars, !locked, actions::setCountInBars)
+        HorizontalDivider(color = SurfaceHigh)
+        SettingChoice("Record for", RECORD_LENGTHS, state.settings.recordBars, !locked, actions::setRecordBars)
+    }
+}
+
+@Composable
+private fun GuitarGain(state: RecorderUiState, actions: RecorderActions) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Guitar mic gain", color = TextDim, fontSize = FontSizes.small, modifier = Modifier.weight(1f))
+        Text("+${state.settings.micGainDb} dB", fontWeight = FontWeight.Bold, color = Beat)
+    }
+    Slider(
+        value = state.settings.micGainDb.toFloat(), valueRange = 0f..30f,
+        modifier = Modifier.semantics { contentDescription = "Guitar mic gain in decibels" },
+        onValueChange = { actions.setMicGain(it.roundToInt()) },
+    )
+}
+
+@Composable
+private fun SettingChoice(
+    name: String, options: List<Pair<Int, String>>, selected: Int, enabled: Boolean, change: (Int) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) { open = true }
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(name, Modifier.weight(1f))
+            Text((options.firstOrNull { it.first == selected }?.second ?: "$selected bars") + "  ▾",
+                fontWeight = FontWeight.Bold)
+        }
+        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+            options.forEach { (value, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { open = false; change(value) })
+            }
+        }
     }
 }
 
@@ -351,7 +473,7 @@ private fun Header(state: RecorderUiState, actions: RecorderActions) {
 private fun MicCard(onAskMic: () -> Unit) {
     val context = LocalContext.current
     RCard {
-        Text("Riffley needs the microphone to record your guitar.", fontWeight = FontWeight.SemiBold)
+        Text("Rifftape needs the microphone to record your guitar.", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(Spacing.m))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
             Button(onClick = onAskMic) { Text("Allow microphone") }
@@ -367,116 +489,43 @@ private fun MicCard(onAskMic: () -> Unit) {
 // ---------------------------------------------------------------- metronome
 
 @Composable
-private fun MetronomeCard(state: RecorderUiState, onClick: () -> Unit) {
-    // Flash the card on every beat, brighter on beat 1.
-    val flash = remember { Animatable(0f) }
-    LaunchedEffect(state.beatCounter) {
-        if (state.beatCounter >= 0 && state.transport != Transport.Idle) {
-            flash.snapTo(1f)
-            flash.animateTo(0f, tween(durationMillis = 280))
-        }
-    }
-    val flashColor = if (state.beatInBar == 0) Accent else Beat
-    val background = lerp(Background, flashColor, flash.value * 0.18f)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = state.transport == Transport.Idle || state.transport == Transport.ClickOnly, onClick = onClick),
-        shape = RiffleyShapes.card,
-        colors = CardDefaults.cardColors(containerColor = background),
+private fun BeatRow(state: RecorderUiState, compact: Boolean, onClick: () -> Unit) {
+    val canClick = !state.capturing &&
+        (state.transport == Transport.Idle || state.transport == Transport.ClickOnly)
+    val beats = state.settings.beatsPerBar
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = canClick, role = Role.Button,
+                onClickLabel = if (state.transport == Transport.ClickOnly) "Stop click" else "Start click",
+                onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (state.beatInBar < 0) "$beats beats"
+                    else "Beat ${state.beatInBar + 1} of $beats"
+            }
+            .heightIn(min = 48.dp).padding(vertical = Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = Spacing.l),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.beatGap, Alignment.CenterHorizontally),
-            ) {
-                val beats = state.settings.beatsPerBar
-                for (i in 0 until beats) {
-                    BeatDot(
-                        number = i + 1,
-                        lit = i == state.beatInBar && state.transport != Transport.Idle,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+        repeat(beats) { i ->
+            val lit = state.transport != Transport.Idle && state.beatInBar == i
+            val light = if (i == 0) Accent else Cream
+            val shape = if (compact) RiffleyShapes.badge else CircleShape
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                val size = if (compact) Modifier.fillMaxWidth().heightIn(min = 32.dp)
+                    else Modifier.widthIn(max = 64.dp).aspectRatio(1f)
+                Box(
+                    size.clearAndSetSemantics {}
+                        .background(if (lit) light else if (compact) SurfaceHigh else Background, shape)
+                        .border(if (i == 0) 2.dp else 1.dp,
+                            if (lit || i == 0) light else if (compact) SurfaceHigh else Beat, shape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text((i + 1).toString(), color = if (lit) Background else light,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        fontSize = if (compact || beats > 5) FontSizes.body else FontSizes.title)
                 }
             }
-            Spacer(Modifier.height(Spacing.l))
-            MetronomeHeadline(state)
         }
-    }
-}
-
-@Composable
-private fun MetronomeHeadline(state: RecorderUiState) {
-    // Every state gets the height of the tallest one (two lines with the big bar
-    // number), so the card keeps its size when Play, Record or the click start.
-    Box(contentAlignment = Alignment.Center) {
-        Column(Modifier.alpha(0f).clearAndSetSemantics {}, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(" ", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
-            Text(" ", fontSize = FontSizes.big, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            MetronomeHeadlineText(state)
-        }
-    }
-}
-
-@Composable
-private fun MetronomeHeadlineText(state: RecorderUiState) {
-    when (state.transport) {
-        Transport.CountIn -> {
-            Text("Get ready", color = TextDim, fontSize = FontSizes.body)
-            Text(
-                if (state.countInLeft > 0) "${state.countInLeft}" else "",
-                fontSize = FontSizes.countIn,
-                fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display,
-                color = Accent,
-            )
-        }
-        Transport.Recording -> {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(Sizes.recordingDot).clip(CircleShape).background(RecordRed))
-                Spacer(Modifier.width(Spacing.m))
-                Text("Recording  ${formatTime(state.positionSeconds)}", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
-            }
-            Text(barLabel(state.bar), fontSize = FontSizes.big, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
-        }
-        Transport.Playing -> {
-            Text("Playing  ${formatTime(state.positionSeconds)}", fontSize = FontSizes.title, fontWeight = FontWeight.Bold, color = Beat)
-            Text(barLabel(state.bar), fontSize = FontSizes.big, fontWeight = FontWeight.Black, fontFamily = RiffleyFonts.display)
-        }
-        Transport.ClickOnly -> {
-            Text("Click on", fontSize = FontSizes.title, fontWeight = FontWeight.Bold)
-            Text("Tap to stop", color = TextDim, fontSize = FontSizes.body)
-        }
-        Transport.Idle -> {
-            Text("Tap for click", color = TextDim, fontSize = FontSizes.body)
-        }
-    }
-}
-
-private fun barLabel(bar: Int) = if (bar > 0) "Bar $bar" else " "
-
-@Composable
-private fun BeatDot(number: Int, lit: Boolean, modifier: Modifier) {
-    // Switch the fill on the beat. Only the size eases between states.
-    val light = if (number == 1) Accent else Cream
-    val scale by animateFloatAsState(if (lit) 1f else 0.9f, tween(60), label = "beatScale")
-    Box(
-        modifier.widthIn(max = Sizes.beatDot).aspectRatio(1f).scale(scale)
-            .background(if (lit) light else Background, CircleShape)
-            .border(Sizes.beatOutline, if (lit) light else Beat, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            number.toString(), fontSize = FontSizes.title, color = if (lit) Background else Cream,
-            fontFamily = RiffleyFonts.numbers, fontWeight = FontWeight.Bold,
-        )
     }
 }
 
@@ -492,25 +541,7 @@ private fun TempoCard(
     onBeats: (Int) -> Unit,
     onCountIn: (Int) -> Unit,
     onRecordBars: (Int) -> Unit,
-    timing: @Composable () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second ?: settings.beatsPerBar.toString()
-    val count = COUNT_INS.firstOrNull { it.first == settings.countInBars }?.second ?: settings.countInBars.toString()
-    val length = if (settings.recordBars > 0) " · ${settings.recordBars} bars" else ""
-    Row(
-        Modifier.fillMaxWidth().clickable(enabled = !locked, role = Role.Button) { expanded = !expanded }
-            .padding(vertical = Spacing.l),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "${settings.bpm} bpm · $signature · Count-in $count$length",
-            modifier = Modifier.weight(1f), fontFamily = RiffleyFonts.numbers,
-            fontSize = FontSizes.small, color = TextDim,
-        )
-        if (!locked) Text(if (expanded) "Hide" else "Edit", color = Accent)
-    }
-    if (!expanded) return
     RCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(
@@ -541,7 +572,6 @@ private fun TempoCard(
         Label("Record")
         ChipRow(RECORD_LENGTHS, settings.recordBars, !locked, onRecordBars)
     }
-    timing()
 }
 
 @Composable
@@ -561,116 +591,95 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, enabled: Bo
 // ---------------------------------------------------------------- track lane
 
 @Composable
-private fun TrackLane(
+private fun GuitarLane(
     state: RecorderUiState,
+    actions: RecorderActions,
     window: LaneWindow,
     onWindow: (LaneWindow) -> Unit,
-    onMute: (Lane) -> Unit,
-    onSolo: (Lane) -> Unit,
-    onVolume: (Lane, Float) -> Unit,
-    onFx: (Lane, TrackFx) -> Unit,
-    onResetFx: (Lane) -> Unit,
-    onDelete: () -> Unit,
-    onDeleteBars: (Int, Int) -> Unit,
-    onMicGain: (Int) -> Unit,
-    onTrimAt: (Double) -> Unit,
-    onUndoTrim: () -> Unit,
-    onArm: (Lane) -> Unit,
-    onPlayFrom: (Double) -> Unit,
+    picked: IntRange?,
+    onPick: (IntRange?) -> Unit,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    chords: Boolean,
+    onChords: () -> Unit,
 ) {
     val take = state.take
-    val recording = state.recordingGuitar && state.transport == Transport.Recording
-    var details by rememberSaveable { mutableStateOf(false) }
-    // Bars picked by dragging across the waveform (0 = none); a new or edited take clears them.
-    var pickFrom by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
-    var pickTo by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
-    val picked = if (pickFrom > 0) minOf(pickFrom, pickTo)..maxOf(pickFrom, pickTo) else null
-    val onPick: (IntRange?) -> Unit = { r -> pickFrom = r?.first ?: 0; pickTo = r?.last ?: 0 }
+    val idle = state.transport == Transport.Idle && !state.capturing && !state.exporting
+    val open = expanded || state.recordingGuitar
+    var more by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         TrackHeading(
-            state, Lane.Guitar, "Guitar", Instrument.Guitar, details, { details = !details },
-            onMute = onMute, onSolo = onSolo, mixButtons = take.hasAudio,
-            armed = state.armed == Lane.Guitar, onArm = { onArm(Lane.Guitar) },
+            state, Lane.Guitar, "Guitar", Instrument.Guitar, open, onToggle,
+            onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = take.hasAudio,
+            armed = state.armed == Lane.Guitar, onArm = { actions.arm(Lane.Guitar) },
         ) {
-            if (take.hasAudio && !details && !recording) {
-                GuitarWaveform(state, onTrimAt, compact = true, window = window)
-            } else {
-                Text(formatTime(take.trimSeconds ?: take.seconds), fontFamily = RiffleyFonts.numbers)
+            if (take.hasAudio && !open) {
+                GuitarWaveform(state, actions::trimAt, compact = true, window = window)
             }
         }
-        if (details || recording || !take.hasAudio) {
-            GuitarWaveform(
-                state, onTrimAt, picked = picked, onPick = onPick,
-                window = window, onWindow = onWindow, onPlayFrom = onPlayFrom,
-            )
+        if (!open) return@Column
+        GuitarWaveform(
+            state, actions::trimAt, picked = picked, onPick = onPick,
+            window = window, onWindow = onWindow, onPlayFrom = actions::setPlayFrom,
+        )
+        if (state.armed == Lane.Guitar && state.micReady) {
+            Spacer(Modifier.height(Spacing.s))
+            InputMeter(state.inputLevel, true)
         }
-        // The mic meter (with its "Too loud" warning) shows whenever the guitar is
-        // armed, as its mic is live then, and never pops in and out on its own: a
-        // clip used to add the row for a moment and shove the page up and down on
-        // every click or drum hit the mic heard from the speaker.
-        val micLive = state.armed == Lane.Guitar && state.micReady
-        if (details || recording || micLive) {
-            Spacer(Modifier.height(Spacing.ml))
-            InputMeter(state.inputLevel, state.micReady)
+        if (!take.hasAudio || state.capturing) return@Column
+        if (take.trimSeconds != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = actions::undoTrim, enabled = idle) { Text("Restore full take") }
+            }
         }
-        if (details) {
-            if (take.hasAudio) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZoomButtons(window.zoom, onZoom = { z ->
-                        onWindow(if (z <= 1f) window.fitted() else window.transform(z))
-                    })
-                    Spacer(Modifier.weight(1f))
-                    // Greyed out while playing rather than hidden, so the row keeps its size.
-                    val idle = state.transport == Transport.Idle
-                    if (picked != null) {
-                        TextButton(onClick = { onPick(null); onDeleteBars(picked.first, picked.last) }, enabled = idle) {
-                            Text(if (picked.first == picked.last) "Delete bar ${picked.first}" else "Delete bars ${picked.first}–${picked.last}")
-                        }
-                    } else {
-                        // No pop-up: Delete removes the dimmed end if there is one, else
-                        // the take. Undo (at the top) brings it back.
-                        val trim = take.trimSeconds
-                        val cutBar = if (trim != null) barOf(state, trim) else 0
-                        if (trim != null && cutBar in 1 until takeBars(state)) {
-                            TextButton(onClick = { onDeleteBars(cutBar + 1, takeBars(state)) }, enabled = idle) { Text("Delete dimmed end") }
-                        } else {
-                            TextButton(onClick = onDelete, enabled = idle) { Text("Delete take") }
-                        }
-                    }
+        if (picked != null) {
+            val from = picked.first
+            val to = picked.last
+            val last = takeBars(state)
+            // The backend delegates deletion of the whole guitar to deleteTake().
+            // Keep that action exclusively in the separate track menu.
+            if (from in 1..last && to in from..last && (from > 1 || to < last)) {
+                TextButton(
+                    enabled = idle,
+                    onClick = { onPick(null); actions.deleteBars(from, to) },
+                ) {
+                    Text(if (from == to) "Delete bar $from · all tracks" else "Delete bars $from–$to · all tracks",
+                        color = if (idle) RecordRed else TextDim)
                 }
-                VolumeRow(state.mix, Lane.Guitar, onVolume)
-                SoundRow(state, Lane.Guitar, soundTitle(Lane.Guitar), onFx, onResetFx)
             }
-            val trim = take.trimSeconds
-            if (take.hasAudio && !recording && trim != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Cut after bar ${barOf(state, trim)}",
-                        color = TextDim,
-                        fontSize = FontSizes.caption,
-                        modifier = Modifier.weight(1f),
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically) {
+            ZoomButtons(window.zoom) { z ->
+                onWindow(if (z <= 1f) window.fitted() else window.transform(z))
+            }
+            TextButton(
+                onClick = onChords, modifier = Modifier.semantics {
+                    stateDescription = if (chords) "Expanded" else "Collapsed"
+                },
+            ) { Text(if (chords) "Chords ▴" else "Chords ▾", color = if (chords) Beat else Cream) }
+            Box {
+                IconButton(onClick = { more = true }, enabled = idle && picked == null) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Guitar options")
+                }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Delete take and chord chart", color = RecordRed) },
+                        enabled = idle && picked == null,
+                        onClick = { more = false; actions.deleteTake() },
                     )
-                    TextButton(onClick = onUndoTrim) { Text("Remove cut") }
                 }
-            } else {
-                Spacer(Modifier.height(Spacing.ml))
-            }
-            Spacer(Modifier.height(Sizes.meterHeight))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Mic boost", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
-                Slider(
-                    value = state.settings.micGainDb.toFloat(),
-                    onValueChange = { onMicGain(it.roundToInt()) },
-                    valueRange = 0f..30f,
-                    modifier = Modifier.weight(1f),
-                )
-                Text("+${state.settings.micGainDb} dB", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
             }
         }
+        if (chords) {
+            ChordCard(state, actions)
+            if (state.part(state.bassTrack) == null) BassCard(state, actions)
+        }
+        VolumeRow(state.mix, Lane.Guitar, actions::setVolume)
+        SoundRow(state, Lane.Guitar, soundTitle(Lane.Guitar), actions::setEffects, actions::resetEffects)
+        if (picked == null) BarsCard(state, actions)
     }
 }
-
-private fun barOf(state: RecorderUiState, seconds: Double) = (seconds / barSecondsOf(state)).roundToInt()
 
 /** Zoom the waveform out and in (pinching it works too). */
 @Composable
@@ -711,71 +720,6 @@ private fun InputMeter(level: Float, micReady: Boolean) {
     }
 }
 
-// ---------------------------------------------------------------- transport
-
-@Composable
-private fun TransportRow(state: RecorderUiState, onRecord: () -> Unit, onPlay: () -> Unit) {
-    val recordingOrCounting = state.transport == Transport.Recording || state.transport == Transport.CountIn
-    val playing = state.transport == Transport.Playing
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.m),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-    ) {
-        // Record stays (greyed out) while playing so Stop doesn't slide into its place.
-        RoundButton(
-            label = when {
-                recordingOrCounting -> "Stop"
-                state.armed == null -> "Nothing armed"
-                state.armed is Lane.Part -> "Record " + (state.partNames[(state.armed as Lane.Part).index] ?: "melody").lowercase()
-                state.take.hasAudio -> "Record guitar"
-                else -> "Record"
-            },
-            color = RecordRed,
-            enabled = !playing && (recordingOrCounting || state.armed != null),
-            onClick = onRecord,
-        ) {
-            if (recordingOrCounting) StopSquare() else Box(Modifier.size(Sizes.recordGlyph).clip(CircleShape).background(Cream))
-        }
-        if (playing || (state.take.hasAudio && !recordingOrCounting)) RoundButton(
-            label = if (playing) "Stop" else "Play",
-            color = Cream,
-            enabled = playing || (state.take.hasAudio && !recordingOrCounting),
-            onClick = onPlay,
-        ) {
-            if (playing) StopSquare() else Icon(Icons.Filled.PlayArrow, contentDescription = null,
-                tint = Background, modifier = Modifier.size(Sizes.playGlyph))
-        }
-    }
-}
-
-@Composable
-private fun StopSquare() {
-    Box(Modifier.size(Sizes.stopGlyph).clip(RiffleyShapes.small).background(Background))
-}
-
-@Composable
-private fun RoundButton(
-    label: String,
-    color: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .size(Sizes.transportButton)
-                .clip(CircleShape)
-                .background(if (enabled) color else SurfaceHigh)
-                .semantics { contentDescription = label }
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) { content() }
-        Spacer(Modifier.height(Sizes.meterHeight))
-        Text(label, color = if (enabled) MaterialTheme.colorScheme.onBackground else TextDim, fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
-    }
-}
-
 // ---------------------------------------------------------------- settings
 
 @Composable
@@ -785,40 +729,30 @@ private fun ClickSettingsCard(
     onClickWhileRecording: (Boolean) -> Unit,
     onClickWhilePlaying: (Boolean) -> Unit,
     onLatency: (Int) -> Unit,
+    locked: Boolean,
 ) {
-    var open by rememberSaveable { mutableStateOf(false) }
     RCard {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Click and timing", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(if (open) "Hide" else "Show", color = Accent)
-        }
-        if (open) {
-            Spacer(Modifier.height(Spacing.m))
-            Label("Click volume")
-            Slider(value = settings.clickVolume, onValueChange = onVolume, valueRange = 0f..1f)
-            SwitchRow(
-                title = "Click while recording",
-                caption = "Headphones only",
-                checked = settings.clickWhileRecording,
-                onChange = onClickWhileRecording,
-            )
-            SwitchRow(
-                title = "Click during playback",
-                caption = null,
-                checked = settings.clickWhilePlaying,
-                onChange = onClickWhilePlaying,
-            )
-            Spacer(Modifier.height(Spacing.m))
-            Label("Sync adjust: ${if (settings.latencyOffsetMs > 0) "+" else ""}${settings.latencyOffsetMs} ms")
-            Slider(
-                value = settings.latencyOffsetMs.toFloat(),
-                onValueChange = { onLatency((it / 5f).roundToInt() * 5) },
-                valueRange = -100f..200f,
-            )
-        }
+        Label("Click volume")
+        Slider(value = settings.clickVolume, onValueChange = onVolume, valueRange = 0f..1f)
+        SwitchRow(
+            title = "Click while recording",
+            caption = "Headphones only",
+            checked = settings.clickWhileRecording,
+            onChange = onClickWhileRecording,
+        )
+        SwitchRow(
+            title = "Click during playback",
+            caption = null,
+            checked = settings.clickWhilePlaying,
+            onChange = onClickWhilePlaying,
+        )
+        Spacer(Modifier.height(Spacing.m))
+        Label("Sync adjust: ${if (settings.latencyOffsetMs > 0) "+" else ""}${settings.latencyOffsetMs} ms")
+        Slider(
+            value = settings.latencyOffsetMs.toFloat(),
+            onValueChange = { onLatency((it / 5f).roundToInt() * 5) },
+            valueRange = -100f..200f, enabled = !locked,
+        )
     }
 }
 
@@ -857,7 +791,7 @@ internal fun formatTime(seconds: Double): String {
 }
 
 /**
- * "+ Add track" with a menu of track types: drums (pick a beat, with
+ * "+ Add a part" with a menu of track types: drums (pick a beat, with
  * preview) or a hummed instrument track (up to MAX_PARTS) played by the chosen sound.
  */
 @Composable
@@ -872,7 +806,12 @@ private fun AddTrackButton(
     var open by remember { mutableStateOf(false) }
     Box {
         // Greyed out (not hidden) while playing so the page below doesn't jump.
-        TextButton(onClick = { open = true }, enabled = state.transport == Transport.Idle) { Text("+  Add track") }
+        FilledTonalButton(
+            onClick = { open = true },
+            enabled = state.transport == Transport.Idle && !state.exporting,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            shape = RiffleyShapes.card,
+        ) { Text("+  Add a part", fontSize = FontSizes.body, fontWeight = FontWeight.Bold) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (canDrums) {
                 DropdownMenuItem(
