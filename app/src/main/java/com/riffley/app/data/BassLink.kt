@@ -90,3 +90,28 @@ object BassLink {
         }
     }
 }
+
+/** What a new bass style does (see the VM's setBassStyle). */
+enum class BassStyleChange {
+    /** The same style, or the style can't change now: nothing is changed or saved. */
+    Unchanged,
+    /** Only the chart's memory of the style changes (no bass follows the chords). */
+    StyleOnly,
+    /** The style changes and the bass that follows the chords is written again in it. */
+    StyleAndBass;
+
+    companion object {
+        /**
+         * Decided BEFORE anything is changed. [follows]: a written bass still follows the chords, so the style
+         * change rewrites its notes; [bassWriteRefused]: that write may not happen now (its track's new hum is
+         * on its way, a recovery is pending, the transport isn't idle...). Then the style doesn't change either:
+         * a style saved without its bass would leave the chart's memory and the bass track disagreeing.
+         */
+        fun decide(current: BassStyle, next: BassStyle, follows: Boolean, styleRefused: Boolean, bassWriteRefused: () -> Boolean): BassStyleChange = when {
+            next == current || styleRefused -> Unchanged
+            !follows -> StyleOnly
+            bassWriteRefused() -> Unchanged
+            else -> StyleAndBass
+        }
+    }
+}

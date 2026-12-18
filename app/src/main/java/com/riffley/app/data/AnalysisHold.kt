@@ -31,9 +31,13 @@ object AnalysisHold {
     fun trackBusy(part: Int, analysing: Collection<Int>, pending: PendingTakes, unsaved: UnsavedTakes): Boolean =
         part >= 0 && (part in analysing || pending.reserves(part) || unsaved.reserves(part))
 
-    /** Instrument tracks with a new hum in progress (saving or being analysed): their recovery hold is not a leftover. */
-    fun inProgress(analysing: Collection<Int>, pending: PendingTakes): Set<Int> =
-        analysing.toSet() + pending.tracks.map { Slots.partOfRaw(it) }.filter { it >= 0 }
+    /**
+     * Instrument tracks with a new hum in progress: saving, being analysed, or held unsaved in the engine after
+     * its save failed ([unsaved]; Save carries on with it, Discard ends it). Their recovery hold is not a
+     * leftover: Undo doesn't offer it, and nothing tells the musician to use Undo for it.
+     */
+    fun inProgress(analysing: Collection<Int>, pending: PendingTakes, unsaved: UnsavedTakes): Set<Int> =
+        analysing.toSet() + pending.tracks.map { Slots.partOfRaw(it) }.filter { it >= 0 } + unsaved.parts
 
     /** Does going from [before] to [next] change (or rewrite) the track's notes, rather than only its sound or mix? */
     fun changesNotes(before: HumSettings, next: HumSettings): Boolean =

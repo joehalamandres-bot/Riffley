@@ -13,6 +13,7 @@ import com.riffley.app.data.AnalysisHold
 import com.riffley.app.data.Arrange
 import com.riffley.app.data.RecordArm
 import com.riffley.app.data.BassStyle
+import com.riffley.app.data.BassStyleChange
 import com.riffley.app.data.BassWriter
 import com.riffley.app.data.Chord
 import com.riffley.app.data.ChordChart
@@ -80,6 +81,7 @@ import com.riffley.app.data.TakeTrim
 import com.riffley.app.data.DiscardOps
 import com.riffley.app.data.DiscardResult
 import com.riffley.app.data.UnsavedDiscard
+import com.riffley.app.data.UnsavedReplacement
 import com.riffley.app.data.UnsavedTakes
 import java.io.File
 import java.io.IOException
@@ -920,21 +922,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             _state.update { it.copy(message = UNVERIFIED_MESSAGE) }
             return true
         }
-        val restorable = rec.restorable(keys)
-        if (restorable.isEmpty()) return false
-        val inProgress = humsInProgress()
-        if (restorable.all { it in inProgress }) {
-            // Only held by a new hum on its way: wait for it, there is nothing to put back.
-            _state.update { it.copy(message = AnalysisHold.MESSAGE) }
-            return true
-        }
-        val all = rec.restorableKeys().filter { it !in inProgress }
-        val message = if (RecoveryHold.GUITAR in all || RecoveryHold.CHORDS in all) {
-            "An edit didn't finish cleanly. Tap Undo to put the idea back before changing it, so nothing is lost."
-        } else {
-            val names = all.filter { it >= 0 }.joinToString(", ") { "track ${it + 1}" }
-            "${names.replaceFirstChar { c -> c.uppercase() }} didn't finish changing cleanly. Tap Undo to bring it back before changing it, so nothing is lost."
-        }
+        // Held by a new hum on its way (saving, analysed, or unsaved after a failed save): wait for it. Otherwise
+        // Undo puts it back, and the message says Undo only when Undo would do that now.
+        val message = UnsavedReplacement.heldMessage(keys, rec, humsInProgress(), unsaved) ?: return false
         _state.update { it.copy(message = message) }
         return true
     }
@@ -953,8 +943,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun recoveryStep(): UndoStep.Recover? {
         // Never from an unreadable marker: nothing says what to restore. A new hum still saving or being analysed
         // holds its track's backup too, but that is work under way, not a change left half done.
-        val inProgress = humsInProgress()
-        val held = files.recovery.restorableKeys().filter { it !in inProgress }
+        val held = UnsavedReplacement.recoverKeys(files.recovery, humsInProgress())
         if (held.isEmpty()) return null
         return UndoStep.Recover(
             guitar = RecoveryHold.GUITAR in held, chords = RecoveryHold.CHORDS in held, partList = held.filter { it >= 0 },
@@ -1244,7 +1233,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if ((recover == null && undoSteps.isEmpty()) || recordingUnderWay() || stillSaving()) return
         if (recover != null) {
             // A recovery puts saved copies back over the guitar and tracks: never over a recording only the engine holds.
-            if (unsavedBlocks(CombinedGuards.mayRecover(unsaved, files.recovery.restorableKeys()))) return
+            // (A track holding an unsaved hum isn't part of it: Save carries that hum's replacement on, see UnsavedReplacement.)
+            if (UnsavedReplacement.undo(files.recovery, humsInProgress(), unsaved) is UnsavedReplacement.UndoChoice.Blocked) {
+                unsavedBlocks(false)
+                return
+            }
             // Whatever the Undo history holds, a half-done change is put right first.
             restoreFromBackups(recover, guitar = recover.guitar, parts = recover.partList, chordFiles = recover.chords) {}
             return
@@ -1794,8 +1787,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         return true
     }
 
-    /** Instrument tracks with a new hum saving or being analysed: their recovery hold isn't a leftover. */
-    private fun humsInProgress(): Set<Int> = AnalysisHold.inProgress(analysingParts(), pendingTakes)
+    /** Instrument tracks with a new hum saving, being analysed or held unsaved: their recovery hold isn't a leftover. */
+    private fun humsInProgress(): Set<Int> = AnalysisHold.inProgress(analysingParts(), pendingTakes, unsaved)
 
     /** A new hum on [part] is whole (or won't be analysed): its old hum's backup is an ordinary one again. */
     private fun releaseHumHold(part: Int) {
@@ -2148,7 +2141,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     "Couldn't add the new bars, so the take is as it was. The new bars weren't kept. Is the phone's storage full?"
                 } else if (trouble.continueFailed) {
                     "Couldn't add the new bars: the take before them can't be read completely. It was left untouched on the phone, and the new bars weren't kept."
-                } else if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
+                } else if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Once its notes are found, Undo brings the old hum back."
                 else if (files.recovery.unverified()) UNVERIFIED_MESSAGE // its backup can't be made while every old copy is kept
                 else NOT_SAVED
             },
@@ -2268,19 +2261,26 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
      */
     private fun retryUnsaved() {
         if (recordingUnderWay() || !idle() || stillSaving()) return
+        val stillUnsaved = unsaved
         for (track in unsaved.tracks) {
             val part = Slots.partOfRaw(track)
-            val plan = TakePlan.of(replaced = true, guitar = track == GUITAR_TRACK, part = part, continueFrom = 0L)
             val trouble = TakeSaveTrouble()
+            // Record, Play, the click and previews wait from here, through this save, into the new hum's analysis
+            // (settled only once TakeFinish has marked it analysing, or the save failed).
+            pendingTakes = pendingTakes.accepted(track)
             save(
                 work = { f ->
+                    // A hum whose first save failed partway may still hold its old hum's backup: Save carries that
+                    // replacement on instead of backing up again over the only complete copy.
+                    val plan = UnsavedReplacement.retryPlan(track, stillUnsaved, f.recovery)
                     TakeSave.run(
                         plan, f.song.trackFile(track), f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), 0L,
                         takeSaveOps(f, track, part, engine::saveTake), trouble,
                     )
+                    plan
                 },
                 failText = {
-                    if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Undo brings the old hum back."
+                    if (trouble.referenceNotSaved) "The hum is saved, but not what played under it. Once its notes are found, Undo brings the old hum back."
                     else if (files.recovery.unverified()) UNVERIFIED_MESSAGE
                     else UnsavedTakes.STILL_NOT_SAVED
                 },
@@ -2293,12 +2293,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     }
                     // Otherwise it stays unsaved, kept and protected; the backup may hold the saved take now.
                     else forgetBackups(take = track == GUITAR_TRACK, parts = if (part >= 0) setOf(part) else emptySet())
+                    pendingTakes = pendingTakes.settled(track)
+                    refreshUndoLabel()
                 },
                 persist = { f, _ ->
                     if (plan.resetCut) Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
                 },
                 persistFailMessage = "The take is saved, but its cut couldn't be reset. Is the phone's storage full?",
-            ) {
+            ) { plan ->
                 unsaved = unsaved.without(track)
                 ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
                 refreshIdeas()
@@ -2307,6 +2309,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
                     ops = takeFinishOps(track, part, 0L, null),
                 )
+                pendingTakes = pendingTakes.settled(track) // the new hum is analysing now (or isn't analysed)
+                refreshUndoLabel()
             }
         }
     }
@@ -2342,10 +2346,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
             }
             applyMutes()
+            // A hum whose failed save had started removing its old hum's files: Undo now offers them back.
+            val discardedParts = results.filterValues { it != DiscardResult.NotDiscarded }.keys
+                .map { Slots.partOfRaw(it) }.filter { it >= 0 }
+            val heldAfterDiscard = UnsavedReplacement.afterDiscard(discardedParts, files.recovery)
+            refreshUndoLabel()
             _state.update {
                 it.copy(
                     message = when {
                         results.values.any { r -> r == DiscardResult.NotDiscarded } -> UnsavedTakes.DISCARD_FAILED
+                        heldAfterDiscard != null -> heldAfterDiscard
                         results.values.any { r -> r == DiscardResult.DiscardedWithoutReference } ->
                             UnsavedTakes.DISCARDED_WITHOUT_REFERENCE
                         else -> UnsavedTakes.DISCARDED
@@ -2677,14 +2687,32 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     override fun setBassStyle(style: BassStyle) {
-        if (style == chordMeta.style || editBlocked(MusicEdits.chordFiles(bassParts()))) return
+        if (style == chordMeta.style) return
         val before = chordMeta
-        val follows = _state.value.bassFollowsChords
+        // Everything is checked before the style changes: a bass that follows the chords is rewritten in the new
+        // style, and if that write must wait, the style stays as it is too (nothing saved).
+        val change = BassStyleChange.decide(
+            current = chordMeta.style, next = style, follows = _state.value.bassFollowsChords,
+            styleRefused = editBlocked(MusicEdits.chordFiles(bassParts())),
+        ) { bassWriteRefused(_state.value) }
+        if (change == BassStyleChange.Unchanged) return
         setBassMeta(chordMeta.copy(style = style))
         saveChords()
         // A bass that still plays what was written changes style straight away.
         // Undo puts the old line AND the old style back together, so the bass keeps following.
-        if (follows) writeBass(before)
+        if (change == BassStyleChange.StyleAndBass) writeBass(before)
+    }
+
+    /**
+     * True (and says why) if the written bass can't be written now: its track's new hum is on its way, a pending
+     * recovery would put saved chord files or bass notes back, or the transport is busy (a bass track that is
+     * there is rewritten live while playing; a new one needs the transport stopped).
+     */
+    private fun bassWriteRefused(s: RecorderUiState): Boolean {
+        if (s.bassTrack >= 0 && notesBeingFound(s.bassTrack)) return true
+        if (editBlocked(MusicEdits.chordFiles(bassParts()))) return true
+        val live = s.transport == Transport.Playing && s.bassTrack >= 0
+        return !live && !idle()
     }
 
     /** The chord chart's memory of the bass, in the VM and on screen. */
@@ -2730,12 +2758,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun writeBass(undoMeta: ChordMeta) {
         val s = _state.value
         val chart = s.chords.chart ?: return
-        if (s.bassTrack >= 0 && notesBeingFound(s.bassTrack)) return
-        if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
-        // While playing, a bass track that is already there is rewritten live
-        // (a new track needs the transport stopped).
-        val live = s.transport == Transport.Playing && s.bassTrack >= 0
-        if (!live && !idle()) return
+        if (bassWriteRefused(s)) return
         val notes = bassFor(chart)
         if (notes.isEmpty()) {
             _state.update { it.copy(message = "No chords to follow yet.") }

@@ -38,6 +38,13 @@ data class TakePlan(
      * the old hum back whole, hand-edited notes included.
      */
     val clearOldNotes: Boolean = saveReference,
+    /**
+     * Save again of a new hum whose first save failed partway and whose old hum couldn't be put back whole
+     * ([UnsavedReplacement.retryPlan]): the track's backup is already the complete old hum and already held.
+     * The replacement carries on from there: no new backup (that would replace the only complete copy) and no
+     * new hold; the old hum's remaining files go, then the new hum is written.
+     */
+    val holdKept: Boolean = false,
 ) {
     companion object {
         fun of(replaced: Boolean, guitar: Boolean, part: Int, continueFrom: Long): TakePlan = TakePlan(
@@ -108,8 +115,9 @@ object TakeSave {
             if (plan.backUpHum) ops.backUpHum()
             if (plan.clearOldNotes) {
                 // From here the backup is the only complete copy of the old hum: held first (nothing is touched if
-                // that fails), and kept held until the new hum's analysis is saved (see TakeFinish).
-                ops.holdHum()
+                // that fails), and kept held until the new hum's analysis is saved (see TakeFinish). A save again
+                // after a failed one may find it still held ([TakePlan.holdKept]): it stays held.
+                if (!plan.holdKept) ops.holdHum()
                 held = true
                 // The old hum's notes go BEFORE the new hum is written: whenever the app closes, the hum on disk
                 // never has another hum's notes, analysis, cleaned audio or reference with it.

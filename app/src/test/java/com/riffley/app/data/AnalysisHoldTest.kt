@@ -76,9 +76,9 @@ class AnalysisHoldTest {
 
     @Test
     fun aHumOnItsWayIsNotALeftoverRecovery() {
-        assertEquals(setOf(1), AnalysisHold.inProgress(emptyList(), PendingTakes().accepted(hum1)))
-        assertEquals(setOf(2), AnalysisHold.inProgress(listOf(2), PendingTakes().accepted(0)))
-        assertTrue(AnalysisHold.inProgress(emptyList(), PendingTakes()).isEmpty())
+        assertEquals(setOf(1), AnalysisHold.inProgress(emptyList(), PendingTakes().accepted(hum1), UnsavedTakes()))
+        assertEquals(setOf(2), AnalysisHold.inProgress(listOf(2), PendingTakes().accepted(0), UnsavedTakes()))
+        assertTrue(AnalysisHold.inProgress(emptyList(), PendingTakes(), UnsavedTakes()).isEmpty())
     }
 
     @Test
