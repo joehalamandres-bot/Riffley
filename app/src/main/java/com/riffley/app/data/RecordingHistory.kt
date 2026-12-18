@@ -25,6 +25,9 @@ class RecordingFiles(
         require(TAKE !in names && META !in names) { "A chord file can't be called $TAKE or $META" }
     }
 
+    /** The same files with the cut [frames]. */
+    fun withCut(frames: Long) = RecordingFiles(take, chordFiles, frames)
+
     internal companion object {
         const val TAKE = "take.wav"
         const val META = "meta.txt"
@@ -38,8 +41,10 @@ class RecordingGeneration internal constructor(
     internal val dir: File,
     internal val meta: GenerationMeta,
 ) {
-    /** There was no take before that recording (Undo then removes the take). */
-    val hadTake: Boolean get() = meta.take != null
+    /** Its description can't be read or is incomplete: it says nothing, least of all that there was no take. */
+    val damaged: Boolean get() = meta.unreadable
+    /** There was no take before that recording (Undo then removes the take). False, never "no take", when [damaged]. */
+    val hadTake: Boolean get() = !meta.unreadable && meta.take != null
     /** The cut that went with it. */
     val cutFrames: Long get() = meta.cutFrames
     /** The files it was listed with are all there at their recorded sizes (a full check reads them: see [RecordingHistory.restore]). */
@@ -58,9 +63,13 @@ class InterruptedChange internal constructor(
         REPLACE,
         /** An Undo was putting a generation back: the copy is what it was putting back. */
         RESTORE,
+        /** The marker couldn't be trusted: one of the earlier performances it might have been about. */
+        UNKNOWN,
     }
 
-    val hadTake: Boolean get() = meta.take != null
+    /** Its description can't be read or is incomplete: it can't be restored, only kept or released. */
+    val damaged: Boolean get() = meta.unreadable
+    val hadTake: Boolean get() = !meta.unreadable && meta.take != null
     val cutFrames: Long get() = meta.cutFrames
     /** Stable name (the folder's), for logs and tests. */
     val name: String get() = dir.name
@@ -120,7 +129,7 @@ open class HistoryIo {
  *     .g000001.del          a generation being removed (renamed first, so a half-deleted one is never seen)
  *   pending                 "replace|restore <sid> <seq>": the one change under way (atomic text)
  *   interrupted/            emergency copies of changes the app stopped in the middle of (never cleared automatically)
- *     replace-<sid>-g000003/
+ *     replace-<sid>-g000003/  (or restore-…, or unknown-… when the marker itself couldn't be trusted)
  * ```
  * Nothing else in the idea's folder is read, written or deleted: not `track1_previous.wav`, not the recovery hold's
  * backups, not unknown files inside `rec_history/`.
@@ -148,6 +157,7 @@ class RecordingHistory(
         private const val SESSION_PREFIX = "session-"
         private const val PENDING = "pending"
         private const val INTERRUPTED = "interrupted"
+        private const val UNKNOWN = "unknown"
         /** Free storage kept back beyond what a recording needs, so the rest of the app can still save. */
         const val STORAGE_MARGIN = 2L * 1024 * 1024
 
@@ -188,6 +198,13 @@ class RecordingHistory(
     private val afterBySeq = mutableMapOf<Int, Long>()
     private var open: Transaction? = null
     private var ended = false
+    /** Generations given up whose folder couldn't be removed yet: never offered or counted, removal retried later. */
+    private val dropped = mutableSetOf<Int>()
+    /**
+     * An Undo of this generation has started and isn't verified complete: the files may be partly put back. Until
+     * it is finished ([finishRestore]) nothing else may change the recording, and its generation is kept.
+     */
+    private var restoring: Int? = null
 
     init {
         require(SESSION_ID.matches(sessionId)) { "Session ids are letters and digits" }
@@ -198,7 +215,7 @@ class RecordingHistory(
 
     /** This session's generations, oldest first; not the one a replacement under way is making. */
     @Synchronized
-    fun generations(): List<RecordingGeneration> = listGenerations().filter { it.seq != open?.seq }
+    fun generations(): List<RecordingGeneration> = listGenerations().filter { it.seq != open?.seq && it.seq !in dropped }
 
     /** The newest generation (what the next recording Undo brings back), or null. */
     @Synchronized
@@ -209,7 +226,11 @@ class RecordingHistory(
             .mapNotNull { d -> GEN.matchEntire(d.name)?.let { d to it.groupValues[1].toInt() } }
             .filter { it.first.isDirectory }
             .sortedBy { it.second }
-            .map { (d, seq) -> RecordingGeneration(seq, d, GenerationMeta.read(File(d, RecordingFiles.META)) ?: GenerationMeta.unreadable(seq)) }
+            .map { (d, seq) -> RecordingGeneration(seq, d, readMeta(d, seq)) }
+
+    /** [dir]'s description, or an unreadable one if it can't be read, is incomplete or names another generation. */
+    private fun readMeta(dir: File, seq: Int): GenerationMeta =
+        GenerationMeta.read(File(dir, RecordingFiles.META))?.takeIf { it.seq == seq } ?: GenerationMeta.unreadable(seq)
 
     /**
      * Starts replacing the recording [current]: copies it into a new generation first. Throws [HistoryUnavailable]
@@ -224,7 +245,9 @@ class RecordingHistory(
         check(!ended) { "The session has ended" }
         check(open == null) { "A replacement is already under way" }
         requireInIdea(current)
+        if (restoring != null) throw HistoryUnavailable("An Undo hasn't finished: the recording may be partly put back")
         if (pendingFile.exists()) throw HistoryUnavailable("An earlier change hasn't been settled")
+        retryDropped()
         val seq = maxOf(nextSeq, (listGenerations().lastOrNull()?.seq ?: 0) + 1)
         val needed = copyBytes(current) + newTakeBytes.coerceAtLeast(0) + STORAGE_MARGIN
         val free = io.usableSpace(ideaDir)
@@ -232,23 +255,27 @@ class RecordingHistory(
 
         val gen = File(sessionDir, genName(seq))
         val staging = File(sessionDir, ".${gen.name}.tmp")
+        // The staging folder exists before the marker names it, so a marker always points at something on disk.
         try {
             if (!sessionDir.isDirectory && !sessionDir.mkdirs()) throw IOException("Couldn't make the history folder")
+            io.deleteTree(staging)
+            if (!staging.mkdirs()) throw IOException("Couldn't make ${staging.name}")
             io.writeText(pendingFile, PendingChange(PendingChange.REPLACE, sessionId, seq).encode())
         } catch (e: Exception) {
+            io.deleteTree(staging)
             throw HistoryUnavailable("Couldn't start keeping the earlier recording", e)
         }
         try {
-            io.deleteTree(staging)
-            if (!staging.mkdirs()) throw IOException("Couldn't make ${staging.name}")
             val meta = snapshotInto(current, staging, seq)
             io.writeText(File(staging, RecordingFiles.META), meta.encode())
             if (!io.rename(staging, gen)) throw IOException("Couldn't finish ${gen.name}")
             return Transaction(seq, gen, meta).also { open = it }
         } catch (e: Exception) {
-            io.deleteTree(staging)
-            io.deleteTree(gen)
-            clearPending()
+            // Nothing was replaced yet: the marker goes first, so it never names a folder that is gone.
+            if (clearPending()) {
+                io.deleteTree(staging)
+                io.deleteTree(gen)
+            }
             throw HistoryUnavailable("Couldn't keep the earlier recording", e)
         }
     }
@@ -264,7 +291,8 @@ class RecordingHistory(
         }
         val take = copy(current.take, RecordingFiles.TAKE)
         val chords = current.chordFiles.mapNotNull { f -> copy(f, f.name)?.let { f.name to it } }.toMap()
-        return GenerationMeta(seq, take, current.cutFrames, chords, after = null, created = clock())
+        val absent = current.chordFiles.map { it.name }.filter { it !in chords }.toSet()
+        return GenerationMeta(seq, take, current.cutFrames, chords, absent, after = null, created = clock())
     }
 
     private fun copyBytes(current: RecordingFiles) = (listOf(current.take) + current.chordFiles).sumOf { if (it.isFile) it.length() else 0L }
@@ -294,24 +322,37 @@ class RecordingHistory(
         /** Nothing was replaced (cancelled, no usable audio, or the take write failed before replacing anything): no generation is used. */
         fun abandon() = synchronized(this@RecordingHistory) {
             finishCheck()
-            removeGeneration(dir)
-            clearPending()
+            dropped.add(seq) // never offered or counted from here, whatever happens to the folder
+            if (clearPending()) removeGeneration(seq, dir)
             end()
         }
 
         /**
          * The replacement changed something and then failed: puts the take and chord files back from the generation
-         * and returns the cut to save, then ends like [abandon]. If putting back fails it throws, and the generation
-         * and the marker stay: the copy is kept (and a later session offers it as an [InterruptedChange]).
+         * (each checked where it lands) and returns the cut to save. Nothing is released: the generation, the marker
+         * and the open replacement stay until [finishRollBack]. A failure throws and can be retried; if the app
+         * stops, a later session offers the copy as an [InterruptedChange].
          */
         fun rollBack(target: RecordingFiles): Long = synchronized(this@RecordingHistory) {
             finishCheck()
             requireInIdea(target)
+            verify(dir, meta, target)
             putBack(dir, meta, target)
-            removeGeneration(dir)
-            clearPending()
-            end()
             meta.cutFrames
+        }
+
+        /**
+         * The rollback is complete: the caller has saved the cut and the engine holds the earlier take again.
+         * [target] is the recording now, with the cut that was saved. Only if it is exactly the earlier recording does
+         * the replacement end like [abandon]; otherwise this throws and everything is kept.
+         */
+        fun finishRollBack(target: RecordingFiles) = synchronized(this@RecordingHistory) {
+            finishCheck()
+            requireInIdea(target)
+            requireRestored(meta, target)
+            dropped.add(seq)
+            if (clearPending()) removeGeneration(seq, dir)
+            end()
         }
 
         private fun finishCheck() {
@@ -326,8 +367,17 @@ class RecordingHistory(
 
     /** Removes this session's oldest generations while there are more than [MAX_GENERATIONS]. Only after a commit. */
     private fun evictBeyondCapacity() {
-        val all = listGenerations()
-        for (g in all.take((all.size - MAX_GENERATIONS).coerceAtLeast(0))) removeGeneration(g.dir)
+        retryDropped()
+        val kept = listGenerations().filter { it.seq !in dropped }
+        for (g in kept.take((kept.size - MAX_GENERATIONS).coerceAtLeast(0))) removeGeneration(g.seq, g.dir)
+    }
+
+    /** Tries again to remove generations given up earlier. */
+    private fun retryDropped() {
+        for (seq in dropped.toList()) {
+            val d = File(sessionDir, genName(seq))
+            if (!d.exists() || removeFolder(d)) dropped.remove(seq)
+        }
     }
 
     // ---------------------------------------------------------------- Undo
@@ -343,27 +393,47 @@ class RecordingHistory(
         check(open == null) { "A replacement is under way" }
         requireInIdea(target)
         requireMine(gen)
-        verify(gen.dir, gen.meta)
-        io.writeText(pendingFile, PendingChange(PendingChange.RESTORE, sessionId, gen.seq).encode())
+        restoring?.let { check(it == gen.seq) { "The Undo of generation $it hasn't finished" } }
+        verify(gen.dir, gen.meta, target)
+        if (restoring == null) {
+            io.writeText(pendingFile, PendingChange(PendingChange.RESTORE, sessionId, gen.seq).encode())
+            restoring = gen.seq // from here the recording may be partly put back
+        }
         putBack(gen.dir, gen.meta, target)
         return gen.meta.cutFrames
     }
 
-    /** The Undo of [gen] is complete (files, cut, engine): the generation goes. */
+    /**
+     * The Undo of [gen] is complete: the caller has saved the cut and loaded the take. [target] is the recording as
+     * it is now, with the cut that was saved. Only if it is exactly what [gen] holds does the generation go and
+     * recording become possible again; otherwise this throws and everything stays as it is ([restore] can be repeated).
+     */
     @Synchronized
-    fun finishRestore(gen: RecordingGeneration) {
+    fun finishRestore(gen: RecordingGeneration, target: RecordingFiles) {
         requireMine(gen)
-        removeGeneration(gen.dir)
-        clearPending()
+        requireInIdea(target)
+        check(restoring == gen.seq) { "Generation ${gen.seq} isn't being restored" }
+        check(readPending() == PendingChange(PendingChange.RESTORE, sessionId, gen.seq)) { "The Undo under way isn't this one" }
+        requireRestored(gen.meta, target)
+        if (!clearPending()) throw IOException("Couldn't clear the Undo marker") // nothing given up yet: can be retried
+        restoring = null
+        removeGeneration(gen.seq, gen.dir)
     }
 
-    /** Drops [gen] without restoring it (for example a damaged one, so Undo can go on to the one before). */
+    /** The Undo that has started and not finished (see [finishRestore]), or null. */
+    @Synchronized
+    fun unfinishedRestore(): RecordingGeneration? = restoring?.let { s -> listGenerations().firstOrNull { it.seq == s } }
+
+    /**
+     * Drops [gen] without restoring it: only a generation that was never put back partly (a damaged one, refused
+     * before anything changed, so Undo can go on to the one before). An Undo that has started must be finished.
+     */
     @Synchronized
     fun discard(gen: RecordingGeneration) {
         check(open == null || open?.seq != gen.seq) { "That generation belongs to the replacement under way" }
+        check(restoring != gen.seq) { "That Undo has started: finish it before anything else" }
         requireMine(gen)
-        removeGeneration(gen.dir)
-        if (readPending()?.let { it.session == sessionId && it.seq == gen.seq } == true) clearPending()
+        removeGeneration(gen.seq, gen.dir)
     }
 
     /**
@@ -377,8 +447,11 @@ class RecordingHistory(
         return if (after == GenerationMeta.NO_TAKE_AFTER) now == null else now?.crc == after
     }
 
+    /** [gen] is one of this session's generations, still held and unchanged since it was listed (not stale or consumed). */
     private fun requireMine(gen: RecordingGeneration) {
-        require(gen.dir.parentFile == sessionDir) { "That generation isn't from this session" }
+        require(gen.dir.parentFile == sessionDir && gen.dir.name == genName(gen.seq)) { "That generation isn't from this session" }
+        require(gen.seq !in dropped && gen.dir.isDirectory) { "That generation has been used or removed" }
+        require(readMeta(gen.dir, gen.seq).sameAs(gen.meta)) { "That generation has changed since it was listed" }
     }
 
     // ---------------------------------------------------------------- end of a session, and the next one
@@ -395,18 +468,35 @@ class RecordingHistory(
     @Synchronized
     fun reconcile(current: RecordingFiles): List<InterruptedChange> {
         requireInIdea(current)
-        val p = readPending()
-        if (p != null && p.session != sessionId && !isLive(p.session)) settle(p, current)
+        if (pendingFile.exists()) {
+            val p = readPending()
+            when {
+                p == null -> preserveUnknown(null) // unreadable: which change it was is unknown
+                p.session != sessionId && !isLive(p.session) -> settle(p, current)
+            }
+        }
         return interrupted()
     }
 
     private fun settle(p: PendingChange, current: RecordingFiles) {
         val session = File(root, SESSION_PREFIX + p.session)
         val gen = File(session, genName(p.seq))
-        val meta = if (gen.isDirectory) GenerationMeta.read(File(gen, RecordingFiles.META)) else null
-        if (meta == null || meta.seq != p.seq) {
-            // Never completed (it was still staging), or already moved aside: nothing to keep here.
-            if (gen.isDirectory) moveInterrupted(p, gen) // a complete folder without readable meta: keep it, don't judge
+        val staging = File(session, ".${gen.name}.tmp")
+        if (!gen.isDirectory) {
+            val alreadyKept = (interruptedDir.list() ?: emptyArray()).any { it.endsWith("-${p.session}-${gen.name}") }
+            when {
+                // Still staging when the app stopped (the staging folder exists before the marker): nothing replaced.
+                p.kind == PendingChange.REPLACE && staging.isDirectory -> {
+                    if (clearPending()) io.deleteTree(staging)
+                }
+                alreadyKept -> clearPending() // moved aside before the marker could be removed
+                else -> preserveUnknown(p) // the marker names nothing that exists: don't trust it
+            }
+            return
+        }
+        val meta = readMeta(gen, p.seq)
+        if (meta.unreadable) {
+            moveInterrupted(p.kind, p.session, gen) // a complete folder whose description can't be trusted: keep it
             clearPending()
             return
         }
@@ -414,20 +504,40 @@ class RecordingHistory(
         val finished = now != null && when (p.kind) {
             PendingChange.REPLACE ->
                 if (meta.matches(now)) {
-                    removeGeneration(gen) // proven identical: the replacement never happened
-                    true
+                    // Proven identical: the replacement never happened. The marker goes first, so it never names a
+                    // folder that is gone; the copy left in an expired session goes with it later.
+                    if (clearPending()) removeFolder(gen)
+                    return
                 } else {
                     meta.after != null && meta.afterMatches(now.take) // committed; only the marker was left
                 }
             else -> meta.matches(now) // the Undo had put everything back
         }
-        if (!finished) moveInterrupted(p, gen)
+        if (!finished) moveInterrupted(p.kind, p.session, gen)
         clearPending()
     }
 
-    private fun moveInterrupted(p: PendingChange, gen: File) {
+    /**
+     * A marker that can't be trusted (unreadable, or naming nothing that exists): every generation it could be about
+     * (those of the session it names, or of every session not open now when it names none) is moved to `interrupted/`
+     * as [InterruptedChange.Kind.UNKNOWN], then the marker goes. Nothing is deleted or judged.
+     */
+    private fun preserveUnknown(p: PendingChange?) {
+        val sessions = (root.listFiles() ?: emptyArray()).filter { d ->
+            d.isDirectory && d.name.startsWith(SESSION_PREFIX) && d.name.removePrefix(SESSION_PREFIX).let { sid ->
+                SESSION_ID.matches(sid) && sid != sessionId && !isLive(sid) && (p == null || sid == p.session)
+            }
+        }
+        for (s in sessions) {
+            val sid = s.name.removePrefix(SESSION_PREFIX)
+            for (g in s.listFiles() ?: emptyArray()) if (g.isDirectory && GEN.matches(g.name)) moveInterrupted(UNKNOWN, sid, g)
+        }
+        if (!clearPending()) throw IOException("Couldn't clear the change marker")
+    }
+
+    private fun moveInterrupted(kind: String, session: String, gen: File) {
         if (!interruptedDir.isDirectory && !interruptedDir.mkdirs()) throw IOException("Couldn't keep the interrupted change")
-        val target = File(interruptedDir, "${p.kind}-${p.session}-${gen.name}")
+        val target = File(interruptedDir, "$kind-$session-${gen.name}")
         if (!io.rename(gen, target)) throw IOException("Couldn't keep the interrupted change")
     }
 
@@ -439,26 +549,49 @@ class RecordingHistory(
                 val kind = when {
                     d.name.startsWith(PendingChange.REPLACE + "-") -> InterruptedChange.Kind.REPLACE
                     d.name.startsWith(PendingChange.RESTORE + "-") -> InterruptedChange.Kind.RESTORE
+                    d.name.startsWith("$UNKNOWN-") -> InterruptedChange.Kind.UNKNOWN
                     else -> return@mapNotNull null
                 }
-                val meta = GenerationMeta.read(File(d, RecordingFiles.META)) ?: GenerationMeta.unreadable(0)
-                InterruptedChange(kind, d, meta)
+                val seq = GEN.find(d.name.substringAfterLast('-'))?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                InterruptedChange(kind, d, readMeta(d, seq))
             }
 
     /** Puts an interrupted change's copy back over [target] (checked first; nothing changes if damaged) and returns its cut. The copy stays until [release]. */
     @Synchronized
     fun restoreInterrupted(change: InterruptedChange, target: RecordingFiles): Long {
+        requireOwned(change)
         requireInIdea(target)
-        verify(change.dir, change.meta)
+        verify(change.dir, change.meta, target)
         putBack(change.dir, change.meta, target)
         return change.meta.cutFrames
     }
 
-    /** The caller has resolved [change] (kept the current recording, or restored and saved it): its copy goes. */
+    /**
+     * [change] was restored ([restoreInterrupted]) and the caller has saved its cut: [target] is the recording now,
+     * with that cut. Its copy goes only if [target] is exactly what it holds; otherwise this throws and it stays.
+     */
+    @Synchronized
+    fun finishInterrupted(change: InterruptedChange, target: RecordingFiles) {
+        requireOwned(change)
+        requireInIdea(target)
+        requireRestored(change.meta, target)
+        if (!io.deleteTree(change.dir)) throw IOException("Couldn't remove ${change.name}")
+    }
+
+    /** The player chose to keep the recording as it is now: [change]'s copy goes without being restored. */
     @Synchronized
     fun release(change: InterruptedChange) {
-        require(change.dir.parentFile == interruptedDir) { "Not an interrupted change of this idea" }
+        requireOwned(change)
         if (!io.deleteTree(change.dir)) throw IOException("Couldn't remove ${change.name}")
+    }
+
+    /** [change] is one of this idea's interrupted copies, as [interrupted] lists them now. */
+    private fun requireOwned(change: InterruptedChange) {
+        require(change.dir.parentFile == interruptedDir && interrupted().any { it.dir == change.dir }) {
+            "Not an interrupted change of this idea"
+        }
+        val seq = GEN.find(change.dir.name.substringAfterLast('-'))?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        require(readMeta(change.dir, seq) == change.meta) { "That copy has changed since it was listed" }
     }
 
     /**
@@ -498,7 +631,7 @@ class RecordingHistory(
     @Synchronized
     fun endSession() {
         if (ended) return
-        if (open == null && readPending()?.session != sessionId) {
+        if (open == null && restoring == null && readPending()?.session != sessionId) {
             val doomed = File(root, ".${sessionDir.name}.del")
             if (sessionDir.exists() && io.rename(sessionDir, doomed)) io.deleteTree(doomed)
         }
@@ -516,13 +649,24 @@ class RecordingHistory(
         }
     }
 
-    /** Throws [DamagedGeneration] unless every file [meta] lists is in [dir] with the same contents. */
-    private fun verify(dir: File, meta: GenerationMeta) {
+    /**
+     * Throws [DamagedGeneration] unless [meta] is complete, says for every file of [target] whether it was there, and
+     * every file it lists is in [dir] with the same contents. An incomplete description never means "there was none".
+     */
+    private fun verify(dir: File, meta: GenerationMeta, target: RecordingFiles) {
         if (meta.unreadable) throw DamagedGeneration("The earlier recording's description can't be read")
+        for (f in target.chordFiles) {
+            if (f.name !in meta.chords && f.name !in meta.absent) throw DamagedGeneration("The earlier recording doesn't account for ${f.name}")
+        }
         for ((name, print) in meta.listed()) {
             val f = File(dir, name)
             if (fingerprint(f) != print) throw DamagedGeneration("The earlier copy of $name is missing or damaged")
         }
+    }
+
+    /** Throws unless the recording on disk ([target], with the cut saved) is exactly what [meta] holds. */
+    private fun requireRestored(meta: GenerationMeta, target: RecordingFiles) {
+        if (!meta.matches(CurrentState.of(target))) throw IOException("The earlier recording isn't fully back yet")
     }
 
     /** Puts the files of [meta] in [dir] back over [target]: each file whole or as it was; one with no copy is removed. */
@@ -535,6 +679,7 @@ class RecordingHistory(
             val tmp = File(dst.path + ".tmp")
             try {
                 io.copyFile(copy, tmp)
+                if (fingerprint(tmp) != fingerprint(copy)) throw IOException("The copy of ${dst.name} doesn't match")
                 if (!io.rename(tmp, dst)) throw IOException("Couldn't replace ${dst.name}")
             } catch (e: IOException) {
                 tmp.delete()
@@ -544,22 +689,35 @@ class RecordingHistory(
         // The chord files first, the take last: an Undo that stops partway leaves the take it started from.
         for (f in target.chordFiles) place(if (f.name in meta.chords) File(dir, f.name) else null, f)
         place(if (meta.take != null) File(dir, RecordingFiles.TAKE) else null, target.take)
+        // Every file is checked where it now is: a copy that went wrong never counts as put back.
+        for (f in target.chordFiles) if (fingerprint(f) != meta.chords[f.name]) throw IOException("${f.name} wasn't put back")
+        if (fingerprint(target.take) != meta.take) throw IOException("The take wasn't put back")
     }
 
-    /** Removes a generation folder so that it is never seen half deleted. */
-    private fun removeGeneration(dir: File) {
-        if (!dir.exists()) return
+    /**
+     * Gives up generation [seq]: from now on it is neither offered nor counted, even if its folder can't be removed
+     * yet (then removal is tried again at the next replacement, and the session's folder goes when it expires).
+     */
+    private fun removeGeneration(seq: Int, dir: File) {
+        dropped.add(seq)
+        if (removeFolder(dir)) dropped.remove(seq)
+    }
+
+    /** Removes a generation folder so that it is never seen half deleted. True if it is gone from view. */
+    private fun removeFolder(dir: File): Boolean {
+        if (!dir.exists()) return true
         val doomed = File(dir.parentFile, ".${dir.name}.del")
         io.deleteTree(doomed)
-        if (io.rename(dir, doomed)) io.deleteTree(doomed)
+        if (!io.rename(dir, doomed)) return false
+        io.deleteTree(doomed)
+        return true
     }
 
     private fun readPending(): PendingChange? =
         if (!pendingFile.exists()) null else runCatching { PendingChange.decode(pendingFile.readText()) }.getOrNull()
 
-    private fun clearPending() {
-        if (pendingFile.exists()) pendingFile.delete()
-    }
+    /** Removes the marker. True if it is gone. */
+    private fun clearPending(): Boolean = !pendingFile.exists() || pendingFile.delete() || !pendingFile.exists()
 }
 
 /**
@@ -613,8 +771,10 @@ internal data class GenerationMeta(
     /** The take as copied, null if there was none. */
     val take: FileFingerprint?,
     val cutFrames: Long,
-    /** Chord files copied, by name. One that didn't exist then isn't listed. */
+    /** Chord files copied, by name. */
     val chords: Map<String, FileFingerprint>,
+    /** Chord files that didn't exist then (Undo removes them). A file in neither list is unaccounted for. */
+    val absent: Set<String>,
     /** CRC32 of the take the recording wrote (set at commit); [NO_TAKE_AFTER] when there was none. */
     val after: Long?,
     val created: Long,
@@ -627,6 +787,9 @@ internal data class GenerationMeta(
 
     fun matches(now: CurrentState) = !unreadable && take == now.take && chords == now.chords && cutFrames == now.cutFrames
 
+    /** The same generation, apart from the take recorded after it (added at commit, possibly only in memory). */
+    fun sameAs(other: GenerationMeta) = copy(after = null) == other.copy(after = null)
+
     fun afterMatches(now: FileFingerprint?) = if (after == NO_TAKE_AFTER) now == null else now?.crc == after
 
     fun encode(): String = buildString {
@@ -634,16 +797,18 @@ internal data class GenerationMeta(
         append("seq $seq\n")
         append("cut $cutFrames\n")
         append("created $created\n")
-        take?.let { append("take ${it.length} ${it.crc}\n") }
+        append(take?.let { "take ${it.length} ${it.crc}\n" } ?: "take none\n")
         for ((name, p) in chords.toSortedMap()) append("file ${p.length} ${p.crc} $name\n")
+        for (name in absent.sorted()) append("absent $name\n")
         after?.let { append("after $it\n") }
+        append("end\n")
     }
 
     companion object {
         /** `after` when the recording left no take (only possible if a caller commits with no file). */
         const val NO_TAKE_AFTER = -1L
 
-        fun unreadable(seq: Int) = GenerationMeta(seq, null, -1, emptyMap(), null, 0, unreadable = true)
+        fun unreadable(seq: Int) = GenerationMeta(seq, null, -1, emptyMap(), emptySet(), null, 0, unreadable = true)
 
         fun read(file: File): GenerationMeta? = runCatching { decode(file.readText()) }.getOrNull()
 
@@ -652,8 +817,11 @@ internal data class GenerationMeta(
             var cut: Long? = null
             var created = 0L
             var take: FileFingerprint? = null
+            var takeSaid = false
+            var ended = false
             var after: Long? = null
             val chords = mutableMapOf<String, FileFingerprint>()
+            val absent = mutableSetOf<String>()
             var version = false
             for (line in text.lines().filter { it.isNotBlank() }) {
                 val p = line.split(" ", limit = 4)
@@ -662,13 +830,21 @@ internal data class GenerationMeta(
                     "seq" -> seq = p[1].toInt()
                     "cut" -> cut = p[1].toLong()
                     "created" -> created = p[1].toLong()
-                    "take" -> take = FileFingerprint(p[1].toLong(), p[2].toLong())
+                    "take" -> {
+                        require(!takeSaid)
+                        takeSaid = true
+                        take = if (p[1] == "none") null else FileFingerprint(p[1].toLong(), p[2].toLong())
+                    }
                     "file" -> chords[p[3]] = FileFingerprint(p[1].toLong(), p[2].toLong())
+                    "absent" -> absent.add(p[1])
                     "after" -> after = p[1].toLong()
+                    "end" -> ended = true
+                    else -> throw IllegalArgumentException("Unknown line")
                 }
             }
-            require(version)
-            return GenerationMeta(seq!!, take, cut!!, chords, after, created)
+            // Incomplete (no end, or the take not accounted for) is unreadable, never "no take".
+            require(version && takeSaid && ended && absent.none { it in chords })
+            return GenerationMeta(seq!!, take, cut!!, chords, absent, after, created)
         }
     }
 }

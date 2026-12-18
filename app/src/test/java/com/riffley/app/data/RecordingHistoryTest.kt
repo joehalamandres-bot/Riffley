@@ -27,6 +27,8 @@ class RecordingHistoryTest {
         var killOnRenameTo: ((File) -> Boolean)? = null
         var failWriteNamed: String? = null
         var space = Long.MAX_VALUE
+        /** Copies to a matching file arrive with one byte changed (a bad write the copy itself didn't report). */
+        var corruptCopyTo: ((File) -> Boolean)? = null
 
         override fun copyFile(src: File, dst: File) {
             if (failCopyNamed != null && src.name == failCopyNamed) {
@@ -38,6 +40,9 @@ class RecordingHistoryTest {
                 return
             }
             super.copyFile(src, dst)
+            if (corruptCopyTo?.invoke(dst) == true && dst.length() > 0) {
+                dst.writeBytes(dst.readBytes().also { it[0] = (it[0] + 1).toByte() })
+            }
         }
 
         override fun rename(from: File, to: File): Boolean {
@@ -104,7 +109,7 @@ class RecordingHistoryTest {
         val g = h.latest()!!
         assertTrue(h.followsFrom(g, idea.take))
         idea.cut = h.restore(g, idea.files)
-        h.finishRestore(g)
+        h.finishRestore(g, idea.files)
     }
 
     private fun rootOf(idea: Idea) = File(idea.dir, RecordingHistory.DIR)
@@ -141,7 +146,7 @@ class RecordingHistoryTest {
         val first = h.latest()!!
         assertFalse(first.hadTake)
         idea.cut = h.restore(first, idea.files)
-        h.finishRestore(first)
+        h.finishRestore(first, idea.files)
         assertFalse(idea.take.exists())
         assertFalse(idea.chart.exists())
         assertFalse(idea.meta.exists())
@@ -228,7 +233,9 @@ class RecordingHistoryTest {
         val tx = h.begin(idea.files, 5000)
         idea.take.writeBytes(ByteArray(10)) // the new take went in, then the cut couldn't be saved
         idea.chart.writeText("half")
-        assertEquals(1000L, tx.rollBack(idea.files))
+        idea.cut = tx.rollBack(idea.files)
+        assertEquals(1000L, idea.cut)
+        tx.finishRollBack(idea.files)
         idea.assertIsPerformance(1)
         assertTrue(h.generations().isEmpty())
         assertFalse(pendingOf(idea).exists())
@@ -245,7 +252,8 @@ class RecordingHistoryTest {
         assertTrue(runCatching { tx.rollBack(idea.files) }.exceptionOrNull() is IOException)
         assertTrue(pendingOf(idea).exists())
         io.failRenameTo = null
-        tx.rollBack(idea.files)
+        idea.cut = tx.rollBack(idea.files)
+        tx.finishRollBack(idea.files)
         idea.assertIsPerformance(1)
         assertFalse(pendingOf(idea).exists())
     }
@@ -314,7 +322,7 @@ class RecordingHistoryTest {
         for (n in 1..5) record(h, idea, n)
         io.failRenameTo = { it.name.endsWith(".del") }
         record(h, idea, 6)
-        assertEquals(6, h.generations().size) // over by one, never under
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq }) // the oldest is given up even if its folder stays
         io.failRenameTo = null
         record(h, idea, 7)
         assertEquals(listOf(3, 4, 5, 6, 7), h.generations().map { it.seq })
@@ -357,20 +365,6 @@ class RecordingHistoryTest {
         io.failWriteNamed = null
         undo(h, idea)
         idea.assertIsPerformance(1)
-    }
-
-    @Test
-    fun discardingAGenerationWhoseUndoFailedLetsRecordingGoOn() {
-        val idea = idea().apply { perform(1) }
-        val io = FlakyIo()
-        val h = history(idea, io)
-        record(h, idea, 2)
-        io.failRenameTo = { it == idea.take }
-        assertTrue(runCatching { h.restore(h.latest()!!, idea.files) }.exceptionOrNull() is IOException)
-        io.failRenameTo = null
-        h.discard(h.latest()!!)
-        record(h, idea, 3)
-        assertEquals(listOf(2), h.generations().map { it.seq })
     }
 
     @Test
@@ -443,7 +437,7 @@ class RecordingHistoryTest {
         idea.cut = next.restoreInterrupted(found[0], idea.files)
         idea.assertIsPerformance(1)
         assertEquals(1, next.interrupted().size) // kept until the caller says it is resolved
-        next.release(found[0])
+        next.finishInterrupted(found[0], idea.files)
         assertTrue(next.interrupted().isEmpty())
     }
 
@@ -472,9 +466,9 @@ class RecordingHistoryTest {
         val next = history(idea)
         val found = next.reconcile(idea.files)
         assertEquals(listOf(InterruptedChange.Kind.RESTORE), found.map { it.kind })
-        next.restoreInterrupted(found[0], idea.files)
+        idea.cut = next.restoreInterrupted(found[0], idea.files)
         idea.assertIsPerformance(1)
-        next.release(found[0])
+        next.finishInterrupted(found[0], idea.files)
     }
 
     @Test
@@ -637,5 +631,309 @@ class RecordingHistoryTest {
         val after = idea.snapshot()
         assertEquals(before.keys, after.keys)
         for ((k, v) in before) assertArrayEquals(k, v, after[k])
+    }
+
+    // ---------------------------------------------------------------- review corrections (Chat 04, 18 Dec)
+
+    /** Finding 1: a rollback keeps its copy until the earlier cut is saved and confirmed, and can be repeated. */
+    @Test
+    fun aRollBackKeepsItsCopyUntilTheCutIsSaved() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(2)
+        repeat(3) {
+            assertEquals(1000L, tx.rollBack(idea.files)) // files back; the caller's cut save then fails
+            assertTrue(runCatching { tx.finishRollBack(idea.files) }.exceptionOrNull() is IOException) // cut still 2000
+            assertTrue(pendingOf(idea).exists())
+            assertEquals(1, File(rootOf(idea), "session-${h.sessionId}").listFiles()!!.count { it.name.startsWith("g") })
+        }
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.isFailure) // still under way
+        idea.cut = 1000L // saved now
+        tx.finishRollBack(idea.files)
+        idea.assertIsPerformance(1)
+        assertFalse(pendingOf(idea).exists())
+        assertTrue(h.generations().isEmpty())
+        assertTrue(runCatching { tx.finishRollBack(idea.files) }.exceptionOrNull() is IllegalStateException)
+    }
+
+    /** Finding 1 across a restart: the cut wasn't saved when the app died, so the copy is kept as interrupted. */
+    @Test
+    fun aRollBackCutShortBeforeTheCutIsSavedIsKept() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(2)
+        tx.rollBack(idea.files) // the app dies before the cut is saved
+        idea.assertIsPerformance(1)
+        val next = history(idea)
+        val found = next.reconcile(idea.files) // cut is still 2000
+        assertEquals(1, found.size)
+        assertEquals(1000L, found[0].cutFrames)
+        idea.cut = next.restoreInterrupted(found[0], idea.files)
+        next.finishInterrupted(found[0], idea.files)
+        idea.assertIsPerformance(1)
+    }
+
+    /** Finding 2: a description with a line missing never means "there was no take"; nothing is changed. */
+    @Test
+    fun anIncompleteDescriptionCantRemoveTheTake() {
+        for (lost in listOf("take", "end", "absent", "file")) {
+            val idea = idea().apply { perform(1) }
+            idea.meta.delete() // so the generation lists one chord file as absent
+            val h = history(idea)
+            record(h, idea, 2)
+            val metaFile = File(h.latest()!!.dir, "meta.txt")
+            metaFile.writeText(metaFile.readLines().filterNot { it.startsWith(lost) }.joinToString("\n"))
+            val g = h.latest()!!
+            val before = idea.snapshot()
+            val e = runCatching { h.restore(g, idea.files) }.exceptionOrNull()
+            assertTrue("$lost: ${e}", e is DamagedGeneration)
+            assertTrue(lost, idea.take.exists())
+            idea.assertIsPerformance(2)
+            assertEquals(lost, before.keys, idea.snapshot().keys)
+            if (lost == "take" || lost == "end") assertTrue(lost, g.damaged)
+            assertFalse(lost, g.hadTake && g.damaged)
+            h.discard(g) // refused before anything changed: Undo may go on
+            assertNull(h.latest())
+        }
+    }
+
+    /** Finding 2 for interrupted copies: an incomplete one can't be restored, and the take stays. */
+    @Test
+    fun anIncompleteInterruptedCopyCantBeRestored() {
+        val idea = idea().apply { perform(1) }
+        history(idea).begin(idea.files, 5000)
+        idea.perform(2)
+        val next = history(idea)
+        val change = next.reconcile(idea.files).single()
+        val metaFile = File(change.dir, "meta.txt")
+        metaFile.writeText(metaFile.readLines().filterNot { it.startsWith("take") }.joinToString("\n"))
+        val listed = next.interrupted().single()
+        assertTrue(listed.damaged)
+        assertFalse(listed.hadTake)
+        assertTrue(runCatching { next.restoreInterrupted(listed, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(2)
+        assertEquals(1, next.interrupted().size) // still kept
+    }
+
+    /** Finding 3: an Undo that stopped partway keeps its generation and blocks recording until it is finished. */
+    @Test
+    fun aPartlyDoneUndoBlocksEverythingElseUntilFinished() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        record(h, idea, 2)
+        record(h, idea, 3)
+        val g = h.latest()!!
+        io.failRenameTo = { it == idea.take }
+        repeat(2) { assertTrue(runCatching { h.restore(g, idea.files) }.exceptionOrNull() is IOException) }
+        assertEquals("chart 2", idea.chart.readText()) // chords back, take not
+        assertEquals(g.seq, h.unfinishedRestore()!!.seq)
+
+        assertTrue(runCatching { h.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
+        assertTrue(runCatching { h.discard(g) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { h.restore(h.generations().first(), idea.files) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { h.finishRestore(g, idea.files) }.isFailure) // not complete: can't be declared done
+        h.endSession() // the session ends: the history stays for the next session's reconcile
+        assertTrue(File(rootOf(idea), "session-${h.sessionId}/g%06d".format(g.seq)).exists())
+    }
+
+    @Test
+    fun aPartlyDoneUndoCanBeRetriedAndFinished() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        record(h, idea, 2)
+        val g = h.latest()!!
+        io.failRenameTo = { it == idea.take }
+        assertTrue(runCatching { h.restore(g, idea.files) }.isFailure)
+        io.failRenameTo = null
+        idea.cut = h.restore(g, idea.files)
+        assertTrue(runCatching { h.finishRestore(g, idea.files.withCut(2000)) }.isFailure) // cut not saved yet
+        h.finishRestore(g, idea.files)
+        idea.assertIsPerformance(1)
+        assertNull(h.unfinishedRestore())
+        record(h, idea, 3) // recording possible again
+    }
+
+    /** Finding 4: a generation whose folder can't be removed is neither offered nor counted. */
+    @Test
+    fun aGenerationThatCantBeRemovedIsNotCounted() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        io.failRenameTo = { it.name.endsWith(".del") }
+        repeat(3) { h.begin(idea.files, 5000).abandon() } // cancelled while removal keeps failing
+        assertTrue(h.generations().isEmpty())
+        for (n in 1..5) record(h, idea, n)
+        assertEquals(5, h.generations().size)
+        record(h, idea, 6) // the oldest can't be removed either
+        assertEquals(5, h.generations().size)
+        undo(h, idea) // its folder can't be removed: still not offered again
+        idea.assertIsPerformance(5)
+        assertEquals(4, h.generations().size)
+        assertTrue(h.followsFrom(h.latest()!!, idea.take))
+        io.failRenameTo = null
+        record(h, idea, 7) // removal retried
+        val left = File(rootOf(idea), "session-${h.sessionId}").listFiles()!!.filter { it.name.startsWith("g") }
+        assertEquals(h.generations().size, left.size)
+        for (n in listOf(5, 4, 3, 2, 1)) { undo(h, idea); idea.assertIsPerformance(n) }
+    }
+
+    /** Finding 5: an interrupted copy is only used by the idea it belongs to, as it was listed. */
+    @Test
+    fun anInterruptedCopyIsOnlyUsedByItsOwnIdea() {
+        val a = idea("a").apply { perform(1) }
+        val b = Idea(File(a.dir.parentFile, "b").apply { mkdirs() }).apply { perform(7) }
+        history(b).begin(b.files, 5000)
+        b.perform(8)
+        val hb = history(b)
+        val change = hb.reconcile(b.files).single()
+        val ha = history(a)
+        assertTrue(runCatching { ha.restoreInterrupted(change, a.files) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { ha.finishInterrupted(change, a.files) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { ha.release(change) }.exceptionOrNull() is IllegalArgumentException)
+        a.assertIsPerformance(1)
+        assertEquals(1, hb.interrupted().size)
+
+        // Swapped for something else since it was listed: refused too.
+        File(change.dir, "meta.txt").writeText(File(change.dir, "meta.txt").readText().replace("cut 7000", "cut 1"))
+        assertTrue(runCatching { hb.restoreInterrupted(change, b.files) }.exceptionOrNull() is IllegalArgumentException)
+        b.assertIsPerformance(8)
+    }
+
+    /** Finding 6: a copy put back wrong never counts as restored, and the generation stays. */
+    @Test
+    fun aRestoredCopyIsCheckedBeforeItCounts() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        record(h, idea, 2)
+        val g = h.latest()!!
+        io.corruptCopyTo = { it.name == "track1.wav.tmp" }
+        repeat(2) { assertTrue(runCatching { h.restore(g, idea.files) }.isFailure) }
+        idea.take.readBytes().let { assertEquals(4002, it.size) } // the take wasn't replaced by the bad copy
+        assertTrue(runCatching { h.finishRestore(g, idea.files.withCut(1000)) }.isFailure)
+        assertTrue(g.dir.exists())
+        io.corruptCopyTo = null
+        idea.cut = h.restore(g, idea.files)
+        h.finishRestore(g, idea.files)
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun aRolledBackOrInterruptedCopyIsCheckedBeforeItIsReleased() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(2)
+        io.corruptCopyTo = { it.name == "chords.txt.tmp" }
+        assertTrue(runCatching { tx.rollBack(idea.files) }.isFailure)
+        assertTrue(runCatching { tx.finishRollBack(idea.files.withCut(1000)) }.isFailure)
+        assertTrue(pendingOf(idea).exists())
+        io.corruptCopyTo = null
+        idea.cut = tx.rollBack(idea.files)
+        tx.finishRollBack(idea.files)
+        idea.assertIsPerformance(1)
+
+        history(idea).begin(idea.files, 5000)
+        idea.perform(3)
+        val next = history(idea, io)
+        val change = next.reconcile(idea.files).single()
+        io.corruptCopyTo = { it.name == "track1.wav.tmp" }
+        assertTrue(runCatching { next.restoreInterrupted(change, idea.files) }.isFailure)
+        assertTrue(runCatching { next.finishInterrupted(change, idea.files.withCut(1000)) }.isFailure)
+        assertEquals(1, next.interrupted().size)
+        io.corruptCopyTo = null
+        idea.cut = next.restoreInterrupted(change, idea.files)
+        next.finishInterrupted(change, idea.files)
+        idea.assertIsPerformance(1)
+        assertTrue(next.interrupted().isEmpty())
+    }
+
+    /** Finding 2 (markers): a marker naming nothing that exists never lets the unresolved session expire unprotected. */
+    @Test
+    fun aMarkerNamingNothingPreservesWhatItMightBeAbout() {
+        val idea = idea().apply { perform(1) }
+        val dead = history(idea)
+        dead.begin(dead.let { idea.files }, 5000)
+        idea.perform(2) // replaced, then the app died
+        pendingOf(idea).writeText("replace ${dead.sessionId} 42\n") // damaged but parseable
+        val next = history(idea)
+        val found = next.reconcile(idea.files)
+        assertEquals(listOf(InterruptedChange.Kind.UNKNOWN), found.map { it.kind })
+        assertEquals(1000L, found[0].cutFrames)
+        next.clearExpired(true)
+        assertEquals(1, next.interrupted().size) // survives expiry
+        idea.cut = next.restoreInterrupted(found[0], idea.files)
+        next.finishInterrupted(found[0], idea.files)
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun anUnreadableMarkerPreservesEveryExpiredGeneration() {
+        val idea = idea().apply { perform(1) }
+        val dead = history(idea)
+        record(dead, idea, 2)
+        dead.begin(idea.files, 5000)
+        idea.perform(3)
+        pendingOf(idea).writeText("??")
+        val next = history(idea)
+        assertEquals(2, next.reconcile(idea.files).count { it.kind == InterruptedChange.Kind.UNKNOWN })
+        assertFalse(pendingOf(idea).exists())
+        next.clearExpired(true)
+        assertEquals(2, next.interrupted().size)
+        record(next, idea, 4) // recording can go on
+    }
+
+    @Test
+    fun aMarkerForAnotherSessionsGenerationIsNotTrustedBlindly() {
+        val idea = idea().apply { perform(1) }
+        val dead = history(idea)
+        record(dead, idea, 2)
+        File(dead.latest()!!.dir, "meta.txt").let { it.writeText(it.readText().replace("seq 1", "seq 9")) } // identity wrong
+        pendingOf(idea).writeText("restore ${dead.sessionId} 1\n")
+        val next = history(idea)
+        val found = next.reconcile(idea.files).single()
+        assertTrue(found.damaged)
+        assertTrue(runCatching { next.restoreInterrupted(found, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(2)
+    }
+
+    /** Finding 3: finishing must name the Undo that is under way. */
+    @Test
+    fun finishRestoreOnlyFinishesTheUndoUnderWay() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        record(h, idea, 3)
+        val older = h.generations().first()
+        assertTrue(runCatching { h.finishRestore(older, idea.files) }.exceptionOrNull() is IllegalStateException)
+        val g = h.latest()!!
+        idea.cut = h.restore(g, idea.files)
+        assertTrue(runCatching { h.finishRestore(older, idea.files) }.exceptionOrNull() is IllegalStateException)
+        h.finishRestore(g, idea.files)
+        idea.assertIsPerformance(2)
+    }
+
+    /** Finding 5: a handle that was used, removed or changed is refused. */
+    @Test
+    fun staleOrConsumedGenerationHandlesAreRefused() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        record(h, idea, 3)
+        val g = h.latest()!!
+        idea.cut = h.restore(g, idea.files)
+        h.finishRestore(g, idea.files)
+        assertTrue(runCatching { h.restore(g, idea.files) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { h.discard(g) }.exceptionOrNull() is IllegalArgumentException)
+        idea.assertIsPerformance(2)
+        val older = h.latest()!!
+        File(older.dir, "meta.txt").let { it.writeText(it.readText().replace("cut 1000", "cut 5")) }
+        assertTrue(runCatching { h.restore(older, idea.files) }.exceptionOrNull() is IllegalArgumentException)
+        idea.assertIsPerformance(2)
     }
 }
