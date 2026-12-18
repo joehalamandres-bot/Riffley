@@ -188,7 +188,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         AlertDialog(
             onDismissRequest = { confirmDeleteCopies = false },
             title = { Text("Delete test copies?") },
-            text = { Text("Deletes the copied takes and charts kept for testing. What Riffley learned stays (use Forget for that).") },
+            text = { Text("Deletes the copied takes and charts kept for testing. What Rifftape learned stays (use Forget for that).") },
             confirmButton = { TextButton(onClick = { confirmDeleteCopies = false; actions.deleteTestTakes() }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDeleteCopies = false }) { Text("Cancel") } },
         )
@@ -198,7 +198,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         AlertDialog(
             onDismissRequest = { confirmFind = false },
             title = { Text("Listen again?") },
-            text = { Text("This replaces the chords you fixed with what Riffley hears now. Undo brings your chart back.") },
+            text = { Text("This replaces the chords you fixed with what Rifftape hears now. Undo brings your chart back.") },
             confirmButton = { TextButton(onClick = { confirmFind = false; picked = -1; actions.findChords() }) { Text("Listen again") } },
             dismissButton = { TextButton(onClick = { confirmFind = false }) { Text("Keep my chart") } },
         )
@@ -206,7 +206,7 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
     if (confirmForget) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
-            title = { Text("Forget what Riffley learned?") },
+            title = { Text("Forget what Rifftape learned?") },
             text = { Text("Chord detection goes back to how it was out of the box. Your charts stay as they are, and so do any test copies.") },
             confirmButton = { TextButton(onClick = { confirmForget = false; actions.resetChordLearning() }) { Text("Forget") } },
             dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },

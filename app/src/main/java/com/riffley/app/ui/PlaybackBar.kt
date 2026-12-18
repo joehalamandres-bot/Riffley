@@ -41,6 +41,7 @@ internal fun PlaybackBar(
     selected: IntRange?,
     clear: () -> Unit,
     short: Boolean,
+    toStart: () -> Unit,
 ) {
     val active = state.capturing
     val playing = state.transport == Transport.Playing
@@ -80,7 +81,10 @@ internal fun PlaybackBar(
                     active -> Status(if (state.transport == Transport.Recording) "Recording" else "Starting…", RecordRed)
                     selected != null -> TextButton(onClick = clear) { Text("Clear selection") }
                     playing -> Status("Playing", Beat)
-                    state.transport == Transport.ClickOnly -> Status("Click on", Beat)
+                    state.transport == Transport.ClickOnly -> {
+                        if (state.take.hasAudio && armed == Lane.Guitar) Status(guitarMode(state), Accent)
+                        else Status("Click on", Beat)
+                    }
                     state.exporting -> Status("Mixing…", TextDim)
                     state.take.hasAudio && armed == Lane.Guitar -> GuitarStart(state, actions)
                     state.undoLabel != null -> Status(state.undoLabel, TextDim)
@@ -92,9 +96,7 @@ internal fun PlaybackBar(
             Modifier.fillMaxWidth().padding(horizontal = Spacing.xs, vertical = if (short) 0.dp else Spacing.xs),
             verticalAlignment = Alignment.Top,
         ) {
-            TransportKey("To start", enabled = canSeek, short = short, onClick = {
-                actions.setPlayFrom(0.0)
-            }) {
+            TransportKey("To start", enabled = canSeek, short = short, onClick = toStart) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(3.dp, 20.dp).background(Cream))
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(26.dp).scale(-1f, 1f), tint = Cream)
@@ -114,7 +116,11 @@ internal fun PlaybackBar(
                 if (active) StopMark() else Box(Modifier.size(22.dp).background(Background, CircleShape))
             }
             TransportKey(
-                "Undo", spoken = state.undoLabel ?: "Undo", enabled = idle && state.undoLabel != null,
+                // The guitar mode or selection can occupy the status line. Keep the
+                // edit visible here, with the complete action exposed to TalkBack.
+                if (idle && !short && (selected != null || (state.take.hasAudio && armed == Lane.Guitar)))
+                    state.undoLabel ?: "Undo" else "Undo",
+                spoken = state.undoLabel ?: "Undo", enabled = idle && state.undoLabel != null,
                 short = short, onClick = actions::undo,
             ) {
                 androidx.compose.foundation.Canvas(Modifier.size(26.dp)) {
@@ -124,7 +130,7 @@ internal fun PlaybackBar(
                         lineTo(0.38f * size.width, 0.74f * size.height)
                         moveTo(0.12f * size.width, 0.46f * size.height)
                         lineTo(0.57f * size.width, 0.46f * size.height)
-                        quadraticBezierTo(size.width * .9f, size.height * .46f, size.width * .9f, size.height * .84f)
+                        quadraticTo(size.width * .9f, size.height * .46f, size.width * .9f, size.height * .84f)
                     }
                     drawPath(arrow, Cream, style = androidx.compose.ui.graphics.drawscope.Stroke(2.6.dp.toPx()))
                 }
@@ -139,12 +145,15 @@ private fun Status(text: String, color: Color) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
+private fun guitarMode(state: RecorderUiState): String =
+    if (state.continueTake) "Continue at bar ${state.continueFromBar}" else "Replace from bar 1"
+
 /** No timeline selection or play marker is passed to the recording action. */
 @Composable
 private fun GuitarStart(state: RecorderUiState, actions: RecorderActions) {
     var menu by remember { mutableStateOf(false) }
     val next = "Continue at bar ${state.continueFromBar}"
-    val label = if (state.continueTake) next else "Replace from bar 1"
+    val label = guitarMode(state)
     Box {
         TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = Spacing.s)) {
             Text("$label ▾", color = Accent, textAlign = TextAlign.Center, fontSize = FontSizes.small)
@@ -191,6 +200,6 @@ private fun RowScope.TransportKey(
         }
         Text(label, Modifier.clearAndSetSemantics {}, color = Cream, fontWeight = FontWeight.Bold,
             fontSize = 14.sp, lineHeight = 17.sp, textAlign = TextAlign.Center,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            minLines = if (short) 1 else 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

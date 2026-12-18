@@ -57,7 +57,7 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth()
             .clickable(
-                enabled = state.transport == Transport.Idle && !state.exporting,
+                enabled = state.transport == Transport.Idle && !state.exporting && !state.capturing,
                 role = Role.Button, onClickLabel = "Rename idea",
             ) { renaming = true }
             .heightIn(min = 48.dp).padding(vertical = Spacing.ml),
@@ -76,7 +76,7 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
 @Composable
 fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
     var menu by remember { mutableStateOf(false) }
-    val idle = state.transport == Transport.Idle && !state.exporting
+    val idle = state.transport == Transport.Idle && !state.exporting && !state.capturing
     var saving by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -87,7 +87,7 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
         }
     }
     androidx.compose.foundation.layout.Box {
-        IconButton(onClick = { menu = true }, enabled = idle || state.transport == Transport.ClickOnly) {
+        IconButton(onClick = { menu = true }, enabled = idle || (!state.capturing && state.transport == Transport.ClickOnly)) {
             Icon(Icons.Default.MoreVert, contentDescription = "Idea options")
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -105,7 +105,7 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
             )
             DropdownMenuItem(
                 text = { Text(if (state.exporting) "Mixing…" else "Share") },
-                enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting,
+                enabled = (idle || state.transport == Transport.ClickOnly) && !state.exporting && !state.capturing,
                 onClick = { menu = false; actions.shareIdea() },
             )
             DropdownMenuItem(

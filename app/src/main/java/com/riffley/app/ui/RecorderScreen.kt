@@ -103,7 +103,6 @@ import com.riffley.app.ui.theme.Surface
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 private val TIME_SIGNATURES = listOf(2 to "2/4", 3 to "3/4", 4 to "4/4", 5 to "5/4", 6 to "6/8", 7 to "7/8")
@@ -113,7 +112,7 @@ private val RECORD_LENGTHS = listOf(0 to "Until Stop", 4 to "4 bars", 8 to "8 ba
 @Composable
 fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
-    val busy = state.transport != Transport.Idle
+    val busy = state.capturing || state.transport != Transport.Idle
     // Keep the screen awake while the metronome or a take is running.
     val view = LocalView.current
     DisposableEffect(busy) {
@@ -186,7 +185,7 @@ private fun ArrangementScreen(
 ) {
     val take = state.take
     val idle = state.transport == Transport.Idle && !state.capturing
-    val locked = !idle && state.transport != Transport.ClickOnly
+    val locked = state.capturing || (!idle && state.transport != Transport.ClickOnly)
     val scroll = rememberScrollState()
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
     var expanded by rememberSaveable { mutableStateOf(state.parts.isEmpty() && state.drums.chosen == null) }
@@ -230,7 +229,15 @@ private fun ArrangementScreen(
                     onClick = actions::onMetronomePressed)
             }
         },
-        bottomBar = { PlaybackBar(state, actions, picked, { pick(null) }, short) },
+        bottomBar = {
+            PlaybackBar(
+                state, actions, picked, clear = { pick(null) }, short = short,
+                toStart = {
+                    setWindow(window.movedTo(0.0))
+                    actions.setPlayFrom(0.0)
+                },
+            )
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
@@ -241,7 +248,12 @@ private fun ArrangementScreen(
             if (short) header()
             if (state.engineReady && !state.micReady) MicCard(onAskMic)
             when (panel) {
-                Panel.Gain -> RCard { GuitarGain(state, actions) }
+                Panel.Gain -> RCard {
+                    if (!firstTake && !expanded && state.armed == Lane.Guitar) {
+                        InputMeter(state.inputLevel, state.micReady)
+                    }
+                    GuitarGain(state, actions)
+                }
                 Panel.Timing -> TempoCard(
                     settings = state.settings,
                     locked = locked,
@@ -262,8 +274,8 @@ private fun ArrangementScreen(
                 )
                 null -> Unit
             }
-            if (state.ideas.listOpen) IdeasCard(state, actions)
-            if (state.tuner.open) TunerCard(state, actions)
+            if (state.ideas.listOpen && idle && !state.exporting) IdeasCard(state, actions)
+            if (state.tuner.open && !state.capturing) TunerCard(state, actions)
             if (firstTake) {
                 CaptureCard(state, actions, panel != Panel.Gain, locked)
             } else {
@@ -288,6 +300,8 @@ private fun ArrangementScreen(
                 val reveal = remember { BringIntoViewRequester() }
                 LaunchedEffect(focusPart == i, state.recordingPart == i) {
                     if (focusPart == i || state.recordingPart == i) {
+                        // Allow the new row and the collapsed guitar to be placed first.
+                        androidx.compose.runtime.withFrameNanos { }
                         reveal.bringIntoView()
                         if (focusPart == i) focusPart = -1
                     }
@@ -475,7 +489,7 @@ private fun MicCard(onAskMic: () -> Unit) {
     RCard {
         Text("Rifftape needs the microphone to record your guitar.", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(Spacing.m))
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             Button(onClick = onAskMic) { Text("Allow microphone") }
             OutlinedButton(onClick = {
                 context.startActivity(
@@ -684,12 +698,18 @@ private fun GuitarLane(
 /** Zoom the waveform out and in (pinching it works too). */
 @Composable
 private fun ZoomButtons(zoom: Float, onZoom: (Float) -> Unit) {
-    TextButton(onClick = { onZoom(zoom / 2f) }, enabled = zoom > 1f) { Text("−", fontSize = FontSizes.title) }
+    IconButton(onClick = { onZoom(zoom / 2f) }, enabled = zoom > 1f,
+        modifier = Modifier.semantics { contentDescription = "Zoom out" }) {
+        Text("−", fontSize = FontSizes.title)
+    }
     Text(
         if (zoom <= 1.01f) "Zoom" else "${formatZoom(zoom)}×",
         color = TextDim, fontSize = FontSizes.caption, fontFamily = RiffleyFonts.numbers,
     )
-    TextButton(onClick = { onZoom(zoom * 2f) }, enabled = zoom < MAX_WAVE_ZOOM) { Text("+", fontSize = FontSizes.title) }
+    IconButton(onClick = { onZoom(zoom * 2f) }, enabled = zoom < MAX_WAVE_ZOOM,
+        modifier = Modifier.semantics { contentDescription = "Zoom in" }) {
+        Text("+", fontSize = FontSizes.title)
+    }
 }
 
 private fun formatZoom(zoom: Float): String =
@@ -704,6 +724,7 @@ private fun InputMeter(level: Float, micReady: Boolean) {
         Box(
             Modifier
                 .weight(1f)
+                .semantics { contentDescription = if (!micReady) "Microphone unavailable" else if (clipped) "Input clipping" else "Guitar input level" }
                 .height(Sizes.meterHeight)
                 .clip(RiffleyShapes.meter)
                 .background(SurfaceHigh)

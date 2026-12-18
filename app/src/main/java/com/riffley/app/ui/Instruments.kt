@@ -86,11 +86,12 @@ internal fun TrackHeading(
             if (mixButtons) MuteSoloButtons(state.mix, lane, onMute, onSolo, title)
             if (armed != null) ArmButton(armed, state.transport == Transport.Idle && state.recordingTrack < 0, onArm, title)
         }
-        Column {
+        Column(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
+        ) {
             Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
-                    .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
-                    .heightIn(min = 48.dp),
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 InstrumentArt(instrument, ink, Modifier.size(Sizes.trackBadge))
@@ -109,8 +110,7 @@ internal fun TrackHeading(
             if (stacked && (mixButtons || armed != null)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { controls() }
             }
-            Box(Modifier.fillMaxWidth().alpha(if (mix.muted) 0.52f else 1f)
-                .clickable(role = Role.Button, onClickLabel = title, onClick = toggle)) { preview() }
+            Box(Modifier.fillMaxWidth().alpha(if (mix.muted) 0.52f else 1f)) { preview() }
         }
     }
 }
