@@ -44,6 +44,9 @@ data class Mix(val lanes: Map<Lane, LaneMix> = emptyMap()) {
     /** Back to unmuted, unsoloed, 100% (a new or removed track must not keep an old solo). */
     fun reset(lane: Lane) = Mix(lanes - lane)
 
+    /** Puts [lane] back exactly as [m] (Undo of a removal that reset it). */
+    fun restore(lane: Lane, m: LaneMix) = with(lane, m)
+
     private fun with(lane: Lane, m: LaneMix) = Mix(lanes + (lane to m))
 }
 

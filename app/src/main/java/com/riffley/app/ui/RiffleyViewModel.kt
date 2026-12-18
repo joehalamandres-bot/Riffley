@@ -47,6 +47,7 @@ import com.riffley.app.data.ShareFiles
 import com.riffley.app.data.Levels
 import com.riffley.app.data.Mix
 import com.riffley.app.data.Effects
+import com.riffley.app.data.LaneMix
 import com.riffley.app.data.TrackFx
 import com.riffley.app.data.HumStore
 import com.riffley.app.data.NoteEdit
@@ -1098,6 +1099,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         class RestoreHum(val part: Int, label: String, val dropIfEmpty: Boolean = false, val bass: ChordMeta? = null) : UndoStep(label)
         /** Guitar and every instrument track: after an edit to the whole idea (repeating bars). */
         class RestoreAll(label: String, val chords: ChordSnapshot? = null) : UndoStep(label)
+        /** Put the groove back on the drum track after "Remove drums" ([grooveId] in the library). */
+        class RestoreDrums(val grooveId: Int, val mix: LaneMix, val fx: TrackFx) : UndoStep("Undo remove drums")
         /** Put the chord chart back as it was before a change by hand. */
         class ChartEdit(label: String, val chart: ChordChart) : UndoStep(label)
         /** Put instrument track [part]'s notes back as they were before a drag, delete, quantize or rewrite. */
@@ -1271,6 +1274,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             ) {
                 step.chords?.let { restoreChords(it, save = false) }
             }
+            is UndoStep.RestoreDrums -> restoreDrums(step.grooveId, step.mix, step.fx)
             is UndoStep.ChartEdit -> {
                 changeChart(step.chart, undoLabel = null)
             }
@@ -2925,6 +2929,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.stopTransport()
         store.saveGrooveId(id)
         drumTaps.clear()
+        // Drums chosen again by hand: an older "Undo remove drums" would now replace them.
+        if (undoSteps.removeAll { it is UndoStep.RestoreDrums }) {
+            _state.update { it.copy(undoLabel = undoSteps.lastOrNull()?.label) }
+        }
         updateDrums {
             it.copy(
                 chosen = grooveUi(g, null), auditioningId = null, tapping = false, finderOpen = false,
@@ -2932,6 +2940,25 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             )
         }
         applyDrumsToEngine()
+        applyMutes()
+        bassFollowsKick()
+    }
+
+    /** Undo of "Remove drums": the same groove again, and a bass that follows the kick follows it back. */
+    private fun restoreDrums(id: Int, laneMix: LaneMix, laneFx: TrackFx) {
+        val g = grooves.getOrNull(id) ?: return
+        engine.stopTransport()
+        store.saveGrooveId(id)
+        // Volume, mute, solo and sound come back as they were when the drums were removed.
+        val mix = _state.value.mix.restore(Lane.Drums, laneMix)
+        val fx = _state.value.fx.with(Lane.Drums, laneFx)
+        store.saveMix(mix)
+        store.saveEffects(fx)
+        _state.update { it.copy(mix = mix, fx = fx) }
+        updateDrums { it.copy(chosen = grooveUi(g, null), auditioningId = null) }
+        applyDrumsToEngine()
+        applyEffects()
+        applyGains()
         applyMutes()
         bassFollowsKick()
     }
@@ -2954,9 +2981,23 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun removeDrums() {
         engine.stopTransport()
+        val st = _state.value
+        val chosen = st.drums.chosen ?: return
+        // Undo puts back the groove and the lane's volume, mute, solo and sound.
+        pushUndo(UndoStep.RestoreDrums(chosen.id, st.mix[Lane.Drums], st.fx[Lane.Drums]))
+        // With no drum track its lane must not keep a hidden solo (that would silence the
+        // other lanes with no button to clear it) or mute, as when an instrument track goes.
+        val mix = st.mix.reset(Lane.Drums)
+        val fx = st.fx.reset(Lane.Drums)
+        store.saveMix(mix)
+        store.saveEffects(fx)
+        _state.update { it.copy(mix = mix, fx = fx) }
         store.saveGrooveId(-1)
         updateDrums { it.copy(chosen = null, auditioningId = null) }
         applyDrumsToEngine()
+        applyEffects()
+        applyGains()
+        applyMutes()
         bassFollowsKick()
     }
 
