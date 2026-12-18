@@ -130,7 +130,9 @@ open class HistoryIo {
  *   session-<sid>/          one working session's history; only that session ever writes or reads it
  *     g000001/  g000002/    one generation each, visible only when complete (staged as .g000001.tmp, renamed)
  *     .g000001.del          a generation being removed (renamed first, so a half-deleted one is never seen)
- *   pending                 "replace|restore <sid> <seq>": the one change under way (atomic text)
+ *     pending               "replace|restore <sid> <seq>": this session's one change under way (atomic text). It lives in
+ *                           the session's own folder, so whose it is never depends on its text; a folder holding one is
+ *                           never cleared until it is settled
  *   interrupted/            emergency copies of changes the app stopped in the middle of (never cleared automatically)
  *     replace-<sid>-g000003/  (or restore-…, or unknown-… when the marker itself couldn't be trusted)
  * ```
@@ -194,7 +196,8 @@ class RecordingHistory(
     private val ideaDir: File = ideaDir.canonicalFile
     private val root = File(this.ideaDir, DIR)
     private val sessionDir = File(root, SESSION_PREFIX + sessionId)
-    private val pendingFile = File(root, PENDING)
+    /** This session's marker. Each session's marker lives in its own folder, so the folder, not the text, says whose it is. */
+    private val pendingFile = File(sessionDir, PENDING)
     private val interruptedDir = File(root, INTERRUPTED)
     private var nextSeq = 1
     /** What each commit recorded, kept in memory too: a meta file that couldn't be updated doesn't lose its Undo. */
@@ -208,6 +211,8 @@ class RecordingHistory(
      * it is finished ([finishRestore]) nothing else may change the recording, and its generation is kept.
      */
     private var restoring: Int? = null
+    /** Housekeeping after a commit (removing generations beyond five) couldn't run; it is retried later. */
+    private var housekeepingDeferred = false
 
     init {
         require(SESSION_ID.matches(sessionId)) { "Session ids are letters and digits" }
@@ -218,7 +223,18 @@ class RecordingHistory(
 
     /** This session's generations, oldest first; not the one a replacement under way is making. */
     @Synchronized
-    fun generations(): List<RecordingGeneration> = listGenerations().filter { it.seq != open?.seq && it.seq !in dropped }
+    fun generations(): List<RecordingGeneration> {
+        val held = listGenerations().filter { it.seq != open?.seq && it.seq !in dropped }
+        // History holds at most five: any older one still on disk (its removal was deferred) is given up here.
+        val excess = held.dropLast(MAX_GENERATIONS)
+        for (g in excess) runCatching { removeGeneration(g.seq, g.dir) }.onFailure { dropped.add(g.seq) }
+        housekeepingDeferred = false // the limit is applied; anything not yet removed is tracked in [dropped]
+        return held.takeLast(MAX_GENERATIONS)
+    }
+
+    /** Generations given up whose folders are still on disk, or a deferred clean-up after a commit. Informational. */
+    @Synchronized
+    fun housekeepingPending(): Boolean = housekeepingDeferred || dropped.isNotEmpty()
 
     /** The newest generation (what the next recording Undo brings back), or null. */
     @Synchronized
@@ -251,7 +267,13 @@ class RecordingHistory(
         requireInIdea(current)
         if (restoring != null) throw HistoryUnavailable("An Undo hasn't finished: the recording may be partly put back")
         if (pendingFile.exists()) throw HistoryUnavailable("An earlier change hasn't been settled")
-        retryDropped()
+        val others = try {
+            listing(root).filter { it.isDirectory && it.name.startsWith(SESSION_PREFIX) && it != sessionDir }
+        } catch (e: IOException) {
+            throw HistoryUnavailable("Couldn't check for unsettled changes", e)
+        }
+        if (others.any { File(it, PENDING).exists() }) throw HistoryUnavailable("An earlier change hasn't been settled")
+        runCatching { retryDropped() }
         val seq = maxOf(nextSeq, (listGenerations().lastOrNull()?.seq ?: 0) + 1)
         val needed = copyBytes(current) + newTakeBytes.coerceAtLeast(0) + STORAGE_MARGIN
         val free = io.usableSpace(ideaDir)
@@ -319,7 +341,13 @@ class RecordingHistory(
             clearPending()
             nextSeq = seq + 1 // numbers never go back within a session, even after an Undo
             end()
-            evictBeyondCapacity()
+            // The replacement is committed from here on: housekeeping that fails is deferred, never reported as a failure.
+            housekeepingDeferred = try {
+                evictBeyondCapacity()
+                false
+            } catch (e: Exception) {
+                true
+            }
             RecordingGeneration(seq, dir, committed)
         }
 
@@ -372,6 +400,7 @@ class RecordingHistory(
     /** Removes this session's oldest generations while there are more than [MAX_GENERATIONS]. Only after a commit. */
     private fun evictBeyondCapacity() {
         retryDropped()
+        housekeepingDeferred = false
         val kept = listGenerations().filter { it.seq !in dropped }
         for (g in kept.take((kept.size - MAX_GENERATIONS).coerceAtLeast(0))) removeGeneration(g.seq, g.dir)
     }
@@ -472,18 +501,22 @@ class RecordingHistory(
     @Synchronized
     fun reconcile(current: RecordingFiles): List<InterruptedChange> {
         requireInIdea(current)
-        if (pendingFile.exists()) {
-            val p = readPending()
-            when {
-                p == null -> preserveUnknown(null) // unreadable: which change it was is unknown
-                p.session != sessionId && !isLive(p.session) -> settle(p, current)
-            }
-        }
+        for (s in deadSessions()) if (File(s, PENDING).exists()) settle(s, current)
         return interrupted()
     }
 
-    private fun settle(p: PendingChange, current: RecordingFiles) {
-        val session = File(root, SESSION_PREFIX + p.session)
+    /** Settles the marker left in expired session folder [session]. */
+    private fun settle(session: File, current: RecordingFiles) {
+        val marker = File(session, PENDING)
+        fun clearPending() = clearMarker(marker)
+        val read = readMarker(marker)
+        if (read == null || read.session != session.name.removePrefix(SESSION_PREFIX)) {
+            // Unreadable, or its text names another session: what it was about is unknown. Its own folder is the only
+            // session it can belong to, so everything there is kept.
+            preserveSession(session)
+            return
+        }
+        val p: PendingChange = read
         val gen = File(session, genName(p.seq))
         val staging = File(session, ".${gen.name}.tmp")
         if (!gen.isDirectory) {
@@ -494,7 +527,7 @@ class RecordingHistory(
                     if (clearPending()) io.deleteTree(staging)
                 }
                 alreadyKept -> clearPending() // moved aside before the marker could be removed
-                else -> preserveUnknown(p) // the marker names nothing that exists: don't trust it
+                else -> preserveSession(session) // the marker names nothing that exists: don't trust it
             }
             return
         }
@@ -517,24 +550,25 @@ class RecordingHistory(
                 }
             else -> meta.matches(now) // the Undo had put everything back
         }
-        if (!finished) moveInterrupted(p.kind, p.session, gen)
-        clearPending()
+        if (finished) {
+            clearPending()
+            return
+        }
+        moveInterrupted(p.kind, p.session, gen)
+        // An unfinished Undo may have been working from any generation of this session if its number was wrong:
+        // keep them all rather than let them expire.
+        if (p.kind == PendingChange.RESTORE) preserveSession(session) else clearPending()
     }
 
     /**
-     * A marker that can't be trusted (unreadable, or naming nothing that exists): every generation it could be about
-     * (those of the session it names, or of every session not open now when it names none) is moved to `interrupted/`
-     * as [InterruptedChange.Kind.UNKNOWN], then the marker goes. Nothing is deleted or judged.
+     * A marker that can't be trusted: every generation in its session folder is moved to `interrupted/` as
+     * [InterruptedChange.Kind.UNKNOWN], then the marker goes. Nothing is deleted or judged. Throws, keeping the marker,
+     * if the folder can't be read or a copy can't be moved.
      */
-    private fun preserveUnknown(p: PendingChange?) {
-        val dead = deadSessions()
-        // A marker naming a session that isn't there has the wrong identity: it could be about any of them.
-        val named = p?.let { m -> dead.filter { it.name == SESSION_PREFIX + m.session } }?.takeIf { it.isNotEmpty() }
-        for (s in named ?: dead) {
-            val sid = s.name.removePrefix(SESSION_PREFIX)
-            for (g in listing(s)) if (g.isDirectory && GEN.matches(g.name)) moveInterrupted(UNKNOWN, sid, g)
-        }
-        if (!clearPending()) throw IOException("Couldn't clear the change marker")
+    private fun preserveSession(session: File) {
+        val sid = session.name.removePrefix(SESSION_PREFIX)
+        for (g in listing(session)) if (g.isDirectory && GEN.matches(g.name)) moveInterrupted(UNKNOWN, sid, g)
+        if (!clearMarker(File(session, PENDING))) throw IOException("Couldn't clear the change marker")
     }
 
     /** Session folders of this idea that no instance in this process has open (throws if the folder can't be read). */
@@ -628,15 +662,10 @@ class RecordingHistory(
     @Synchronized
     fun clearExpired(arrangementSettled: Boolean): Int {
         if (!arrangementSettled) return 0
-        if (pendingFile.exists()) {
-            // Only a change of a session open now may be under way; any other marker is unsettled ([reconcile] first),
-            // and an unreadable one can't say what it protects.
-            val pending = readPending() ?: return 0
-            if (pending.session != sessionId && !isLive(pending.session)) return 0
-        }
         val dead = runCatching { deadSessions() }.getOrElse { return 0 } // contents unknown: clear nothing
         var removed = 0
         for (d in dead) {
+            if (File(d, PENDING).exists()) continue // unsettled ([reconcile] first): never cleared, whatever it says
             // A generation that was never committed, or whose description can't be trusted, may be the only copy of an
             // earlier performance: it is kept as an interrupted copy, never cleared. If that can't be settled, the
             // whole session folder stays.
@@ -663,7 +692,7 @@ class RecordingHistory(
     @Synchronized
     fun endSession() {
         if (ended) return
-        if (open == null && restoring == null && readPending()?.session != sessionId) {
+        if (open == null && restoring == null && !pendingFile.exists()) {
             val doomed = File(root, ".${sessionDir.name}.del")
             if (sessionDir.exists() && io.rename(sessionDir, doomed)) io.deleteTree(doomed)
         }
@@ -754,11 +783,15 @@ class RecordingHistory(
         return true
     }
 
-    private fun readPending(): PendingChange? =
-        if (!pendingFile.exists()) null else runCatching { PendingChange.decode(pendingFile.readText()) }.getOrNull()
+    private fun readPending(): PendingChange? = readMarker(pendingFile)
+
+    private fun readMarker(file: File): PendingChange? =
+        if (!file.exists()) null else runCatching { PendingChange.decode(file.readText()) }.getOrNull()
+
+    private fun clearMarker(file: File): Boolean = !file.exists() || file.delete() || !file.exists()
 
     /** Removes the marker. True if it is gone. */
-    private fun clearPending(): Boolean = !pendingFile.exists() || pendingFile.delete() || !pendingFile.exists()
+    private fun clearPending(): Boolean = clearMarker(pendingFile)
 }
 
 /**

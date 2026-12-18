@@ -117,7 +117,11 @@ class RecordingHistoryTest {
     }
 
     private fun rootOf(idea: Idea) = File(idea.dir, RecordingHistory.DIR)
-    private fun pendingOf(idea: Idea) = File(rootOf(idea), "pending")
+    /** The marker of [sid]'s session (each session keeps its own, in its own folder). */
+    private fun markerOf(idea: Idea, sid: String) = File(rootOf(idea), "session-$sid/pending")
+    /** Whichever session's marker exists (tests leave at most one), or a file that doesn't exist. */
+    private fun pendingOf(idea: Idea): File =
+        rootOf(idea).listFiles()?.map { File(it, "pending") }?.firstOrNull { it.exists() } ?: File(rootOf(idea), "no-marker")
 
     // ---------------------------------------------------------------- generations and capacity
 
@@ -450,7 +454,7 @@ class RecordingHistoryTest {
         val idea = idea().apply { perform(1) }
         val first = history(idea)
         record(first, idea, 2)
-        pendingOf(idea).writeText("replace ${first.sessionId} 1\n") // as if removing it was the step that didn't happen
+        markerOf(idea, first.sessionId).writeText("replace ${first.sessionId} 1\n") // as if removing it was the step that didn't happen
         val next = history(idea)
         assertTrue(next.reconcile(idea.files).isEmpty())
         assertEquals(1, next.clearExpired(true))
@@ -541,21 +545,21 @@ class RecordingHistoryTest {
         val markerText = pendingOf(idea).readText()
         pendingOf(idea).writeText("??")
         val now = history(idea)
-        assertEquals(0, now.clearExpired(true))
+        assertEquals(1, now.clearExpired(true)) // only `dead`: a folder holding a marker is never cleared, whatever it says
+        assertFalse(File(root, "session-${dead.sessionId}").exists())
+        assertTrue(File(root, "session-${unsettled.sessionId}").exists())
         pendingOf(idea).writeText(markerText)
 
         val legacy = idea.snapshot()
         val mine = history(idea)
         // Recording waits until the unsettled change is settled.
         assertTrue(runCatching { mine.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
-        assertEquals(0, mine.clearExpired(true)) // an unsettled marker of another session: nothing is cleared yet
+        assertEquals(0, mine.clearExpired(true)) // the unsettled session stays until it is settled
         assertTrue(File(root, "session-${unsettled.sessionId}").exists())
-        assertTrue(File(root, "session-${dead.sessionId}").exists())
         // Settled: nothing had changed, so its copy goes, and its folder becomes ordinary expired history.
         assertTrue(mine.reconcile(idea.files).isEmpty())
         record(mine, idea, 4)
-        assertEquals(2, mine.clearExpired(true))
-        assertFalse(File(root, "session-${dead.sessionId}").exists())
+        assertEquals(1, mine.clearExpired(true))
         assertFalse(File(root, "session-${unsettled.sessionId}").exists())
         assertTrue(File(root, "session-${mine.sessionId}").exists())
         for (keep in listOf("notes.txt", "session-file", "session-bad.name", "other")) assertTrue(keep, File(root, keep).exists())
@@ -900,7 +904,7 @@ class RecordingHistoryTest {
         val dead = history(idea)
         record(dead, idea, 2)
         File(dead.latest()!!.dir, "meta.txt").let { it.writeText(it.readText().replace("seq 1", "seq 9")) } // identity wrong
-        pendingOf(idea).writeText("restore ${dead.sessionId} 1\n")
+        markerOf(idea, dead.sessionId).writeText("restore ${dead.sessionId} 1\n")
         val next = history(idea)
         val found = next.reconcile(idea.files).single()
         assertTrue(found.damaged)
@@ -1143,5 +1147,149 @@ class RecordingHistoryTest {
         assertTrue(runCatching { next.restoreInterrupted(listed, idea.files) }.exceptionOrNull() is DamagedGeneration)
         idea.assertIsPerformance(2)
         assertTrue(File(listed.dir, "chords.txt").exists())
+    }
+
+    // ---------------------------------------------------------------- identity and commit bookkeeping (18 Dec)
+
+    /** A dead session B with ordinary history, and a dead session A whose Undo of a committed generation stopped halfway. */
+    private fun twoSessionsWithInterruptedUndo(idea: Idea): Pair<RecordingHistory, RecordingHistory> {
+        val b = history(idea)
+        record(b, idea, 2) // B: generation 1 = performance 1; B dies
+        val io = FlakyIo()
+        val a = history(idea, io)
+        record(a, idea, 3) // A: generation 1 = performance 2 (committed)
+        io.killOnRenameTo = { it == idea.take }
+        assertTrue(runCatching { a.restore(a.latest()!!, idea.files) }.exceptionOrNull() is Killed)
+        assertEquals("chart 2", idea.chart.readText()) // chords back to 2, take still 3: A dies
+        return a to b
+    }
+
+    private fun holdsPerformance(dir: File, n: Int) =
+        File(dir, "take.wav").let { it.isFile && it.readBytes().contentEquals(ByteArray(4000 + n) { i -> (i * 31 + n).toByte() }) }
+
+    private fun copiesOfPerformance(idea: Idea, n: Int) =
+        rootOf(idea).walk().filter { it.isDirectory && it.name.matches(Regex(".*g\\d{6}")) }.count { holdsPerformance(it, n) }
+
+    /** Correction 1: the marker's text names another existing session; the Undo's copy is kept through expiry. */
+    @Test
+    fun anInterruptedUndoWhoseMarkerNamesAnotherExistingSessionIsKept() {
+        val idea = idea().apply { perform(1) }
+        val (a, b) = twoSessionsWithInterruptedUndo(idea)
+        val marker = markerOf(idea, a.sessionId)
+        assertEquals("restore ${a.sessionId} 1", marker.readText().trim())
+        marker.writeText("restore ${b.sessionId} 1\n") // corrupted into B's valid id, B's generation 1 exists
+
+        val io = FlakyIo()
+        val next = history(idea, io)
+        val aDir = File(rootOf(idea), "session-${a.sessionId}")
+        io.unreadableDirs = { it == aDir }
+        repeat(2) {
+            assertTrue(runCatching { next.reconcile(idea.files) }.exceptionOrNull() is IOException) // retried, never cleared
+            next.clearExpired(true)
+            assertTrue(marker.exists())
+            assertEquals(1, copiesOfPerformance(idea, 2))
+        }
+        io.unreadableDirs = null
+        val found = next.reconcile(idea.files)
+        assertFalse(marker.exists())
+        assertEquals(1, next.clearExpired(true)) // B's ordinary history expires; A's copies were moved aside first
+        assertFalse(File(rootOf(idea), "session-${b.sessionId}").exists())
+        assertEquals(1, copiesOfPerformance(idea, 2))
+        assertEquals(0, copiesOfPerformance(idea, 1)) // B's ordinary copy was disposable history
+        val undo = next.interrupted().single { holdsPerformance(it.dir, 2) }
+        assertTrue(found.any { it.dir == undo.dir })
+        idea.cut = next.restoreInterrupted(undo, idea.files) // finish the Undo
+        next.finishInterrupted(undo, idea.files)
+        idea.assertIsPerformance(2)
+    }
+
+    /** Correction 1: a marker that names the right session but the wrong generation of an unfinished Undo. */
+    @Test
+    fun anInterruptedUndoWhoseMarkerNamesTheWrongGenerationKeepsTheSession() {
+        for (wrongSeq in listOf(1, 7)) {
+            val idea = idea().apply { perform(1) }
+            val io = FlakyIo()
+            val a = history(idea, io)
+            record(a, idea, 2) // generation 1 = performance 1
+            record(a, idea, 3) // generation 2 = performance 2
+            io.killOnRenameTo = { it == idea.take }
+            runCatching { a.restore(a.latest()!!, idea.files) } // Undo of generation 2 stops halfway
+            markerOf(idea, a.sessionId).writeText("restore ${a.sessionId} $wrongSeq\n")
+            val next = history(idea)
+            next.reconcile(idea.files)
+            next.clearExpired(true)
+            assertEquals("seq $wrongSeq", 1, copiesOfPerformance(idea, 2))
+            assertEquals("seq $wrongSeq", 1, copiesOfPerformance(idea, 1))
+            val undo = next.interrupted().single { holdsPerformance(it.dir, 2) }
+            idea.cut = next.restoreInterrupted(undo, idea.files)
+            next.finishInterrupted(undo, idea.files)
+            idea.assertIsPerformance(2)
+        }
+    }
+
+    /** Correction 2: the sixth commit succeeds even if housekeeping can't read the folder. */
+    @Test
+    fun aSixthCommitWhoseHousekeepingFailsIsStillCommittedAndHistoryStaysFive() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        for (n in 1..5) record(h, idea, n)
+        val sessionDir = File(rootOf(idea), "session-${h.sessionId}")
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(6)
+        io.unreadableDirs = { it == sessionDir }
+        val committed = tx.commit(idea.take) // must not throw: the replacement is in
+        assertEquals(6, committed.seq)
+        assertTrue(h.housekeepingPending())
+        assertFalse(pendingOf(idea).exists())
+        assertTrue(runCatching { h.generations() }.exceptionOrNull() is IOException) // can't read: never "none"
+        assertTrue(runCatching { tx.abandon() }.exceptionOrNull() is IllegalStateException) // it's committed
+        io.unreadableDirs = null
+
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq }) // five, the oldest given up
+        assertTrue(h.followsFrom(h.latest()!!, idea.take))
+        for (n in 5 downTo 1) {
+            undo(h, idea)
+            idea.assertIsPerformance(n)
+        }
+        assertTrue(h.generations().isEmpty())
+        assertFalse(File(sessionDir, "g000001").exists()) // deferred clean-up done
+        assertFalse(h.housekeepingPending())
+    }
+
+    @Test
+    fun deferredHousekeepingIsRetriedAndNeverCostsGenuineHistory() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        for (n in 1..5) record(h, idea, n)
+        val sessionDir = File(rootOf(idea), "session-${h.sessionId}")
+        repeat(2) { i ->
+            val tx = h.begin(idea.files, 5000)
+            idea.perform(6 + i)
+            io.unreadableDirs = { it == sessionDir }
+            tx.commit(idea.take)
+            io.unreadableDirs = null
+        }
+        assertEquals(listOf(3, 4, 5, 6, 7), h.generations().map { it.seq })
+        record(h, idea, 8) // a commit with working housekeeping removes the deferred folders
+        assertEquals(listOf(4, 5, 6, 7, 8), h.generations().map { it.seq })
+        assertEquals(5, sessionDir.listFiles()!!.count { it.name.matches(Regex("g\\d{6}")) })
+        assertFalse(h.housekeepingPending())
+
+        // A later session: the extra folder of a session that died before its clean-up is ordinary expired history.
+        val dead = history(idea, io)
+        for (n in 9..14) record(dead, idea, n)
+        val deadDir = File(rootOf(idea), "session-${dead.sessionId}")
+        val tx = dead.begin(idea.files, 5000)
+        idea.perform(15)
+        io.unreadableDirs = { it == deadDir }
+        tx.commit(idea.take)
+        io.unreadableDirs = null
+        val next = history(idea)
+        assertTrue(next.reconcile(idea.files).isEmpty())
+        next.clearExpired(true)
+        assertTrue(next.interrupted().isEmpty())
+        idea.assertIsPerformance(15)
     }
 }
