@@ -109,6 +109,9 @@ open class HistoryIo {
 
     open fun usableSpace(dir: File): Long = dir.usableSpace
 
+    /** The entries of [dir], or null if they couldn't be read. */
+    open fun list(dir: File): Array<File>? = dir.listFiles()
+
     companion object {
         val Real = HistoryIo()
     }
@@ -222,7 +225,7 @@ class RecordingHistory(
     fun latest(): RecordingGeneration? = generations().lastOrNull()
 
     private fun listGenerations(): List<RecordingGeneration> =
-        (sessionDir.listFiles() ?: emptyArray())
+        listing(sessionDir)
             .mapNotNull { d -> GEN.matchEntire(d.name)?.let { d to it.groupValues[1].toInt() } }
             .filter { it.first.isDirectory }
             .sortedBy { it.second }
@@ -230,7 +233,8 @@ class RecordingHistory(
 
     /** [dir]'s description, or an unreadable one if it can't be read, is incomplete or names another generation. */
     private fun readMeta(dir: File, seq: Int): GenerationMeta =
-        GenerationMeta.read(File(dir, RecordingFiles.META))?.takeIf { it.seq == seq } ?: GenerationMeta.unreadable(seq)
+        GenerationMeta.read(File(dir, RecordingFiles.META))?.takeIf { it.seq == seq && it.consistentWith(dir) }
+            ?: GenerationMeta.unreadable(seq)
 
     /**
      * Starts replacing the recording [current]: copies it into a new generation first. Throws [HistoryUnavailable]
@@ -483,7 +487,7 @@ class RecordingHistory(
         val gen = File(session, genName(p.seq))
         val staging = File(session, ".${gen.name}.tmp")
         if (!gen.isDirectory) {
-            val alreadyKept = (interruptedDir.list() ?: emptyArray()).any { it.endsWith("-${p.session}-${gen.name}") }
+            val alreadyKept = listing(interruptedDir).any { it.name.endsWith("-${p.session}-${gen.name}") }
             when {
                 // Still staging when the app stopped (the staging folder exists before the marker): nothing replaced.
                 p.kind == PendingChange.REPLACE && staging.isDirectory -> {
@@ -523,16 +527,36 @@ class RecordingHistory(
      * as [InterruptedChange.Kind.UNKNOWN], then the marker goes. Nothing is deleted or judged.
      */
     private fun preserveUnknown(p: PendingChange?) {
-        val sessions = (root.listFiles() ?: emptyArray()).filter { d ->
-            d.isDirectory && d.name.startsWith(SESSION_PREFIX) && d.name.removePrefix(SESSION_PREFIX).let { sid ->
-                SESSION_ID.matches(sid) && sid != sessionId && !isLive(sid) && (p == null || sid == p.session)
-            }
-        }
-        for (s in sessions) {
+        val dead = deadSessions()
+        // A marker naming a session that isn't there has the wrong identity: it could be about any of them.
+        val named = p?.let { m -> dead.filter { it.name == SESSION_PREFIX + m.session } }?.takeIf { it.isNotEmpty() }
+        for (s in named ?: dead) {
             val sid = s.name.removePrefix(SESSION_PREFIX)
-            for (g in s.listFiles() ?: emptyArray()) if (g.isDirectory && GEN.matches(g.name)) moveInterrupted(UNKNOWN, sid, g)
+            for (g in listing(s)) if (g.isDirectory && GEN.matches(g.name)) moveInterrupted(UNKNOWN, sid, g)
         }
         if (!clearPending()) throw IOException("Couldn't clear the change marker")
+    }
+
+    /** Session folders of this idea that no instance in this process has open (throws if the folder can't be read). */
+    private fun deadSessions(): List<File> = listing(root).filter { d ->
+        d.isDirectory && d.name.startsWith(SESSION_PREFIX) && d.name.removePrefix(SESSION_PREFIX).let { sid ->
+            SESSION_ID.matches(sid) && sid != sessionId && !isLive(sid)
+        }
+    }
+
+    /**
+     * Moves [session]'s uncommitted or untrustworthy generations to `interrupted/` (as UNKNOWN). True when everything
+     * left in it is ordinary committed history. Throws if its contents can't be read or a copy can't be moved.
+     */
+    private fun keepUncommitted(session: File): Boolean {
+        val sid = session.name.removePrefix(SESSION_PREFIX)
+        for (g in listing(session)) {
+            val seq = GEN.matchEntire(g.name)?.groupValues?.get(1)?.toInt() ?: continue
+            if (!g.isDirectory) continue
+            val meta = readMeta(g, seq)
+            if (meta.unreadable || meta.after == null) moveInterrupted(UNKNOWN, sid, g)
+        }
+        return true
     }
 
     private fun moveInterrupted(kind: String, session: String, gen: File) {
@@ -544,7 +568,7 @@ class RecordingHistory(
     /** Emergency copies kept from changes the app stopped in the middle of. Never cleared automatically. */
     @Synchronized
     fun interrupted(): List<InterruptedChange> =
-        (interruptedDir.listFiles() ?: emptyArray()).filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name }
+        listing(interruptedDir).filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name }
             .mapNotNull { d ->
                 val kind = when {
                     d.name.startsWith(PendingChange.REPLACE + "-") -> InterruptedChange.Kind.REPLACE
@@ -604,13 +628,20 @@ class RecordingHistory(
     @Synchronized
     fun clearExpired(arrangementSettled: Boolean): Int {
         if (!arrangementSettled) return 0
-        val pending = readPending()
-        if (pendingFile.exists() && pending == null) return 0 // unreadable marker: can't tell what it protects
+        if (pendingFile.exists()) {
+            // Only a change of a session open now may be under way; any other marker is unsettled ([reconcile] first),
+            // and an unreadable one can't say what it protects.
+            val pending = readPending() ?: return 0
+            if (pending.session != sessionId && !isLive(pending.session)) return 0
+        }
+        val dead = runCatching { deadSessions() }.getOrElse { return 0 } // contents unknown: clear nothing
         var removed = 0
-        for (d in root.listFiles() ?: emptyArray()) {
-            if (!d.isDirectory || !d.name.startsWith(SESSION_PREFIX)) continue
-            val sid = d.name.removePrefix(SESSION_PREFIX)
-            if (!SESSION_ID.matches(sid) || sid == sessionId || isLive(sid) || sid == pending?.session) continue
+        for (d in dead) {
+            // A generation that was never committed, or whose description can't be trusted, may be the only copy of an
+            // earlier performance: it is kept as an interrupted copy, never cleared. If that can't be settled, the
+            // whole session folder stays.
+            val kept = runCatching { keepUncommitted(d) }.getOrDefault(false)
+            if (!kept) continue
             val doomed = File(root, ".${d.name}.del")
             if (io.rename(d, doomed)) {
                 io.deleteTree(doomed)
@@ -618,7 +649,8 @@ class RecordingHistory(
             }
         }
         // Removals cut short earlier (only ever renamed by this class).
-        (root.listFiles() ?: emptyArray()).filter { it.name.startsWith(".$SESSION_PREFIX") && it.name.endsWith(".del") }
+        runCatching { listing(root) }.getOrDefault(emptyArray())
+            .filter { it.name.startsWith(".$SESSION_PREFIX") && it.name.endsWith(".del") }
             .forEach { io.deleteTree(it) }
         return removed
     }
@@ -642,6 +674,15 @@ class RecordingHistory(
     // ---------------------------------------------------------------- shared steps
 
     private fun isLive(sid: String) = sessions.contains(sid)
+
+    /**
+     * The entries of [dir]; none when it doesn't exist. Throws if it exists and can't be read: a folder whose contents
+     * are unknown is never taken to be empty, so nothing in it can be judged, moved past or cleared.
+     */
+    private fun listing(dir: File): Array<File> {
+        if (!dir.exists()) return emptyArray()
+        return io.list(dir) ?: throw IOException("Couldn't read the contents of ${dir.name}")
+    }
 
     private fun requireInIdea(files: RecordingFiles) {
         for (f in listOf(files.take) + files.chordFiles) {
@@ -760,7 +801,10 @@ internal data class PendingChange(val kind: String, val session: String, val seq
         fun decode(text: String): PendingChange {
             val p = text.trim().split(" ")
             require(p.size == 3 && (p[0] == REPLACE || p[0] == RESTORE))
-            return PendingChange(p[0], p[1], p[2].toInt())
+            require(p[1].matches(Regex("[A-Za-z0-9]+"))) // a session id that can't be one is an unreadable marker
+            val seq = p[2].toInt()
+            require(seq in 1..999_999)
+            return PendingChange(p[0], p[1], seq)
         }
     }
 }
@@ -787,6 +831,13 @@ internal data class GenerationMeta(
 
     fun matches(now: CurrentState) = !unreadable && take == now.take && chords == now.chords && cutFrames == now.cutFrames
 
+    /**
+     * Absence is only established when the folder agrees: a take said to be "none", or a chord file said to be absent,
+     * must not be in the copy. A contradiction makes the whole description untrustworthy (never "nothing to restore").
+     */
+    fun consistentWith(dir: File): Boolean =
+        (take != null || !File(dir, RecordingFiles.TAKE).exists()) && absent.none { File(dir, it).exists() }
+
     /** The same generation, apart from the take recorded after it (added at commit, possibly only in memory). */
     fun sameAs(other: GenerationMeta) = copy(after = null) == other.copy(after = null)
 
@@ -809,6 +860,11 @@ internal data class GenerationMeta(
         const val NO_TAKE_AFTER = -1L
 
         fun unreadable(seq: Int) = GenerationMeta(seq, null, -1, emptyMap(), emptySet(), null, 0, unreadable = true)
+
+        /** A file name of the copy itself: no folders, not the take or the description. */
+        private fun plainName(name: String) =
+            name.isNotEmpty() && '/' !in name && '\\' !in name && name != "." && name != ".." &&
+                name != RecordingFiles.TAKE && name != RecordingFiles.META
 
         fun read(file: File): GenerationMeta? = runCatching { decode(file.readText()) }.getOrNull()
 
@@ -833,10 +889,16 @@ internal data class GenerationMeta(
                     "take" -> {
                         require(!takeSaid)
                         takeSaid = true
-                        take = if (p[1] == "none") null else FileFingerprint(p[1].toLong(), p[2].toLong())
+                        take = if (p[1] == "none") null.also { require(p.size == 2) } else FileFingerprint(p[1].toLong(), p[2].toLong())
                     }
-                    "file" -> chords[p[3]] = FileFingerprint(p[1].toLong(), p[2].toLong())
-                    "absent" -> absent.add(p[1])
+                    "file" -> {
+                        require(plainName(p[3]) && p[3] !in chords)
+                        chords[p[3]] = FileFingerprint(p[1].toLong(), p[2].toLong())
+                    }
+                    "absent" -> {
+                        require(p.size == 2 && plainName(p[1]))
+                        absent.add(p[1])
+                    }
                     "after" -> after = p[1].toLong()
                     "end" -> ended = true
                     else -> throw IllegalArgumentException("Unknown line")

@@ -57,6 +57,10 @@ class RecordingHistoryTest {
         }
 
         override fun usableSpace(dir: File): Long = space
+
+        /** Folders whose contents can't be read (an I/O error while listing). */
+        var unreadableDirs: ((File) -> Boolean)? = null
+        override fun list(dir: File): Array<File>? = if (unreadableDirs?.invoke(dir) == true) null else super.list(dir)
     }
 
     private class Idea(val dir: File) {
@@ -544,12 +548,14 @@ class RecordingHistoryTest {
         val mine = history(idea)
         // Recording waits until the unsettled change is settled.
         assertTrue(runCatching { mine.begin(idea.files, 5000) }.exceptionOrNull() is HistoryUnavailable)
-        assertEquals(1, mine.clearExpired(true)) // only `dead`'s folder; `unsettled` is named by the marker
+        assertEquals(0, mine.clearExpired(true)) // an unsettled marker of another session: nothing is cleared yet
         assertTrue(File(root, "session-${unsettled.sessionId}").exists())
+        assertTrue(File(root, "session-${dead.sessionId}").exists())
         // Settled: nothing had changed, so its copy goes, and its folder becomes ordinary expired history.
         assertTrue(mine.reconcile(idea.files).isEmpty())
         record(mine, idea, 4)
-        assertEquals(1, mine.clearExpired(true))
+        assertEquals(2, mine.clearExpired(true))
+        assertFalse(File(root, "session-${dead.sessionId}").exists())
         assertFalse(File(root, "session-${unsettled.sessionId}").exists())
         assertTrue(File(root, "session-${mine.sessionId}").exists())
         for (keep in listOf("notes.txt", "session-file", "session-bad.name", "other")) assertTrue(keep, File(root, keep).exists())
@@ -935,5 +941,207 @@ class RecordingHistoryTest {
         File(older.dir, "meta.txt").let { it.writeText(it.readText().replace("cut 1000", "cut 5")) }
         assertTrue(runCatching { h.restore(older, idea.files) }.exceptionOrNull() is IllegalArgumentException)
         idea.assertIsPerformance(2)
+    }
+
+    // ---------------------------------------------------------------- final recheck corrections (18 Dec)
+
+    private fun replacedThenKilled(idea: Idea): RecordingHistory {
+        val dead = history(idea)
+        dead.begin(idea.files, 5000)
+        idea.perform(2) // the new take is in; the app dies before commit
+        return dead
+    }
+
+    private fun copiesOf(idea: Idea) = rootOf(idea).walk().count { it.name == "meta.txt" }
+
+    /** G1-R1: a marker naming a session that isn't there can't let the real unresolved copy expire. */
+    @Test
+    fun aMarkerWithTheWrongSessionKeepsTheRealCopy() {
+        val idea = idea().apply { perform(1) }
+        replacedThenKilled(idea)
+        pendingOf(idea).writeText("replace zzzzzz 1\n")
+        val next = history(idea)
+        assertEquals(listOf(InterruptedChange.Kind.UNKNOWN), next.reconcile(idea.files).map { it.kind })
+        next.clearExpired(true)
+        val change = next.interrupted().single()
+        idea.cut = next.restoreInterrupted(change, idea.files)
+        next.finishInterrupted(change, idea.files)
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun aMarkerWithAnImpossibleSessionIdIsUnreadable() {
+        for (bad in listOf("replace ../../x 1", "replace a/b 1", "replace abc 0", "restore abc -3", "replace  1")) {
+            val idea = idea().apply { perform(1) }
+            replacedThenKilled(idea)
+            pendingOf(idea).writeText("$bad\n")
+            val next = history(idea)
+            assertEquals(bad, 1, next.reconcile(idea.files).size)
+            next.clearExpired(true)
+            assertEquals(bad, 1, copiesOf(idea))
+            assertFalse(bad, File(idea.dir.parentFile, "x").exists())
+        }
+    }
+
+    /** G1-R1: without any marker (lost or never written), an uncommitted copy is never cleared as expired history. */
+    @Test
+    fun anUncommittedCopyIsKeptWhenItsSessionExpires() {
+        val idea = idea().apply { perform(1) }
+        val dead = history(idea)
+        record(dead, idea, 2) // committed history
+        dead.begin(idea.files, 5000)
+        idea.perform(3) // replaced, then the app dies
+        pendingOf(idea).delete() // and the marker is lost
+        val next = history(idea)
+        assertTrue(next.reconcile(idea.files).isEmpty()) // nothing pending
+        assertEquals(1, next.clearExpired(true))
+        val kept = next.interrupted().single() // the uncommitted copy; committed history cleared
+        assertEquals(InterruptedChange.Kind.UNKNOWN, kept.kind)
+        idea.cut = next.restoreInterrupted(kept, idea.files)
+        next.finishInterrupted(kept, idea.files)
+        idea.assertIsPerformance(2)
+    }
+
+    /** G1-R1: a folder whose contents can't be read is never treated as empty. */
+    @Test
+    fun anUnreadableFolderIsNeverTakenToBeEmpty() {
+        val idea = idea().apply { perform(1) }
+        val dead = replacedThenKilled(idea)
+        pendingOf(idea).writeText("??")
+        val io = FlakyIo()
+        val next = history(idea, io)
+        val deadDir = File(rootOf(idea), "session-${dead.sessionId}")
+        io.unreadableDirs = { it == deadDir }
+        repeat(2) { assertTrue(runCatching { next.reconcile(idea.files) }.exceptionOrNull() is IOException) }
+        assertTrue(pendingOf(idea).exists()) // the marker stays until it can be settled
+        assertEquals(0, next.clearExpired(true))
+        io.unreadableDirs = { it == rootOf(idea) }
+        assertTrue(runCatching { next.reconcile(idea.files) }.exceptionOrNull() is IOException)
+        assertEquals(0, next.clearExpired(true))
+        assertTrue(deadDir.exists())
+        io.unreadableDirs = null
+        assertEquals(1, next.reconcile(idea.files).size) // retry succeeds: preserved, then the marker goes
+        assertFalse(pendingOf(idea).exists())
+        next.clearExpired(true) // and expiry afterwards can't reach it
+        assertEquals(1, copiesOf(idea))
+        val change = next.interrupted().single()
+        idea.cut = next.restoreInterrupted(change, idea.files)
+        next.finishInterrupted(change, idea.files)
+        idea.assertIsPerformance(1)
+    }
+
+    @Test
+    fun clearingSkipsASessionWhoseContentsCantBeRead() {
+        val idea = idea().apply { perform(1) }
+        val dead = replacedThenKilled(idea)
+        pendingOf(idea).delete() // the marker is gone: only the folder itself can protect the copy
+        val io = FlakyIo()
+        val next = history(idea, io)
+        val deadDir = File(rootOf(idea), "session-${dead.sessionId}")
+        io.unreadableDirs = { it == deadDir }
+        assertEquals(0, next.clearExpired(true))
+        assertTrue(deadDir.exists())
+        io.unreadableDirs = null
+        assertEquals(1, next.clearExpired(true))
+        assertEquals(1, next.interrupted().size)
+        io.unreadableDirs = { it == File(rootOf(idea), "interrupted") }
+        assertTrue(runCatching { next.interrupted() }.exceptionOrNull() is IOException) // never "none"
+    }
+
+    /** G1-R2: "take none" with a take in the copy is a contradiction: refused, nothing deleted. */
+    @Test
+    fun aContradictedNoTakeDescriptionCantDeleteTheTake() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        val meta = File(h.latest()!!.dir, "meta.txt")
+        meta.writeText(meta.readLines().map { if (it.startsWith("take ")) "take none" else it }.joinToString("\n"))
+        val g = h.latest()!!
+        assertTrue(g.damaged)
+        assertFalse(g.hadTake)
+        assertTrue(runCatching { h.restore(g, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(2)
+    }
+
+    @Test
+    fun aContradictedAbsentDescriptionCantDeleteTheChords() {
+        for (line in listOf("absent chords.txt", "absent chords_meta.txt")) {
+            val idea = idea().apply { perform(1) }
+            val h = history(idea)
+            record(h, idea, 2)
+            val meta = File(h.latest()!!.dir, "meta.txt")
+            val name = line.removePrefix("absent ")
+            meta.writeText(meta.readLines().map { if (it.startsWith("file ") && it.endsWith(" $name")) line else it }.joinToString("\n"))
+            assertTrue(line, h.latest()!!.damaged)
+            assertTrue(line, runCatching { h.restore(h.latest()!!, idea.files) }.exceptionOrNull() is DamagedGeneration)
+            idea.assertIsPerformance(2)
+        }
+    }
+
+    @Test
+    fun contradictoryOrMalformedDescriptionsAreDamaged() {
+        val idea = idea().apply { perform(1) }
+        val h = history(idea)
+        record(h, idea, 2)
+        val meta = File(h.latest()!!.dir, "meta.txt")
+        val good = meta.readText()
+        val fileLine = good.lines().first { it.startsWith("file ") && it.endsWith(" chords.txt") }
+        val variants = listOf(
+            good.replace("end\n", "$fileLine\nend\n"),                       // the same file twice
+            good.replace("end\n", "absent chords.txt\nend\n"),               // copied and absent
+            good.replace("end\n", "absent ../track1.wav\nend\n"),            // not a file of the copy
+            good.replace("end\n", "absent take.wav\nend\n"),                 // the take named as a chord file
+            good.replace(fileLine, fileLine.replace(" chords.txt", " a/chords.txt")),
+            good.lines().joinToString("\n") { if (it.startsWith("take ")) "take none extra" else it },
+        )
+        for (v in variants) {
+            meta.writeText(v)
+            val g = h.latest()!!
+            assertTrue(v, g.damaged)
+            assertTrue(v, runCatching { h.restore(g, idea.files) }.exceptionOrNull() is DamagedGeneration)
+            idea.assertIsPerformance(2)
+        }
+        meta.writeText(good)
+        undo(h, idea)
+        idea.assertIsPerformance(1)
+    }
+
+    /** G1-R2 at reconcile: a contradicted copy is never judged identical and deleted. */
+    @Test
+    fun aContradictedCopyIsNotDeletedAsIdentical() {
+        val idea = idea().apply { perform(1) }
+        val dead = history(idea)
+        dead.begin(idea.files, 5000)
+        idea.take.delete() // now: no take
+        val meta = File(File(rootOf(idea), "session-${dead.sessionId}/g000001"), "meta.txt")
+        meta.writeText(meta.readLines().map { if (it.startsWith("take ")) "take none" else it }.joinToString("\n"))
+        val next = history(idea)
+        val kept = next.reconcile(idea.files).single()
+        assertTrue(kept.damaged)
+        next.clearExpired(true)
+        assertEquals(1, copiesOf(idea))
+        assertTrue(File(kept.dir, "take.wav").exists())
+        // Freshly listed and restored: refused before anything changes.
+        idea.perform(5)
+        val listed = next.interrupted().single()
+        assertTrue(runCatching { next.restoreInterrupted(listed, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        assertTrue(runCatching { next.finishInterrupted(listed, idea.files.withCut(1000)) }.isFailure)
+        idea.assertIsPerformance(5)
+        assertTrue(File(listed.dir, "take.wav").exists())
+    }
+
+    @Test
+    fun aContradictedInterruptedCopyCantDeleteTheChords() {
+        val idea = idea().apply { perform(1) }
+        replacedThenKilled(idea)
+        val next = history(idea)
+        val change = next.reconcile(idea.files).single()
+        val meta = File(change.dir, "meta.txt")
+        meta.writeText(meta.readLines().map { if (it.startsWith("file ") && it.endsWith(" chords.txt")) "absent chords.txt" else it }.joinToString("\n"))
+        val listed = next.interrupted().single()
+        assertTrue(listed.damaged)
+        assertTrue(runCatching { next.restoreInterrupted(listed, idea.files) }.exceptionOrNull() is DamagedGeneration)
+        idea.assertIsPerformance(2)
+        assertTrue(File(listed.dir, "chords.txt").exists())
     }
 }
