@@ -11,6 +11,7 @@
 #include "OboeEngine.h"
 #include "core/ChordDetector.h"
 #include "core/HumAnalyzer.h"
+#include "core/HumTake.h"
 #include "core/TakeCommit.h"
 #include "core/Tuner.h"
 #include "core/WavFile.h"
@@ -431,34 +432,18 @@ JNI_FN(void, nativeQueueNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloat
 // audio to cleanTrack and returns
 // [noteCount, frameSeconds, echoReductionDb, delayMs, echoCancelled,
 //  notes (start, end, pitch) x noteCount, pitch track...].
+// null (Busy): the transport was running, so nothing was done (core/HumTake);
+// analyse again once it is Idle. While this runs, Record, Play and the click
+// can't start.
 JNI_FN(jfloatArray, nativeAnalyzeHum)(JNIEnv* env, jobject, jlong h, jint rawTrack, jint cleanTrack,
                                        jboolean cancelEcho) {
     if (!validTrack(rawTrack) || !validTrack(cleanTrack)) return env->NewFloatArray(0);
     EngineCore& core = engine(h)->core();
-    std::vector<float> mic, ref;
-    {
-        std::lock_guard<std::mutex> lock(core.controlMutex());
-        core.stopAndWait();
-        core.track(rawTrack).compact();
-        mic = core.track(rawTrack).takeCopy();
-        ref = core.track(rawTrack).referenceCopy();
-    }
     riffley::HumOptions options;
     options.cancelEcho = cancelEcho;
-    riffley::HumAnalysis a = riffley::analyzeHum(mic, ref, core.sampleRate(), options);
-
-    // Bring the cleaned hum up to a comfortable level for listening.
-    float peak = 0.0f;
-    for (float v : a.cleaned) peak = std::max(peak, std::fabs(v));
-    if (peak > 1e-4f) {
-        const float g = std::min(20.0f, 0.8f / peak);
-        for (float& v : a.cleaned) v *= g;
-    }
-    {
-        std::lock_guard<std::mutex> lock(core.controlMutex());
-        core.stopAndWait();
-        core.track(cleanTrack).setTake(std::move(a.cleaned));
-    }
+    riffley::HumTakeResult r = riffley::analyseHumTake(core, rawTrack, cleanTrack, options);
+    if (r.outcome == riffley::HumTakeOutcome::Busy) return nullptr;
+    const riffley::HumAnalysis& a = r.analysis;
 
     std::vector<float> out = {static_cast<float>(a.notes.size()), static_cast<float>(a.frameSeconds),
                               a.echoReductionDb, a.delayMs, a.echoCancelled ? 1.0f : 0.0f};

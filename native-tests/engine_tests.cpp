@@ -3,7 +3,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -12,6 +16,7 @@
 #include "core/Metronome.h"
 #include "core/Sampler.h"
 #include "core/HumAnalyzer.h"
+#include "core/HumTake.h"
 #include "core/Synth.h"
 #include "core/Tuner.h"
 #include "core/TakeCommit.h"
@@ -1745,6 +1750,326 @@ static void testBounceStartsFromCleanEffects() {
 
 int runChordTests();  // chord_tests.cpp
 
+// ---- RS04: hum analysis never stops the transport ----
+
+// A hummed A3 (220 Hz) with a little noise, `seconds` long, for analysis tests.
+static std::vector<float> hummedTone(double seconds) {
+    std::vector<float> v(static_cast<size_t>(seconds * kRate));
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> noise(-0.01f, 0.01f);
+    for (size_t i = 0; i < v.size(); ++i) {
+        v[i] = 0.3f * static_cast<float>(std::sin(2.0 * M_PI * 220.0 * static_cast<double>(i) / kRate)) + noise(rng);
+    }
+    return v;
+}
+
+// Puts a finished hum take (and the silence that played under it) on `raw`.
+static void putHum(EngineCore& core, int raw, double seconds) {
+    core.track(raw).setTake(hummedTone(seconds));
+    core.track(raw).setReference(std::vector<float>(static_cast<size_t>(seconds * kRate), 0.0f));
+}
+
+// RS04a regression: an analysis asked for while a guitar take is being recorded
+// does nothing (Busy); the recording runs on and is kept whole.
+static void testAnalysisNeverStopsARecording() {
+    Harness h;
+    h.core.setTempo(120.0);
+    h.core.setCountInBars(0);
+    putHum(h.core, 2, 0.5);
+    h.core.setAudioRunning(true);
+    CHECK(h.core.startRecording(0, 0, 10));
+    h.run(50);
+    CHECK(h.core.status().state == TransportState::Recording);
+    const HumTakeResult r = analyseHumTake(h.core, 2, 1, HumOptions{});
+    CHECK(r.outcome == HumTakeOutcome::Busy);
+    CHECK(h.core.status().state == TransportState::Recording);  // not cut
+    CHECK(h.core.track(1).fullLengthFrames() == 0);              // nothing installed
+    CHECK(!h.core.analysisHeld());
+    h.run(50);
+    CHECK(h.core.status().state == TransportState::Recording);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(0).compact();
+    CHECK(h.core.track(0).replacedByRecording());
+    CHECK(h.core.track(0).lengthFrames() == 100 * kBlock);  // every block recorded
+}
+
+// Playback, the click, a count-in or a start not yet taken by the audio
+// thread: analysis waits (Busy) and each carries on.
+static void testAnalysisWaitsForEveryRunningTransport() {
+    for (int which = 0; which < 4; ++which) {
+        Harness h;
+        h.core.setTempo(120.0);
+        h.core.setCountInBars(1);
+        h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+        putHum(h.core, 2, 0.5);
+        h.core.setAudioRunning(true);
+        TransportState expected = TransportState::Playing;
+        if (which == 0) CHECK(h.core.startPlayback(0));
+        if (which == 1) { CHECK(h.core.startClickOnly()); expected = TransportState::ClickOnly; }
+        if (which == 2) { CHECK(h.core.startRecording(0, 0, 10)); expected = TransportState::CountIn; }
+        if (which == 3) CHECK(h.core.startPlayback(0));  // posted, not yet taken
+        if (which != 3) h.run(5);
+        CHECK(analyseHumTake(h.core, 2, 1, HumOptions{}).outcome == HumTakeOutcome::Busy);
+        CHECK(!h.core.analysisHeld());
+        h.run(5);
+        CHECK(h.core.status().state == expected);
+        CHECK(h.core.track(1).fullLengthFrames() == 0);
+        h.core.setAudioRunning(false);
+        h.core.stop();
+    }
+}
+
+// While an analysis holds the engine, Record, Play and the click are refused
+// and change nothing; once it ends they work again.
+static void testStartsRefusedWhileAnalysing() {
+    Harness h;
+    h.core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    CHECK(h.core.beginAnalysisHold());
+    CHECK(h.core.analysisHeld());
+    CHECK(!h.core.startRecording(0, 0, 10));
+    CHECK(!h.core.startPlayback(0));
+    CHECK(!h.core.startClickOnly());
+    CHECK(h.core.status().state == TransportState::Idle);
+    CHECK(h.core.status().armedTrack == -1);
+    CHECK(h.core.track(0).lengthFrames() == 48000);  // the take wasn't prepared for recording
+    h.core.endAnalysisHold();
+    CHECK(!h.core.analysisHeld());
+    CHECK(h.core.startPlayback(0));
+    CHECK(h.core.status().state == TransportState::Playing);
+    h.core.stop();
+    CHECK(h.core.startRecording(0, 0, 10));
+    h.core.stop();
+    h.core.endAnalysisHold();  // an extra end never goes below zero
+    CHECK(!h.core.analysisHeld());
+}
+
+// A Stop that the audio thread hasn't taken yet (the app stops before it
+// starts something) doesn't make an idle engine Busy.
+static void testPendingStopDoesNotBlockAnalysis() {
+    Harness h;
+    h.core.setAudioRunning(true);
+    h.core.stop();  // pending, Idle
+    CHECK(h.core.beginAnalysisHold());
+    h.core.endAnalysisHold();
+    h.core.setAudioRunning(false);
+}
+
+// With the audio streams closed (the app in the background), analysis runs,
+// installs the cleaned hum and lets go of the engine.
+static void testAnalysisCompletesWhileAudioIsStopped() {
+    Harness h;
+    putHum(h.core, 2, 1.0);
+    const HumTakeResult r = analyseHumTake(h.core, 2, 1, HumOptions{});
+    CHECK(r.outcome == HumTakeOutcome::Done);
+    CHECK(!r.analysis.notes.empty());
+    CHECK(r.analysis.cleaned.empty());  // moved onto the track
+    CHECK(h.core.track(1).fullLengthFrames() > 0);
+    CHECK(!h.core.analysisHeld());
+    CHECK(h.core.startClickOnly());  // starts work again
+    h.core.stop();
+}
+
+// Nothing to analyse (an empty take): no notes, the hold still ends.
+static void testEmptyHumEndsTheHold() {
+    Harness h;
+    const HumTakeResult r = analyseHumTake(h.core, 2, 1, HumOptions{});
+    CHECK(r.outcome == HumTakeOutcome::Done);
+    CHECK(r.analysis.notes.empty());
+    CHECK(!h.core.analysisHeld());
+    CHECK(analyseHumTake(h.core, -1, 1, HumOptions{}).outcome == HumTakeOutcome::Done);
+    CHECK(!h.core.analysisHeld());
+}
+
+// Moving the analysis out of the JNI layer changed nothing musical: the same
+// notes, pitch track and cleaned audio (with its listening gain) as before.
+static void testAnalysisResultIsUnchanged() {
+    for (bool cancelEcho : {true, false}) {
+        Harness h;
+        putHum(h.core, 2, 1.5);
+        HumOptions options;
+        options.cancelEcho = cancelEcho;
+        // What nativeAnalyzeHum did before RS04.
+        h.core.track(2).compact();
+        HumAnalysis expected = analyzeHum(h.core.track(2).takeCopy(), h.core.track(2).referenceCopy(), kRate, options);
+        float peak = 0.0f;
+        for (float v : expected.cleaned) peak = std::max(peak, std::fabs(v));
+        if (peak > 1e-4f) {
+            const float g = std::min(20.0f, 0.8f / peak);
+            for (float& v : expected.cleaned) v *= g;
+        }
+        const HumTakeResult r = analyseHumTake(h.core, 2, 1, options);
+        CHECK(r.outcome == HumTakeOutcome::Done);
+        CHECK(r.analysis.notes.size() == expected.notes.size());
+        for (size_t i = 0; i < std::min(r.analysis.notes.size(), expected.notes.size()); ++i) {
+            CHECK(r.analysis.notes[i].start == expected.notes[i].start);
+            CHECK(r.analysis.notes[i].end == expected.notes[i].end);
+            CHECK(r.analysis.notes[i].pitch == expected.notes[i].pitch);
+        }
+        CHECK(r.analysis.pitchTrack == expected.pitchTrack);
+        CHECK(r.analysis.echoReductionDb == expected.echoReductionDb);
+        CHECK(r.analysis.echoCancelled == expected.echoCancelled);
+        CHECK(h.core.track(1).takeCopy() == expected.cleaned);
+    }
+}
+
+// Real threads, as on the phone: an audio thread renders, hum analyses run one
+// after another, and the "app" keeps pressing Record (as the JNI does, under the
+// control lock). A recording that started is never ended by an analysis, and
+// an analysis never runs while a recording does.
+static void testAnalysesAndRecordingsNeverOverlap() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.setTempo(240.0);
+    core.setCountInBars(0);
+    putHum(core, 2, 0.3);
+    std::atomic<bool> go{true};
+    core.setAudioRunning(true);
+    std::thread audio([&] {
+        std::vector<float> in(kBlock, 0.05f), out(kBlock * 2);
+        while (go) {
+            core.render(in.data(), kBlock, out.data(), kBlock, 2);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+    std::atomic<int> analysed{0}, busy{0}, cut{0};
+    std::atomic<bool> recordingNow{false}, overlap{false};
+    std::thread analysis([&] {
+        while (go) {
+            const HumTakeResult r = analyseHumTake(core, 2, 1, HumOptions{});
+            if (r.outcome == HumTakeOutcome::Done) {
+                ++analysed;
+                if (recordingNow) overlap = true;
+            } else {
+                ++busy;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+    int recorded = 0, refused = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline && (recorded < 15 || analysed < 15)) {
+        bool started;
+        {
+            std::lock_guard<std::mutex> lock(core.controlMutex());
+            started = core.startRecording(0, 0, 10);
+            if (started) recordingNow = true;
+        }
+        if (!started) {
+            ++refused;
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            continue;
+        }
+        // Wait for the audio thread to take the start (slow under sanitizers), let it run a
+        // little, and it must still be going when we stop it.
+        auto running = [&] {
+            const TransportState s = core.status().state;
+            return s == TransportState::Recording || s == TransportState::CountIn;
+        };
+        const auto startBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!running() && std::chrono::steady_clock::now() < startBy) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        if (!running()) ++cut;
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        if (!running()) ++cut;
+        {
+            std::lock_guard<std::mutex> lock(core.controlMutex());
+            core.stopAndWait();
+            recordingNow = false;
+        }
+        ++recorded;
+        std::this_thread::sleep_for(std::chrono::microseconds(300));
+    }
+    go = false;
+    analysis.join();
+    audio.join();
+    core.setAudioRunning(false);
+    std::printf("RS04 race: %d recordings, %d refused, %d analyses, %d busy\n", recorded, refused,
+                analysed.load(), busy.load());
+    CHECK(cut == 0);
+    CHECK(!overlap);
+    CHECK(recorded > 0);
+    CHECK(analysed > 0);
+    CHECK(!core.analysisHeld());
+}
+
+// RS04 correction: admission needs a block to END after the hold was taken
+// (a start taken in the block then in progress shows by then). A stalled
+// callback that never ends a block within the wait proves nothing: refused.
+static void testStalledCallbackRefusesAnalysis() {
+    Harness h;
+    putHum(h.core, 2, 0.5);
+    const std::vector<float> rawBefore = h.core.track(2).takeCopy();
+    h.core.setAudioRunning(true);  // an audio thread "runs", but its callback never comes
+    const auto t0 = std::chrono::steady_clock::now();
+    const HumTakeResult r = analyseHumTake(h.core, 2, 1, HumOptions{});
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+    CHECK(r.outcome == HumTakeOutcome::Busy);
+    CHECK(waited.count() >= EngineCore::kBlockWaitMs);   // it did wait the full period...
+    CHECK(waited.count() < EngineCore::kBlockWaitMs * 4);  // ...and not indefinitely
+    CHECK(!h.core.analysisHeld());                       // the hold ended
+    CHECK(h.core.track(1).fullLengthFrames() == 0);       // nothing installed
+    CHECK(h.core.track(2).takeCopy() == rawBefore);       // nothing touched
+    // The wait itself: no block in the period = false; a block ending = true.
+    const int64_t mark = h.core.blocksRendered();
+    CHECK(!h.core.waitForBlockAfter(mark));
+    h.run(1);
+    CHECK(h.core.waitForBlockAfter(mark));
+    h.core.setAudioRunning(false);
+    CHECK(h.core.waitForBlockAfter(h.core.blocksRendered()));  // no audio thread: nothing to wait for
+}
+
+// A callback that is merely late (well inside the wait) still admits the analysis.
+static void testLateCallbackStillAdmitsAnalysis() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    putHum(core, 2, 0.5);
+    core.setAudioRunning(true);
+    std::atomic<bool> go{true};
+    std::thread audio([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));  // late, not stalled
+        std::vector<float> in(kBlock, 0.0f), out(kBlock * 2);
+        while (go) {
+            core.render(in.data(), kBlock, out.data(), kBlock, 2);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    });
+    const HumTakeResult r = analyseHumTake(core, 2, 1, HumOptions{});
+    go = false;
+    audio.join();
+    core.setAudioRunning(false);
+    CHECK(r.outcome == HumTakeOutcome::Done);
+    CHECK(core.track(1).fullLengthFrames() > 0);
+    CHECK(!core.analysisHeld());
+}
+
+// While admission waits for the block to end (lock let go), a start asked for
+// meanwhile is refused, and the engine stays Idle.
+static void testStartsRefusedWhileAdmissionWaits() {
+    EngineCore core;
+    core.setSampleRate(kRate);
+    core.track(0).setTake(std::vector<float>(48000, 0.25f));
+    putHum(core, 2, 0.5);
+    core.setAudioRunning(true);  // stalled: admission waits the full period
+    std::atomic<bool> refusedAll{true};
+    std::atomic<bool> done{false};
+    std::thread analysis([&] {
+        analyseHumTake(core, 2, 1, HumOptions{});
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int i = 0; i < 5 && !done; ++i) {
+        std::lock_guard<std::mutex> lock(core.controlMutex());  // not held by the waiting analysis
+        if (core.startPlayback(0) || core.startClickOnly() || core.startRecording(0, 0, 10)) refusedAll = false;
+    }
+    analysis.join();
+    core.setAudioRunning(false);
+    CHECK(refusedAll);
+    CHECK(core.status().state == TransportState::Idle);
+    CHECK(!core.analysisHeld());
+}
+
 int main() {
     gFailures += runChordTests();
     testPlaybackFromASpotMidSong();
@@ -1808,6 +2133,17 @@ int main() {
     testWavRoundTrip();
     testFailedWavWriteKeepsTheOldFile();
     testJoinTakeNeedsTheWholePreviousTake();
+    testAnalysisNeverStopsARecording();
+    testAnalysisWaitsForEveryRunningTransport();
+    testStartsRefusedWhileAnalysing();
+    testPendingStopDoesNotBlockAnalysis();
+    testAnalysisCompletesWhileAudioIsStopped();
+    testEmptyHumEndsTheHold();
+    testAnalysisResultIsUnchanged();
+    testAnalysesAndRecordingsNeverOverlap();
+    testStalledCallbackRefusesAnalysis();
+    testLateCallbackStillAdmitsAnalysis();
+    testStartsRefusedWhileAdmissionWaits();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

@@ -123,6 +123,7 @@ void EngineCore::stopAndWait() {
 bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference,
                                 int64_t stopAtSongFrame, int64_t songStartFrame) {
     if (track < 0 || track >= kMaxTracks) return false;
+    if (analysisHeld()) return false;  // a hum analysis would stop it when it ends
     stopAndWait();
     const int seconds = std::clamp(maxSeconds, 1, kMaxRecordSeconds);
     mTracks[static_cast<size_t>(track)].prepareRecording(
@@ -140,6 +141,7 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
 }
 
 bool EngineCore::startPlayback(int64_t fromFrame) {
+    if (analysisHeld()) return false;
     stopAndWait();
     const int64_t length = songLengthFrames();
     if (length <= 0) return false;
@@ -150,10 +152,38 @@ bool EngineCore::startPlayback(int64_t fromFrame) {
 }
 
 bool EngineCore::startClickOnly() {
+    if (analysisHeld()) return false;
     stopAndWait();
     mSongStart.store(0);
     post(Command::Click);
     return true;
+}
+
+bool EngineCore::idleWithNothingToStart() const {
+    if (mState.load() != TransportState::Idle) return false;
+    const Command pending = mPending.load();
+    return pending == Command::None || pending == Command::Stop;
+}
+
+bool EngineCore::beginAnalysisHold() {
+    if (!idleWithNothingToStart()) return false;
+    mAnalysisHolds.fetch_add(1);
+    return true;
+}
+
+bool EngineCore::waitForBlockAfter(int64_t mark) const {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(kBlockWaitMs);
+    while (mAudioRunning.load()) {
+        if (mBlocksRendered.load() != mark) return true;
+        if (steady_clock::now() > deadline) return false;  // stalled or very late: nothing is known
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+    return true;  // no audio thread: commands apply at once, under the control lock
+}
+
+void EngineCore::endAnalysisHold() {
+    if (mAnalysisHolds.load() > 0) mAnalysisHolds.fetch_sub(1);
 }
 
 int64_t EngineCore::songLengthFrames() const {
