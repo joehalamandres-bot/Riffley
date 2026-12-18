@@ -1238,15 +1238,19 @@ class RecordingHistoryTest {
         val tx = h.begin(idea.files, 5000)
         idea.perform(6)
         io.unreadableDirs = { it == sessionDir }
+        io.failRenameTo = { it.name.endsWith(".del") } // and its folder can't be removed either
         val committed = tx.commit(idea.take) // must not throw: the replacement is in
         assertEquals(6, committed.seq)
         assertTrue(h.housekeepingPending())
         assertFalse(pendingOf(idea).exists())
-        assertTrue(runCatching { h.generations() }.exceptionOrNull() is IOException) // can't read: never "none"
+        // History needs no listing: five, the oldest displaced at the commit, even while the folder can't be read.
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq })
+        assertTrue(File(sessionDir, "g000001").isDirectory) // kept on disk for now
         assertTrue(runCatching { tx.abandon() }.exceptionOrNull() is IllegalStateException) // it's committed
         io.unreadableDirs = null
+        io.failRenameTo = null
 
-        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq }) // five, the oldest given up
+        assertEquals(listOf(2, 3, 4, 5, 6), h.generations().map { it.seq })
         assertTrue(h.followsFrom(h.latest()!!, idea.take))
         for (n in 5 downTo 1) {
             undo(h, idea)
@@ -1291,5 +1295,114 @@ class RecordingHistoryTest {
         next.clearExpired(true)
         assertTrue(next.interrupted().isEmpty())
         idea.assertIsPerformance(15)
+    }
+
+    // ---------------------------------------------------------------- storage-contract corrections (18 Dec, b730fa2 recheck)
+
+    /** B: Undo straight from commit()'s handle, with no listing in between, never brings back the displaced generation. */
+    @Test
+    fun aDisplacedGenerationNeverComesBackWhateverTheOrderOfCalls() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo()
+        val h = history(idea, io)
+        val first = record(h, idea, 1) // generation 1 = performance 0
+        for (n in 2..5) record(h, idea, n)
+        val sessionDir = File(rootOf(idea), "session-${h.sessionId}")
+        val tx = h.begin(idea.files, 5000)
+        idea.perform(6)
+        io.unreadableDirs = { it == sessionDir }
+        io.failRenameTo = { it.name.endsWith(".del") } // eviction can't remove generation 1's folder
+        val g6 = tx.commit(idea.take)
+        idea.cut = h.restore(g6, idea.files) // Undo at once with the returned handle
+        h.finishRestore(g6, idea.files)
+        idea.assertIsPerformance(5)
+        io.unreadableDirs = null
+        assertEquals(listOf(2, 3, 4, 5), h.generations().map { it.seq })
+        assertTrue(File(sessionDir, "g000001").isDirectory) // physically retained, logically gone
+        assertFalse(h.followsFrom(first, idea.take))
+        assertTrue(runCatching { h.restore(first, idea.files) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { h.discard(first) }.exceptionOrNull() is IllegalArgumentException)
+        for (n in 4 downTo 1) { undo(h, idea); idea.assertIsPerformance(n) }
+        assertNull(h.latest()) // four Undos after the sixth's: five in all, never six
+        idea.assertIsPerformance(1)
+        io.failRenameTo = null
+        record(h, idea, 9) // deferred clean-up done on the next commit
+        assertFalse(File(sessionDir, "g000001").exists())
+        assertEquals(listOf(7), h.generations().map { it.seq })
+        assertFalse(h.housekeepingPending())
+    }
+
+    @Test
+    fun theHistoryIsTheSameHoweverOftenItIsAskedFor() {
+        val idea = idea().apply { perform(0) }
+        val io = FlakyIo().apply { failRenameTo = { it.name.endsWith(".del") } }
+        val h = history(idea, io)
+        for (n in 1..8) record(h, idea, n)
+        repeat(3) { assertEquals(listOf(4, 5, 6, 7, 8), h.generations().map { it.seq }) }
+        undo(h, idea)
+        repeat(3) { assertEquals(listOf(4, 5, 6, 7), h.generations().map { it.seq }) }
+        // A new session (the app restarted) never inherits these folders as history.
+        val next = history(idea)
+        assertTrue(next.generations().isEmpty())
+    }
+
+    /** A: a preservation that moved generation 1 and then stopped is carried on, never taken as finished. */
+    @Test
+    fun aPreservationCutShortIsCarriedOnUntilEveryGenerationIsKept() {
+        for (stop in listOf("fail", "kill")) {
+            val idea = idea().apply { perform(1) }
+            val io = FlakyIo()
+            val a = history(idea, io)
+            record(a, idea, 2) // generation 1 = performance 1
+            record(a, idea, 3) // generation 2 = performance 2
+            io.killOnRenameTo = { it == idea.take }
+            runCatching { a.restore(a.latest()!!, idea.files) } // the Undo of generation 2 stops halfway
+            val marker = markerOf(idea, a.sessionId)
+            marker.writeText("restore ${a.sessionId} 1\n") // names generation 1
+
+            val io2 = FlakyIo()
+            if (stop == "fail") io2.failRenameTo = { it.name.endsWith("-g000002") } else io2.killOnRenameTo = { it.name.endsWith("-g000002") }
+            val first = history(idea, io2)
+            repeat(2) {
+                val e = runCatching { first.reconcile(idea.files) }.exceptionOrNull()
+                assertTrue("$stop: $e", e is IOException || e is Killed)
+                assertTrue(stop, marker.exists())
+                assertEquals(stop, 1, copiesOfPerformance(idea, 2))
+                if (stop == "fail") first.clearExpired(true) // expiry in between: the marked folder stays
+            }
+            assertTrue(stop, File(rootOf(idea), "session-${a.sessionId}/g000002").isDirectory)
+
+            val next = history(idea) // reopened
+            next.reconcile(idea.files)
+            assertFalse(stop, marker.exists())
+            next.clearExpired(true)
+            assertEquals(stop, 1, copiesOfPerformance(idea, 2))
+            assertEquals(stop, 1, copiesOfPerformance(idea, 1))
+            val undo = next.interrupted().single { holdsPerformance(it.dir, 2) }
+            idea.cut = next.restoreInterrupted(undo, idea.files)
+            next.finishInterrupted(undo, idea.files)
+            idea.assertIsPerformance(2)
+        }
+    }
+
+    @Test
+    fun aPreservationWhoseMarkerCantBeRewrittenChangesNothing() {
+        val idea = idea().apply { perform(1) }
+        val io = FlakyIo()
+        val a = history(idea, io)
+        record(a, idea, 2)
+        record(a, idea, 3)
+        io.killOnRenameTo = { it == idea.take }
+        runCatching { a.restore(a.latest()!!, idea.files) }
+        markerOf(idea, a.sessionId).writeText("restore zzz 2\n") // wrong session: preserve all
+        val io2 = FlakyIo().apply { failWriteNamed = "pending" }
+        val first = history(idea, io2)
+        assertTrue(runCatching { first.reconcile(idea.files) }.exceptionOrNull() is IOException)
+        assertEquals("restore zzz 2", markerOf(idea, a.sessionId).readText().trim()) // untouched
+        assertEquals(2, File(rootOf(idea), "session-${a.sessionId}").listFiles()!!.count { it.name.startsWith("g") })
+        val next = history(idea)
+        assertEquals(2, next.reconcile(idea.files).size)
+        next.clearExpired(true)
+        assertEquals(1, copiesOfPerformance(idea, 2))
     }
 }
