@@ -34,6 +34,7 @@ import com.riffley.app.data.IdeaStore
 import com.riffley.app.data.Tuning
 import com.riffley.app.data.decodeWav16
 import com.riffley.app.data.Lane
+import com.riffley.app.data.Scale
 import com.riffley.app.data.LiveHum
 import com.riffley.app.data.LivePitch
 import com.riffley.app.data.MAX_PARTS
@@ -1651,6 +1652,25 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
     }
 
+    /**
+     * The song key picked by hand in the Chords card. It goes in the chart, and every
+     * instrument track (bar the written bass) moves to it and follows it from here on,
+     * as the per-track key pickers that used to set it are gone.
+     */
+    override fun setSongKey(root: Int, scale: Scale) {
+        val chart = _state.value.chords.chart ?: return
+        if (chart.keyRoot == root && chart.scale == scale) return
+        if (scale == Scale.Chromatic) return
+        _state.update { it.copy(chords = it.chords.copy(chart = chart.copy(keyRoot = root, scale = scale))) }
+        saveChords()
+        val bass = _state.value.bassTrack
+        for (p in _state.value.parts) {
+            if (p.index == bass || p.settings.keyFromChords) continue
+            updateHum(p.index) { it.copy(keyFromChords = true) }
+        }
+        followSongKey()
+    }
+
     override fun deleteHum(part: Int) {
         val p = partState(part) ?: return
         if (recordingUnderWay() || stillSaving()) return
@@ -1898,7 +1918,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val h = p.settings
         val sound = h.sound
         val played = if (sound.canChord && h.chords) Chords.build(p.notes, h.keyRoot, h.scale, h.chordShape) else p.notes
-        if (live) {
+        if (live && sound.folder != null && sound !in loadedSounds) {
+            // The new sound's samples are still loading: swapping to it now would play the
+            // few zones loaded so far, pitched far from where they were recorded (rumble and
+            // wrong notes). Keep the old sound going and swap once it is complete (below).
+            notesDirty += part
+        } else if (live) {
             engine.queueNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
             // Set them once more after the stop, so the song's length fits the new notes exactly.
             notesDirty += part
@@ -2769,8 +2794,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             setPartNotes(existing, notes, "Undo bass", undoMeta)
             existing
         } else {
-            // New bass tracks start on Soft bass (no string rattle); any sound can be picked on the track.
-            addNotePart(Sound.SoftBass, notes, "Undo bass track", undoMeta)
+            // New bass tracks start on the original Bass; Bass, Soft, Upright or Synth can be picked on the track.
+            addNotePart(Sound.Bass, notes, "Undo bass track", undoMeta).also {
+                // A new bass starts centred and dry (the existing bass tracks keep their own settings).
+                if (it >= 0) changeEffects(_state.value.fx.with(Lane.Part(it), TrackFx.newBass()))
+            }
         }
         if (part < 0) {
             _state.update { it.copy(message = "There's no room for another track. Remove one to add the bass.") }

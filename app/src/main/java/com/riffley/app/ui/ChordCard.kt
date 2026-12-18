@@ -109,6 +109,29 @@ fun ChordCard(state: RecorderUiState, actions: RecorderActions) {
         val shownBars = if (state.songBars > 0) minOf(state.songBars, chart.barCount) else chart.barCount
         val bars = chart.bars().take(shownBars)
         val playingBar = if (state.transport == Transport.Playing) state.bar - 1 else -1
+        // The song's key lives with the guitar: instrument tracks that follow it are snapped to it.
+        Spacer(Modifier.height(Spacing.s))
+        Label("Key")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            NOTE_NAMES.forEachIndexed { i, name ->
+                FilterChip(
+                    selected = chart.keyRoot == i,
+                    onClick = { actions.setSongKey(i, chart.scale) },
+                    enabled = idle,
+                    label = { Text(name) },
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            for (scale in listOf(Scale.Major, Scale.Minor)) {
+                FilterChip(
+                    selected = chart.scale == scale,
+                    onClick = { actions.setSongKey(chart.keyRoot, scale) },
+                    enabled = idle,
+                    label = { Text(scale.label) },
+                )
+            }
+        }
         Spacer(Modifier.height(Spacing.s))
         for ((row, group) in bars.chunked(4).withIndex()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
