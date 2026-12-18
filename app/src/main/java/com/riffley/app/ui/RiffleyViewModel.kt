@@ -2296,7 +2296,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     pendingTakes = pendingTakes.settled(track)
                     refreshUndoLabel()
                 },
-                persist = { f, _ ->
+                persist = { f, plan ->
                     if (plan.resetCut) Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
                 },
                 persistFailMessage = "The take is saved, but its cut couldn't be reset. Is the phone's storage full?",
