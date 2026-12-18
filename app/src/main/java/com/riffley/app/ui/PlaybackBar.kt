@@ -8,10 +8,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface as DialogSurface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -26,6 +28,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Lane
 import com.riffley.app.ui.theme.*
@@ -46,6 +49,9 @@ internal fun PlaybackBar(
     val active = state.capturing
     val playing = state.transport == Transport.Playing
     val idle = state.transport == Transport.Idle && !active && !state.exporting
+    // The contract exposes one callback. Only actual Undo labels are safe to
+    // abbreviate to "Undo" or invoke directly from the transport.
+    val reviewLabel = state.undoLabel?.takeUnless { it == "Undo" || it.startsWith("Undo ") }
     val armed = state.armed
     val destination = when (armed) {
         null -> "Nothing armed"
@@ -87,7 +93,7 @@ internal fun PlaybackBar(
                     }
                     state.exporting -> Status("Mixing…", TextDim)
                     state.take.hasAudio && armed == Lane.Guitar -> GuitarStart(state, actions)
-                    state.undoLabel != null -> Status(state.undoLabel, TextDim)
+                    state.undoLabel != null && reviewLabel == null -> Status(state.undoLabel, TextDim)
                 }
             }
             Text(if (bar > 0) "Bar $bar" else "", fontSize = FontSizes.small, color = TextDim)
@@ -115,7 +121,9 @@ internal fun PlaybackBar(
             ) {
                 if (active) StopMark() else Box(Modifier.size(22.dp).background(Background, CircleShape))
             }
-            TransportKey(
+            if (reviewLabel != null) {
+                RecoveryKey(reviewLabel, idle, short, onConfirm = actions::undo)
+            } else TransportKey(
                 // The guitar mode or selection can occupy the status line. Keep the
                 // edit visible here, with the complete action exposed to TalkBack.
                 if (idle && !short && (selected != null || (state.take.hasAudio && armed == Lane.Guitar)))
@@ -133,6 +141,42 @@ internal fun PlaybackBar(
                         quadraticTo(size.width * .9f, size.height * .46f, size.width * .9f, size.height * .84f)
                     }
                     drawPath(arrow, Cream, style = androidx.compose.ui.graphics.drawscope.Stroke(2.6.dp.toPx()))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.RecoveryKey(label: String, idle: Boolean, short: Boolean, onConfirm: () -> Unit) {
+    // A different idea, action or transport state must dismiss any pending choice.
+    var reviewing by remember(label, idle) { mutableStateOf(false) }
+    TransportKey(
+        "Review", spoken = "Review recovery action", enabled = idle, short = short,
+        onClick = { reviewing = true },
+    ) {
+        Icon(Icons.Default.Warning, null, Modifier.size(26.dp), tint = Accent)
+    }
+    if (idle && reviewing) {
+        Dialog(onDismissRequest = { reviewing = false }) {
+            DialogSurface(shape = RiffleyShapes.card, color = Surface, contentColor = Cream) {
+                // Scroll the whole prompt, including the buttons, on short displays.
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Spacing.xl),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    Text("Review recovery action", fontWeight = FontWeight.Bold)
+                    if (label == "Keep current, set old copies aside") {
+                        Text("Your current recordings will stay in place. Old copies will be set aside " +
+                            "on this phone. You’ll lose the Undo steps that rely on them.")
+                    }
+                    TextButton(
+                        onClick = { reviewing = false; onConfirm() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(label, textAlign = TextAlign.Center) }
+                    TextButton(onClick = { reviewing = false }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cancel")
+                    }
                 }
             }
         }

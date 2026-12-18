@@ -174,6 +174,14 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
 
 private enum class Panel { Timing, Click, Gain }
 
+// A bar number is valid only on the grid where it was picked. Key the
+// saveable state itself so restoring the screen also respects that grid.
+@Composable
+private fun rememberBarEndpoint(state: RecorderUiState) =
+    key(state.take.seconds, state.settings.bpm, state.settings.beatsPerBar) {
+        rememberSaveable { mutableIntStateOf(0) }
+    }
+
 @Composable
 private fun ArrangementScreen(
     state: RecorderUiState,
@@ -192,8 +200,8 @@ private fun ArrangementScreen(
     var chords by rememberSaveable { mutableStateOf(false) }
     var openPart by rememberSaveable { mutableIntStateOf(-1) }
     var focusPart by remember { mutableIntStateOf(-1) }
-    var pickFrom by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
-    var pickTo by rememberSaveable(take.seconds) { mutableIntStateOf(0) }
+    var pickFrom by rememberBarEndpoint(state)
+    var pickTo by rememberBarEndpoint(state)
     val picked = if (pickFrom > 0) minOf(pickFrom, pickTo)..maxOf(pickFrom, pickTo) else null
     val pick: (IntRange?) -> Unit = { pickFrom = it?.first ?: 0; pickTo = it?.last ?: 0 }
     val toggle: (Panel) -> Unit = { panel = if (it == panel) null else it }
