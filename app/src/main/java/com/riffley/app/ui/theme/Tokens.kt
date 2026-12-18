@@ -99,6 +99,6 @@ object FontSizes {
  */
 object RiffleyFonts {
     val body: FontFamily = FontFamily.Default
-    val display: FontFamily = FontFamily.Serif
-    val numbers = FontFamily.Monospace
+    val display: FontFamily = FontFamily.SansSerif
+    val numbers = FontFamily.SansSerif
 }
