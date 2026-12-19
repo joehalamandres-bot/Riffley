@@ -2315,6 +2315,115 @@ static void testJoinRefusesAStartFarBeforeTheTakesEnd() {
     fs::remove_all(dir);
 }
 
+
+// R01-B: audio the player cut away stays in the file but never comes back when a continuation starts later than
+// the cut. The old take's hidden stretch is distinctive and non-silent, so any of it surviving is seen.
+static void testCutAwayAudioNeverReturnsInAContinuation() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_r01_hidden";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "take.wav").string();
+    // The brief's example at 48 kHz: four bars at 100 BPM = 9.6 s = 460800 frames cut; the file runs on to 11 s.
+    const int64_t cut = 460800, fileLen = 528000, startAt120 = 10 * kRate;  // continuing at 10 s (bar 6 at 120 BPM)
+    std::vector<float> old(static_cast<size_t>(fileLen));
+    for (size_t i = 0; i < old.size(); ++i) old[i] = 0.2f + 0.5f * static_cast<float>((i % 997)) / 997.0f;  // never 0
+    CHECK(writeWavMono(path, old, kRate));
+    const std::vector<float> added(48000, 0.9f);
+    std::vector<float> joined;
+    // A manual cut and an automatic one differ only in where `keepUntil` is; both promise exactly what was shown.
+    for (int64_t keepUntil : {cut, cut - 9600}) {
+        const int64_t start = (keepUntil == cut) ? startAt120 : startAt120 - 7;
+        CHECK(joinTake(path, kRate, start, added, joined, keepUntil));
+        CHECK(static_cast<int64_t>(joined.size()) == start + 48000);
+        CHECK(std::equal(old.begin(), old.begin() + keepUntil, joined.begin()));     // what was shown: bit for bit
+        for (int64_t i = keepUntil; i < start; ++i) CHECK(joined[static_cast<size_t>(i)] == 0.0f);  // the gap: silence
+        CHECK(joined[static_cast<size_t>(start)] == 0.9f);
+    }
+    // The cut and the start on the same frame (the usual case): replaced as before, nothing between.
+    CHECK(joinTake(path, kRate, cut, added, joined, cut));
+    CHECK(static_cast<int64_t>(joined.size()) == cut + 48000 && joined[static_cast<size_t>(cut)] == 0.9f);
+    // No cut at all and the next bar starts after the end of the file: the gap is silence, as before.
+    CHECK(joinTake(path, kRate, fileLen + 100, added, joined, fileLen));
+    for (int64_t i = fileLen; i < fileLen + 100; ++i) CHECK(joined[static_cast<size_t>(i)] == 0.0f);
+    CHECK(std::equal(old.begin(), old.end(), joined.begin()));
+    // The original file is untouched (Undo restores it from there).
+    std::vector<float> again;
+    CHECK(readWavMono(path, kRate, again) && again == old);
+    fs::remove_all(dir);
+}
+
+// Overlap: a bar line a little before the end of the shown take keeps the old audio under the new bars, summed.
+// No clipping, limiting or other processing is applied: the sum is what is stored (the engine's output limiter
+// is what protects the speakers, as for every mix).
+static void testOverlapSumsAreExactAndUnprocessed() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_r01_overlap";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "take.wav").string();
+    std::vector<float> joined;
+    auto tailOf = [&](float v, int64_t len) { std::vector<float> t(static_cast<size_t>(len), 0.0f); for (int64_t i = 0; i < len; ++i) t[static_cast<size_t>(i)] = v; return t; };
+
+    {   // Same polarity: 0.5 + 0.25 = 0.75 exactly; and a loud pair adds past full scale without being clipped here.
+        std::vector<float> old(2000, 0.1f);
+        for (int i = 1900; i < 2000; ++i) old[static_cast<size_t>(i)] = 0.5f;
+        CHECK(writeWavMono(path, old, kRate));
+        CHECK(joinTake(path, kRate, 1900, tailOf(0.25f, 500), joined, 2000));
+        for (int i = 1900; i < 2000; ++i) CHECK(joined[static_cast<size_t>(i)] == 0.75f);
+        CHECK(joined[2000] == 0.25f && joined.size() == 2400);
+        for (int i = 1900; i < 2000; ++i) old[static_cast<size_t>(i)] = 0.9f;
+        CHECK(writeWavMono(path, old, kRate));
+        CHECK(joinTake(path, kRate, 1900, tailOf(0.8f, 500), joined, 2000));
+        // The WAV is float: 1.7 is not clipped on the way in (peak 1.7 in the overlap).
+        float peak = 0.0f;
+        for (float v : joined) peak = std::max(peak, std::fabs(v));
+        CHECK(std::fabs(peak - 1.7f) < 1e-6f);
+        std::vector<float> back;
+        CHECK(writeWavMono(path, joined, kRate) && readWavMono(path, kRate, back) && back == joined);
+    }
+    {   // Opposite polarity: the overlap cancels exactly to zero, frame for frame, and nothing else changes.
+        std::vector<float> old(2000, 0.1f);
+        for (int i = 1900; i < 2000; ++i) old[static_cast<size_t>(i)] = 0.5f;
+        CHECK(writeWavMono(path, old, kRate));
+        CHECK(joinTake(path, kRate, 1900, tailOf(-0.5f, 500), joined, 2000));
+        for (int i = 1900; i < 2000; ++i) CHECK(joined[static_cast<size_t>(i)] == 0.0f);
+        CHECK(std::equal(old.begin(), old.begin() + 1900, joined.begin()));
+        CHECK(joined[2000] == -0.5f);
+        // Partial cancellation: 0.5 + (-0.25).
+        CHECK(joinTake(path, kRate, 1900, tailOf(-0.25f, 500), joined, 2000));
+        for (int i = 1900; i < 2000; ++i) CHECK(joined[static_cast<size_t>(i)] == 0.25f);
+    }
+    {   // Repeated overlaps: each continuation overlaps the end of the take before it; earlier sums are never touched again.
+        std::vector<float> take(1000, 0.2f);
+        std::vector<std::vector<float>> sums;
+        for (int round = 0; round < 4; ++round) {
+            CHECK(writeWavMono(path, take, kRate));
+            const int64_t end = static_cast<int64_t>(take.size());
+            CHECK(joinTake(path, kRate, end - 40, tailOf(0.1f, 600), joined, end));  // 40 frames of overlap each time
+            CHECK(std::equal(take.begin(), take.begin() + (end - 40), joined.begin()));  // all earlier audio bit for bit
+            CHECK(static_cast<int64_t>(joined.size()) == end - 40 + 600);
+            for (int i = 0; i < 40; ++i) CHECK(joined[static_cast<size_t>(end - 40 + i)] == take[static_cast<size_t>(end - 40 + i)] + 0.1f);
+            take = joined;
+        }
+        // The first overlap's sum (0.2 + 0.1) is still there after three more continuations.
+        CHECK(take[960] == 0.2f + 0.1f);
+        CHECK(take.size() == 1000 + 4 * 560);
+    }
+    {   // The largest tolerance the grid can produce: 1% of the longest bar the app allows (7 beats at 40 BPM).
+        const int64_t barFrames = 7 * 60 * kRate / 40;       // 504000
+        const int64_t tolerance = barFrames / 100;           // 5040
+        CHECK(tolerance < kMaxJoinOverlapFrames);
+        std::vector<float> old(static_cast<size_t>(2 * barFrames + tolerance), 0.3f);
+        CHECK(writeWavMono(path, old, kRate));
+        CHECK(joinTake(path, kRate, 2 * barFrames, tailOf(-0.3f, 1000), joined, 2 * barFrames + tolerance));
+        for (int64_t i = 0; i < 1000; ++i) CHECK(joined[static_cast<size_t>(2 * barFrames + i)] == 0.0f);        // cancelled
+        for (int64_t i = 1000; i < tolerance; ++i) CHECK(joined[static_cast<size_t>(2 * barFrames + i)] == 0.3f);  // old kept
+        CHECK(static_cast<int64_t>(joined.size()) == 2 * barFrames + tolerance);
+    }
+    fs::remove_all(dir);
+}
+
 int main() {
     gFailures += runChordTests();
     testPlaybackFromASpotMidSong();
@@ -2347,6 +2456,8 @@ int main() {
     testFixedLengthContinuationKeepsEveryFrame();
     testJoinKeepsAudioPastASlightlyEarlyBarLine();
     testJoinRefusesAStartFarBeforeTheTakesEnd();
+    testCutAwayAudioNeverReturnsInAContinuation();
+    testOverlapSumsAreExactAndUnprocessed();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
     testGuitarThatCreptInIsRemoved();

@@ -27,7 +27,9 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
 // bar, never by a changed grid), the old audio from startFrame to keepUntil is
 // kept and the new bars are laid over it. A startFrame more than
 // kMaxJoinOverlapFrames short of keepUntil is refused (false, `joined`
-// untouched) instead of cutting performance away.
+// untouched) instead of cutting performance away. A startFrame later than
+// keepUntil leaves silence from keepUntil to startFrame: audio the player cut
+// away (it stays in the file) never comes back into the take.
 constexpr int64_t kMaxJoinOverlapFrames = 12000;  // 0.25 s at 48 kHz: well past 1% of a bar at 40 BPM in 4/4
 bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
               const std::vector<float>& added, std::vector<float>& joined, int64_t keepUntil = 0);

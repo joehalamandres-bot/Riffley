@@ -66,6 +66,12 @@ data class ChordChart(
     val edited: Boolean = false,
     /** The player said the whole chart is right, so every beat (not only the ones they changed) teaches the detector. */
     val confirmed: Boolean = false,
+    /**
+     * The tempo the chart's beats were laid out at (0 = saved before this was kept). Beats are counted, not timed,
+     * so a chart fixed by hand does not follow a tempo change: this says when its beats no longer line up with the
+     * take (see [ChordContinuation]).
+     */
+    val bpm: Int = 0,
 ) {
     val totalBeats: Int get() = spans.lastOrNull()?.endBeat ?: 0
     val barCount: Int get() = (totalBeats + beatsPerBar - 1) / beatsPerBar
@@ -185,7 +191,7 @@ data class ChordChart(
             return out
         }
 
-        fun fromDetected(d: DetectedChords, beatsPerBar: Int): ChordChart {
+        fun fromDetected(d: DetectedChords, beatsPerBar: Int, bpm: Int = 0): ChordChart {
             val bpb = beatsPerBar.coerceAtLeast(1)
             // A lone odd beat inside a bar is almost always a strum smear: give it
             // to its neighbour so the chart reads like a chart.
@@ -193,7 +199,27 @@ data class ChordChart(
             for (i in 1 until beats.size - 1) {
                 if (beats[i] != beats[i - 1] && beats[i] != beats[i + 1] && i % bpb != 0) beats[i] = beats[i - 1]
             }
-            return ChordChart(bpb, spansFrom(beats, bpb), d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major)
+            return ChordChart(bpb, spansFrom(beats, bpb), d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major, bpm = bpm)
+        }
+
+        /**
+         * A chart fixed by hand, with the chords [found] for a take that bars were added to. Every beat the old chart
+         * has keeps its chord (the player's, and the detector's where they didn't change it); the new bars come from
+         * the detector, in the same meter. Nothing the old chart holds is dropped, however short [found] is. Null if
+         * the meters differ: the beats can't be matched (see [ChordContinuation.refusal], which stops that before
+         * recording starts).
+         */
+        fun continued(old: ChordChart, found: ChordChart): ChordChart? {
+            if (old.beatsPerBar != found.beatsPerBar) return null
+            val oldBeats = old.chordPerBeat()
+            val foundBeats = found.chordPerBeat()
+            val merged = List(maxOf(oldBeats.size, foundBeats.size)) { i -> if (i < oldBeats.size) oldBeats[i] else foundBeats[i] }
+            val forced = old.spans.map { it.startBeat }.toSet()
+            // New bars come from the detector, so the chart is no longer all confirmed.
+            return old.copy(
+                beatsPerBar = found.beatsPerBar, spans = spansFrom(merged, found.beatsPerBar, forced), confirmed = false,
+                bpm = if (found.bpm > 0) found.bpm else old.bpm,
+            )
         }
 
         /**
@@ -222,7 +248,7 @@ data class ChordChart(
 
         fun encode(c: ChordChart): String = buildString {
             append("riffley-chords 1\n")
-            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0} ${if (c.confirmed) 1 else 0}\n")
+            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0} ${if (c.confirmed) 1 else 0} ${c.bpm}\n")
             for (s in c.spans) {
                 val ch = s.chord
                 append("${s.startBeat} ${s.beats} ${ch?.root ?: -1} ${ch?.quality?.code ?: 0} ${ch?.bass ?: -1}\n")
@@ -246,6 +272,7 @@ data class ChordChart(
                 scale = Scale.entries.firstOrNull { it.name == h[2] } ?: Scale.Major,
                 edited = h[3] == "1",
                 confirmed = h.getOrNull(4) == "1",
+                bpm = h.getOrNull(5)?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             )
         }
     }

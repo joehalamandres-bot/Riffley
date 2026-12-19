@@ -150,6 +150,11 @@ bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
     const int64_t tailFrom = std::min(startFrame, oldEnd);
     const int64_t tailTo = std::max(tailFrom, promised);
     const std::vector<float> tail(take.begin() + tailFrom, take.begin() + tailTo);
+    // Past the end of what was shown (a cut), the file may still hold the audio the player cut away. A start later
+    // than the cut must not bring it back: that stretch is silence, however long the gap.
+    if (keepUntil > 0) {
+        for (int64_t i = promised; i < std::min(startFrame, oldEnd); ++i) take[static_cast<size_t>(i)] = 0.0f;
+    }
     take.resize(static_cast<size_t>(startFrame), 0.0f);  // cut, or padded with silence to the bar
     take.insert(take.end(), added.begin(), added.end());
     if (take.size() < static_cast<size_t>(startFrame) + tail.size()) take.resize(static_cast<size_t>(startFrame) + tail.size(), 0.0f);
