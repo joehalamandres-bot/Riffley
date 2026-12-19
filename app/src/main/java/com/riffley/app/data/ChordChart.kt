@@ -203,18 +203,20 @@ data class ChordChart(
         }
 
         /**
-         * A chart fixed by hand, with the chords [found] for a take that bars were added to. Every beat the old chart
-         * has keeps its chord (the player's, and the detector's where they didn't change it); the new bars come from
-         * the detector, in the same meter. Nothing the old chart holds is dropped, however short [found] is. Null if
-         * the meters differ: the beats can't be matched (see [ChordContinuation.refusal], which stops that before
-         * recording starts).
+         * A chart fixed by hand ([old]) after bars were added to its take: the take's first [keepBars] bars stayed, so
+         * their beats keep the chart's chords and splits (the player's, and the detector's where they didn't change
+         * them); every beat after them was recorded anew, so it takes what the detector [found] there, never the old
+         * chart's chords for a tail the cut had hidden, nor empty bars added to fill the length. Null if the meters
+         * differ: the beats can't be matched (see [ChordContinuation.refusal], which stops that before recording).
          */
-        fun continued(old: ChordChart, found: ChordChart): ChordChart? {
+        fun continued(old: ChordChart, keepBars: Int, found: ChordChart): ChordChart? {
             if (old.beatsPerBar != found.beatsPerBar) return null
+            val keep = (keepBars * found.beatsPerBar).coerceAtLeast(0)
             val oldBeats = old.chordPerBeat()
             val foundBeats = found.chordPerBeat()
-            val merged = List(maxOf(oldBeats.size, foundBeats.size)) { i -> if (i < oldBeats.size) oldBeats[i] else foundBeats[i] }
-            val forced = old.spans.map { it.startBeat }.toSet()
+            val kept = minOf(keep, oldBeats.size)
+            val merged = List(maxOf(kept, foundBeats.size)) { i -> if (i < kept) oldBeats[i] else foundBeats.getOrNull(i) }
+            val forced = old.spans.map { it.startBeat }.filter { it < kept }.toSet() + found.spans.map { it.startBeat }.filter { it >= kept }
             // New bars come from the detector, so the chart is no longer all confirmed.
             return old.copy(
                 beatsPerBar = found.beatsPerBar, spans = spansFrom(merged, found.beatsPerBar, forced), confirmed = false,

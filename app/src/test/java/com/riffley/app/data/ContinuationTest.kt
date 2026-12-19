@@ -122,6 +122,12 @@ class ContinuationTest {
         return ChordChart.fromDetected(DetectedChords(beats, 0, false), bpb, bpm).setChord(bars - 2, F) // a hand change in bar bars-1
     }
 
+    /** The detector's own version of [editedChart]: what it found before the player's change. */
+    private fun heard(bars: Int, bpm: Int, bpb: Int = 4): ChordChart {
+        val beats = List(bars * bpb) { i -> listOf(C, G, Am, F)[(i / bpb) % 4] }
+        return ChordChart.fromDetected(DetectedChords(beats, 0, false), bpb, bpm)
+    }
+
     @Test
     fun sixteenBarsAt120ThenSixtyIsRefusedBeforeRecordingStarts() {
         val chart = editedChart(16, 120)
@@ -129,38 +135,50 @@ class ContinuationTest {
         // The song is now at 60 BPM: the take is 8 bars on the new grid; the chart's 64 beats no longer line up with it.
         val keptBars = TakeGrid.barsCovering(TakeGrid.barLine(16, TakeGrid.barFrames(4, 120, rate)), TakeGrid.barFrames(4, 60, rate))
         assertEquals(8, keptBars)
-        assertEquals(ChordContinuation.REFUSAL, ChordContinuation.refusal(chart, 60, 4, keptBars))
+        val tempo = ChordContinuation.refusal(chart, heard(16, 120), 60, 4, keptBars)!!
+        assertTrue(tempo, tempo.contains("120 BPM") && tempo.contains("60 BPM"))
         // Same tempo, same meter: fine.
-        assertNull(ChordContinuation.refusal(chart, 120, 4, 16))
-        // Another meter: refused.
-        assertEquals(ChordContinuation.REFUSAL, ChordContinuation.refusal(chart, 120, 3, 21))
+        assertNull(ChordContinuation.refusal(chart, heard(16, 120), 120, 4, 16))
+        // Another meter: refused, and the message says it is the time signature.
+        val meter = ChordContinuation.refusal(chart, heard(16, 120), 120, 3, 21)!!
+        assertTrue(meter, meter.contains("4/4") && meter.contains("3/4") && !meter.contains("BPM"))
         // A chart that was never fixed by hand is simply listened for again: never a reason to refuse.
-        assertNull(ChordContinuation.refusal(chart.copy(edited = false), 60, 3, 8))
-        assertNull(ChordContinuation.refusal(null, 60, 3, 8))
+        assertNull(ChordContinuation.refusal(chart.copy(edited = false), null, 60, 3, 8))
+        assertNull(ChordContinuation.refusal(null, null, 60, 3, 8))
     }
 
     @Test
-    fun aCutTakeWithALongerEditedChartCanStillBeContinued() {
-        val chart = editedChart(8, 100)
-        assertNull(ChordContinuation.refusal(chart, 100, 4, 4)) // continuing from a cut at bar 4: the chart covers the bars that stay
-        assertEquals(ChordContinuation.REFUSAL, ChordContinuation.refusal(chart, 100, 4, 9)) // but not a take longer than it
+    fun aCutTakeCanBeContinuedOnlyIfNoChordAfterTheCutWasChangedByHand() {
+        // editedChart's hand change is in bar 7: after a cut at bar 4, the new bars would record over it.
+        val tail = ChordContinuation.refusal(editedChart(8, 100), heard(8, 100), 100, 4, 4)!!
+        assertTrue(tail, tail.contains("bar 7") && tail.contains("after the cut") && !tail.contains("BPM"))
+        // Changed only in bar 2 (kept): fine, the bars after the cut were the detector's.
+        val early = heard(8, 100).setChord(1, F)
+        assertNull(ChordContinuation.refusal(early, heard(8, 100), 100, 4, 4))
+        // A take longer than the chart: the bars it doesn't cover have no chords of the player's to lose.
+        assertNull(ChordContinuation.refusal(early, heard(8, 100), 100, 4, 9))
+        // What the detector heard isn't known: whether the tail was changed can't be told, so it is refused.
+        val unknown = ChordContinuation.refusal(early, null, 100, 4, 4)!!
+        assertTrue(unknown, unknown.contains("can't tell") && unknown.contains("bars 5–8"))
     }
 
     @Test
-    fun aChartSavedBeforeTheTempoWasKeptIsTrustedOnlyWhenItCoversExactlyTheBarsThatStay() {
+    fun aChartSavedBeforeTheTempoWasKeptIsNeverTrustedEvenWithMatchingBars() {
         val legacy = editedChart(8, 0)
         assertEquals(0, legacy.bpm)
-        assertNull(ChordContinuation.refusal(legacy, 90, 4, 8))
-        assertEquals(ChordContinuation.REFUSAL, ChordContinuation.refusal(legacy, 90, 4, 16))
-        assertEquals(ChordContinuation.REFUSAL, ChordContinuation.refusal(legacy, 90, 4, 4))
+        // Eight bars against an eight-bar take proves nothing: it may have been fixed at another tempo.
+        for (kept in listOf(4, 8, 16)) {
+            val m = ChordContinuation.refusal(legacy, heard(8, 0), 90, 4, kept)!!
+            assertTrue(m, m.contains("earlier version") && m.contains("Listen again"))
+        }
     }
 
     @Test
-    fun theProductionMergeKeepsEveryOldBeatEvenWhenTheNewDetectionIsShorter() {
+    fun theProductionMergeKeepsEveryKeptBeatEvenWhenTheNewDetectionIsShorter() {
         val old = editedChart(16, 120)
-        // Sixty BPM, four bars appended: the detector sees 48 beats of the new grid, fewer than the chart's 64.
-        val found = ChordChart.fromDetected(DetectedChords(List(48) { G }, 0, false), 4, 60)
-        val merged = ChordChart.continued(old, found)!!
+        // The detector came back with fewer beats than the bars that stayed (48 of 64).
+        val found = ChordChart.fromDetected(DetectedChords(List(48) { G }, 0, false), 4, 120)
+        val merged = ChordChart.continued(old, 16, found)!!
         assertEquals(old.chordPerBeat(), merged.chordPerBeat().take(64))
         assertEquals(64, merged.totalBeats)
         assertTrue(merged.edited)
@@ -178,14 +196,14 @@ class ContinuationTest {
         val candidate = old.copy(spans = ChordChart.spansFrom(merged, 3, old.spans.map { it.startBeat }.toSet()), confirmed = false)
         assertEquals(36, candidate.totalBeats)   // 28 of the 64 fixed beats silently gone
         assertEquals(4, candidate.beatsPerBar)   // and spans built in 3/4 under a chart that still says 4/4
-        assertNull(ChordChart.continued(old, found)) // now: refused (meters differ), the fixed chart untouched
+        assertNull(ChordChart.continued(old, 16, found)) // now: refused (meters differ), the fixed chart untouched
     }
 
     @Test
     fun theProductionMergeTakesOnlyTheNewBarsFromTheDetectorAndKeepsFixedBars() {
         val old = editedChart(8, 90)
         val found = ChordChart.fromDetected(DetectedChords(List(12 * 4) { Am }, 0, false), 4, 90)
-        val merged = ChordChart.continued(old, found)!!
+        val merged = ChordChart.continued(old, 8, found)!!
         assertEquals(12, merged.barCount)
         assertEquals(old.chordPerBeat(), merged.chordPerBeat().take(32))
         assertEquals(List(16) { Am }, merged.chordPerBeat().drop(32))
@@ -198,9 +216,9 @@ class ContinuationTest {
     fun theMergeNeverMixesMeters() {
         val old = editedChart(4, 90, bpb = 4)
         val threeFour = ChordChart.fromDetected(DetectedChords(List(18) { G }, 0, false), 3, 90)
-        assertNull(ChordChart.continued(old, threeFour))
+        assertNull(ChordChart.continued(old, 4, threeFour))
         // When the meters agree the result carries that meter, whatever the old chart said about itself.
-        val merged = ChordChart.continued(old, ChordChart.fromDetected(DetectedChords(List(24) { G }, 0, false), 4, 90))!!
+        val merged = ChordChart.continued(old, 4, ChordChart.fromDetected(DetectedChords(List(24) { G }, 0, false), 4, 90))!!
         assertEquals(4, merged.beatsPerBar)
         assertTrue(merged.spans.all { it.startBeat / 4 == (it.endBeat - 1) / 4 }) // no span crosses a bar line
     }

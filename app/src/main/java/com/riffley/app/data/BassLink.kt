@@ -18,32 +18,42 @@ data class ChordMeta(
     val written: List<PlayedNote> = emptyList(),
     /** [HumSettings.partId] of the bass track; 0 = none (or saved before ids existed). */
     val bassPartId: Long = 0L,
+    /**
+     * Only ever on disk, while an Undo is putting the bass track's notes back (see [BassContinuation.persist]): the
+     * notes the track played before, which still count as the written bass until the track's notes are saved. Read
+     * back, [BassLink.settle] turns it into an ordinary memory. Saved as lines with a leading "u", which versions
+     * before it skip.
+     */
+    val pendingWritten: List<PlayedNote> = emptyList(),
 ) {
     /** Without a bass track. */
-    fun unlinked() = copy(bassPart = -1, bassPartId = 0L, written = emptyList())
+    fun unlinked() = copy(bassPart = -1, bassPartId = 0L, written = emptyList(), pendingWritten = emptyList())
 
     companion object {
         fun encode(m: ChordMeta): String =
             "${m.bassPart} ${m.style.name} ${m.detectedAt} ${m.bassPartId}\n" +
-                m.written.joinToString("\n") { "${it.start} ${it.end} ${it.midi}" }
+                (m.written.map { "${it.start} ${it.end} ${it.midi}" } + m.pendingWritten.map { "u ${it.start} ${it.end} ${it.midi}" })
+                    .joinToString("\n")
+
+        private fun note(p: List<String>): PlayedNote? {
+            val start = p[0].toDoubleOrNull() ?: return null
+            val end = p[1].toDoubleOrNull() ?: return null
+            val midi = p[2].toIntOrNull() ?: return null
+            return PlayedNote(start, end, midi)
+        }
 
         fun decode(text: String): ChordMeta {
             val lines = text.lines()
             val head = lines.firstOrNull()?.split(" ") ?: return ChordMeta()
-            val notes = lines.drop(1).mapNotNull { l ->
-                val p = l.split(" ")
-                if (p.size != 3) null else PlayedNote(
-                    p[0].toDoubleOrNull() ?: return@mapNotNull null,
-                    p[1].toDoubleOrNull() ?: return@mapNotNull null,
-                    p[2].toIntOrNull() ?: return@mapNotNull null,
-                )
-            }
+            val notes = lines.drop(1).mapNotNull { l -> l.split(" ").takeIf { it.size == 3 }?.let(::note) }
+            val pending = lines.drop(1).mapNotNull { l -> l.split(" ").takeIf { it.size == 4 && it[0] == "u" }?.let { note(it.drop(1)) } }
             return ChordMeta(
                 bassPart = head.getOrNull(0)?.toIntOrNull() ?: -1,
                 style = BassStyle.entries.firstOrNull { it.name == head.getOrNull(1) } ?: BassStyle.RootFifth,
                 detectedAt = head.getOrNull(2)?.toLongOrNull() ?: 0L,
                 written = notes,
                 bassPartId = head.getOrNull(3)?.toLongOrNull() ?: 0L,
+                pendingWritten = pending,
             )
         }
     }
@@ -72,6 +82,19 @@ object BassLink {
         val i = bassTrack(meta, parts)
         if (i < 0 || meta.written.isEmpty()) return false
         return parts.first { it.index == i }.notes == meta.written
+    }
+
+    /**
+     * A memory read back while an Undo was putting the bass back ([ChordMeta.pendingWritten] set: the app closed, or a
+     * write failed, between its steps): whichever of the two the bass track plays is the written bass, so the link
+     * holds either way. Notes are never written here; only the memory is made ordinary again.
+     */
+    fun settle(meta: ChordMeta, parts: List<PartIdentity>): ChordMeta {
+        if (meta.pendingWritten.isEmpty()) return meta
+        val i = bassTrack(meta, parts)
+        val plays = parts.firstOrNull { it.index == i }?.notes
+        val written = if (i >= 0 && plays == meta.pendingWritten && plays != meta.written) meta.pendingWritten else meta.written
+        return meta.copy(written = written, pendingWritten = emptyList())
     }
 
     /**

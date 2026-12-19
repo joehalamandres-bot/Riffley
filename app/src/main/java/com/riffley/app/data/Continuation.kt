@@ -40,37 +40,128 @@ object GridLock {
     fun locked(transportBusy: Boolean, guitarFinishing: Boolean): Boolean = transportBusy || guitarFinishing
 }
 
-object ChordContinuation {
-    const val REFUSAL =
-        "Your chord changes were made for a different tempo or time signature than this song has now, " +
-            "so new bars can't be added without moving them. Change it back to add bars, " +
-            "or tap Find chords first (Undo brings your changes back)."
+/** How a chord chart's grid compares with the song's. Chart beats are counted, not timed, so a grid change moves them. */
+enum class ChartGridFit {
+    Matches,
+    /** Laid out in another time signature: a bar of the chart is not a bar of the take. */
+    MeterDiffers,
+    /** Laid out at another tempo: beat N of the chart is no longer beat N of the take. */
+    TempoDiffers,
+    /** Saved before charts kept their tempo: whether it still lines up with the take can't be known. */
+    TempoUnknown,
+}
+
+object ChartGrid {
+    fun fit(chart: ChordChart, bpm: Int, beatsPerBar: Int): ChartGridFit = when {
+        chart.beatsPerBar != beatsPerBar -> ChartGridFit.MeterDiffers
+        chart.bpm <= 0 -> ChartGridFit.TempoUnknown
+        chart.bpm != bpm -> ChartGridFit.TempoDiffers
+        else -> ChartGridFit.Matches
+    }
+
+    /** The time signature as the screen names it. */
+    fun meterName(beatsPerBar: Int): String = when (beatsPerBar) {
+        6 -> "6/8"
+        7 -> "7/8"
+        else -> "$beatsPerBar/4"
+    }
 
     /**
-     * Null if bars can be added to a take of [keptBars] bars (under the tempo [bpm] and [beatsPerBar]) without
-     * putting a chart fixed by hand out of line with the music; otherwise [REFUSAL], to be shown before recording
-     * starts. A chart that wasn't fixed by hand is simply listened for again, so it never blocks.
-     *
-     * A chart knows its meter and, once saved by this version, the tempo it was laid out at: both must be the
-     * song's now, and it must cover the bars that stay. A chart from before the tempo was kept can only be trusted
-     * when it covers exactly the bars that stay.
+     * Why a chart fixed by hand can't be [what] ("add bars", "repeat or delete bars") on the song's grid now, or
+     * null when its grid is the song's. Tempo and time signature are named apart; neither is ever changed for it.
      */
-    fun refusal(chart: ChordChart?, bpm: Int, beatsPerBar: Int, keptBars: Int): String? {
+    fun conflict(chart: ChordChart, bpm: Int, beatsPerBar: Int, what: String): String? = when (fit(chart, bpm, beatsPerBar)) {
+        ChartGridFit.Matches -> null
+        ChartGridFit.MeterDiffers ->
+            "Your chord changes were made in ${meterName(chart.beatsPerBar)} and the song is now in ${meterName(beatsPerBar)}, " +
+                "so Riffley can't $what without moving them. Change the time signature back to ${meterName(chart.beatsPerBar)} " +
+                "to $what, or tap Listen again to hear the chords afresh."
+        ChartGridFit.TempoDiffers ->
+            "Your chord changes were made at ${chart.bpm} BPM and the song is now at $bpm BPM, so Riffley can't $what " +
+                "without moving them. Change the tempo back to ${chart.bpm} BPM to $what, or tap Listen again to hear the chords afresh."
+        ChartGridFit.TempoUnknown ->
+            "Your chord changes were saved by an earlier version, which didn't keep the tempo they were made at, so " +
+                "Riffley can't be sure they still line up with the take and won't $what. Tap Listen again to hear the chords afresh."
+    }
+}
+
+object ChordContinuation {
+    private const val ADD = "add bars"
+
+    /**
+     * Null if bars can be added to a take of [keptBars] bars (under the tempo [bpm] and [beatsPerBar]) while every
+     * chord fixed by hand stays where it is; otherwise what to show, before recording starts. A chart that wasn't
+     * fixed by hand is simply listened for again, so it never blocks.
+     *
+     * The fixed chart must be on the song's grid (see [ChartGrid]); a chart that doesn't know its tempo is never
+     * trusted, however many bars it has. Its bars after [keptBars] (a tail hidden by the cut, which the new bars
+     * record over) may only be replaced if none of them was changed by hand, judged against what the detector
+     * found ([detected]); when that can't be told, it is refused too.
+     */
+    fun refusal(chart: ChordChart?, detected: ChordChart?, bpm: Int, beatsPerBar: Int, keptBars: Int): String? {
         if (chart == null || !chart.edited) return null
-        if (chart.beatsPerBar != beatsPerBar) return REFUSAL
-        if (chart.bpm > 0) {
-            if (chart.bpm != bpm || chart.barCount < keptBars) return REFUSAL
-        } else if (chart.barCount != keptBars) {
-            return REFUSAL
+        ChartGrid.conflict(chart, bpm, beatsPerBar, ADD)?.let { return it }
+        val keep = keptBars * beatsPerBar
+        if (chart.totalBeats <= keep) return null
+        val first = keptBars + 1
+        val last = chart.barCount
+        val bars = if (first == last) "bar $first" else "bars $first–$last"
+        val known = detected != null && detected.beatsPerBar == chart.beatsPerBar && detected.bpm == chart.bpm &&
+            detected.totalBeats >= chart.totalBeats
+        if (!known) {
+            return "Riffley can't tell which chords in $bars, after the cut, you changed by hand, and new bars would record " +
+                "over that part. To add bars, move the cut back to the end and delete $bars first, or tap Listen again."
         }
-        return null
+        val mine = chart.chordPerBeat()
+        val heard = detected!!.chordPerBeat()
+        val changed = (keep until chart.totalBeats).filter { mine[it] != heard[it] }.map { it / beatsPerBar + 1 }.distinct()
+        if (changed.isEmpty()) return null
+        val changedBars = if (changed.size == 1) "bar ${changed[0]}" else "bars ${changed.first()}–${changed.last()}"
+        return "You changed chords in $changedBars, after the cut, and new bars would record over that part. " +
+            "To keep them, move the cut back. To record over them, move the cut back to the end and delete $bars first, then add bars."
+    }
+}
+
+/** What Repeat or Delete bars does with the chord chart, decided before anything is edited. */
+sealed class ChartArrangement {
+    /** The chart is edited with the take, bar for bar. */
+    object Edit : ChartArrangement()
+    /** The detector's own chart, laid out on another grid: left as it is and listened for again once the take is edited. */
+    object Relisten : ChartArrangement()
+    /** A chart fixed by hand on another (or an unknown) grid: nothing is edited; [message] says why. */
+    data class Refuse(val message: String) : ChartArrangement()
+
+    companion object {
+        /** [chart] against the grid the take's bars are edited on ([bpm], [beatsPerBar]). */
+        fun of(chart: ChordChart?, bpm: Int, beatsPerBar: Int): ChartArrangement {
+            if (chart == null) return Edit
+            if (chart.edited) return ChartGrid.conflict(chart, bpm, beatsPerBar, "repeat or delete bars")?.let(::Refuse) ?: Edit
+            // The detector's chart follows the grid: an older one without a tempo was listened for again whenever the
+            // grid changed, so only its time signature is checked.
+            return if (chart.beatsPerBar == beatsPerBar && (chart.bpm == bpm || chart.bpm <= 0)) Edit else Relisten
+        }
     }
 }
 
 /** The bass that followed the chords when a continuation started, as Undo must put it back. */
 data class FollowingBass(val partId: Long, val notes: List<PlayedNote>)
 
+/** What Undo of added bars does with the bass that followed the chords, decided before anything is put back. */
+sealed class BassUndo {
+    /** The bass track is left as it is (there is none, it isn't the one the chords wrote, or the player changed it). */
+    object Leave : BassUndo()
+
+    /** Instrument track [part] gets [notes] back, saved as part of the Undo; it plays [replaced] until then. */
+    data class Restore(val part: Int, val notes: List<PlayedNote>, val replaced: List<PlayedNote>) : BassUndo()
+
+    /** The bass track's new recording isn't finished (saving, being analysed, or not saved): the Undo waits, nothing is changed. */
+    object Wait : BassUndo()
+}
+
 object BassContinuation {
+    const val WAIT_MESSAGE = "The bass track's new recording isn't finished yet, so Undo can't put its notes back. " +
+        "Try Undo again once it is saved and its notes are found."
+
     /** What to remember before bars are added: the bass track and its notes, if it still plays what the chords wrote. */
     fun before(meta: ChordMeta, parts: List<PartIdentity>): FollowingBass? {
         if (!BassLink.follows(meta, parts)) return null
@@ -90,4 +181,46 @@ object BassContinuation {
         if (writtenAfter.isEmpty() || current.notes != writtenAfter) return null
         return saved.notes
     }
+
+    /**
+     * Decided when Undo is pressed, before anything is put back. [busy]: the track's notes are about to be replaced
+     * by a new recording (saving, being analysed, or held unsaved): what it plays can't be judged yet, so the whole
+     * Undo waits rather than putting the take and chart back without the bass.
+     */
+    fun undoPlan(saved: FollowingBass?, writtenAfter: List<PlayedNote>, parts: List<PartIdentity>, busy: (Int) -> Boolean): BassUndo {
+        if (saved == null) return BassUndo.Leave
+        val current = parts.firstOrNull { it.partId == saved.partId } ?: return BassUndo.Leave
+        if (busy(current.index)) return BassUndo.Wait
+        val notes = toRestore(saved, writtenAfter, current) ?: return BassUndo.Leave
+        return BassUndo.Restore(current.index, notes, current.notes)
+    }
+
+    /**
+     * The chord files and the bass notes an Undo of added bars puts back, in an order that keeps the saved notes and
+     * the chart's memory of them agreeing whenever it stops (a failed write throws, and the Undo is offered again;
+     * the app may close at any point): the memory first, accepting the bass both as it was and as it is now
+     * ([ChordMeta.pendingWritten]); then the notes; then the memory alone. [meta] is the memory the Undo brings back
+     * (see [metaAfterUndo]).
+     * Save queue.
+     */
+    fun persist(
+        plan: BassUndo,
+        meta: ChordMeta,
+        writeChords: (ChordMeta) -> Unit,
+        saveNotes: (part: Int, notes: List<PlayedNote>) -> Unit,
+        saveMeta: (ChordMeta) -> Unit,
+    ) {
+        val after = metaAfterUndo(plan, meta)
+        if (plan !is BassUndo.Restore) {
+            writeChords(after)
+            return
+        }
+        writeChords(after.copy(pendingWritten = plan.replaced))
+        saveNotes(plan.part, plan.notes)
+        saveMeta(after)
+    }
+
+    /** The chart's memory of the bass once the Undo is done: what the bass track then plays, when it is put back. */
+    fun metaAfterUndo(plan: BassUndo, meta: ChordMeta): ChordMeta =
+        if (plan is BassUndo.Restore) meta.copy(written = plan.notes, pendingWritten = emptyList()) else meta
 }
