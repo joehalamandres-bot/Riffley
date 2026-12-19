@@ -126,6 +126,14 @@ bool Track::write(const float* input, int numFrames) {
     return len + n < capacity;
 }
 
+void Track::limitRecording(int64_t takeFrames) {
+    if (!mRecording.load(std::memory_order_relaxed) || takeFrames < 0) return;
+    Buffer& rec = mBuffers[1 - mActive.load(std::memory_order_relaxed)];
+    const int64_t limit = rec.offset + takeFrames;
+    if (rec.length.load(std::memory_order_relaxed) > limit) rec.length.store(limit, std::memory_order_release);
+    // The reference (what played meanwhile) is song time from frame 0 and is not shortened.
+}
+
 void Track::finishRecording() {
     if (!mRecording.load(std::memory_order_relaxed)) return;
     const Buffer& rec = mBuffers[1 - mActive.load(std::memory_order_relaxed)];

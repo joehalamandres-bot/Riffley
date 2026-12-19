@@ -45,6 +45,9 @@ public:
             mRefLength.store(n + 1, std::memory_order_release);
         }
     }
+    // Record N bars: keeps the take to exactly `takeFrames` frames (the run-on past the stop frame, which
+    // exists only so a block boundary can never make the take short, is dropped). Call before finishRecording.
+    void limitRecording(int64_t takeFrames);
     void finishRecording();
     void cancelRecording();
     float sampleAt(int64_t songFrame) const {

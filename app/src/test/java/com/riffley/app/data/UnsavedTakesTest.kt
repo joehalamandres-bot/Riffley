@@ -243,7 +243,7 @@ class UnsavedTakesTest {
                 File(path).writeText(engine.takes.getValue(hum0))
                 return true
             }
-            override fun splice(backupPath: String, from: Long, outPath: String) = false
+            override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String) = false
             override fun length(): Long = (engine.takes[hum0] ?: "").length.toLong()
             override fun saveReference(path: String): Boolean {
                 if (full) return false
