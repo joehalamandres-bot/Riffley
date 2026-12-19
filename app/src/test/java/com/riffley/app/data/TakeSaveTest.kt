@@ -47,7 +47,7 @@ class TakeSaveTest {
                 File(path).writeText(engineTake)
                 return true
             }
-            override fun splice(backupPath: String, from: Long, outPath: String): Boolean {
+            override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String): Boolean {
                 calls += "splice"
                 if (spliceFails) return false
                 val joined = File(backupPath).readText() + "+" + engineTake

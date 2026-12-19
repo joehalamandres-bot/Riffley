@@ -136,13 +136,24 @@ bool readWavMono(const std::string& path, int targetRate, std::vector<float>& ou
 }
 
 bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
-              const std::vector<float>& added, std::vector<float>& joined) {
+              const std::vector<float>& added, std::vector<float>& joined, int64_t keepUntil) {
     if (startFrame < 0) return false;
     std::vector<float> take;
     bool complete = false;
     if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return false;
+    // The promised end can't be past the file; a start well before it is a grid that no longer matches the take.
+    const int64_t promised = std::min<int64_t>(std::max<int64_t>(keepUntil, 0), static_cast<int64_t>(take.size()));
+    const int64_t overlap = std::max<int64_t>(0, promised - startFrame);
+    if (overlap > kMaxJoinOverlapFrames) return false;
+    // The part of the old take that lies past the bar line but inside what was shown: kept, new bars over it.
+    const int64_t oldEnd = static_cast<int64_t>(take.size());
+    const int64_t tailFrom = std::min(startFrame, oldEnd);
+    const int64_t tailTo = std::max(tailFrom, promised);
+    const std::vector<float> tail(take.begin() + tailFrom, take.begin() + tailTo);
     take.resize(static_cast<size_t>(startFrame), 0.0f);  // cut, or padded with silence to the bar
     take.insert(take.end(), added.begin(), added.end());
+    if (take.size() < static_cast<size_t>(startFrame) + tail.size()) take.resize(static_cast<size_t>(startFrame) + tail.size(), 0.0f);
+    for (size_t i = 0; i < tail.size(); ++i) take[static_cast<size_t>(startFrame) + i] += tail[i];
     joined = std::move(take);
     return true;
 }

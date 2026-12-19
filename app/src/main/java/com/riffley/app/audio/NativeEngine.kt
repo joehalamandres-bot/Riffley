@@ -161,9 +161,13 @@ class NativeEngine {
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = lease.use(Unit) { h -> nativeRepeatFrames(h, track, start, end, times) }
     /** Takes song frames [start, end) out of a track; later audio moves earlier. Stops the transport. */
     fun deleteFrames(track: Int, start: Long, end: Long) = lease.use(Unit) { h -> nativeDeleteFrames(h, track, start, end) }
-    /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
-    fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
-        lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, outPath) }
+    /**
+     * After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath].
+     * [keepUntil] is the end of the old take as it was shown (cut or whole): audio before it is never dropped, and a
+     * [startFrame] that falls far short of it is refused (false) rather than cutting the old performance.
+     */
+    fun spliceTake(track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean =
+        lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, keepUntil, outPath) }
     fun clearTrack(track: Int) = lease.use(Unit) { h -> nativeClearTrack(h, track) }
     fun saveTrack(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveTrack(h, track, path) }
     fun saveReference(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveReference(h, track, path) }
@@ -264,7 +268,7 @@ class NativeEngine {
     ): Boolean
     private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
     private external fun nativeDeleteFrames(h: Long, track: Int, start: Long, end: Long)
-    private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
+    private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
     private external fun nativeStartPlayback(h: Long, fromFrame: Long): Boolean

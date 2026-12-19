@@ -2070,6 +2070,251 @@ static void testStartsRefusedWhileAdmissionWaits() {
     CHECK(!core.analysisHeld());
 }
 
+
+// ---- R01: continuation recording safety and timing ----
+
+// A harness whose microphone input says where in the run each frame is: input frame n is (n mod 2^20) / 2^20,
+// exact in a float, so a recorded frame can be traced to the input frame it came from.
+struct RampHarness {
+    EngineCore core;
+    int64_t inputFrame = 0;
+    RampHarness() { core.setSampleRate(kRate); }
+    static float sig(int64_t n) { return static_cast<float>(n & 0xFFFFF) / 1048576.0f; }
+    void run(int blocks) {
+        std::vector<float> in(kBlock), out(kBlock * 2);
+        for (int b = 0; b < blocks; ++b) {
+            for (int i = 0; i < kBlock; ++i) in[i] = sig(inputFrame + i);
+            core.render(in.data(), kBlock, out.data(), kBlock, 2);
+            inputFrame += kBlock;
+        }
+    }
+};
+
+// Record N bars means N bars to the frame, whatever the tempo, bar length, latency or block alignment (it used
+// to run on by a margin plus the rest of the block, which showed as an extra bar once a bar was short).
+static void testRecordNBarsIsExact() {
+    struct Case { double bpm; int beats; int bars; int64_t latency; };
+    const Case cases[] = {{120.0, 4, 2, 4800}, {97.0, 3, 3, 3333}, {240.0, 4, 4, 0}, {40.0, 4, 1, 7777}, {131.0, 7, 2, 1}};
+    for (const Case& c : cases) {
+        RampHarness h;
+        h.core.setTempo(c.bpm);
+        h.core.setBeatsPerBar(c.beats);
+        h.core.setCountInBars(1);
+        h.core.setClickVolume(0.0f);
+        const double barFrames = c.beats * 60.0 / c.bpm * kRate;
+        const int64_t stopAt = std::llround(c.bars * barFrames);
+        CHECK(h.core.startRecording(0, c.latency, 60, false, stopAt));
+        h.core.setAudioRunning(true);
+        h.run(static_cast<int>((stopAt + 3 * std::llround(barFrames)) / kBlock) + 5);
+        h.core.setAudioRunning(false);
+        CHECK(h.core.status().state == TransportState::Idle);
+        CHECK(h.core.track(0).replacedByRecording());
+        h.core.track(0).compact();
+        CHECK(h.core.track(0).fullLengthFrames() == stopAt);
+        // The take starts where the count-in ended, latency removed: take frame k is input frame countIn + latency + k.
+        const int64_t countIn = std::llround(c.beats * (60.0 / c.bpm * kRate));
+        const std::vector<float> take = h.core.track(0).takeCopy();
+        CHECK(static_cast<int64_t>(take.size()) == stopAt);
+        for (int64_t k : {int64_t{0}, int64_t{1}, stopAt / 2, stopAt - 1}) {
+            CHECK(take[static_cast<size_t>(k)] == RampHarness::sig(countIn + c.latency + k));
+        }
+    }
+}
+
+// A Stop before the counter ends keeps what was recorded (no padding, no trimming to N bars).
+static void testEarlyStopKeepsWhatWasRecorded() {
+    RampHarness h;
+    h.core.setTempo(120.0);
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setClickVolume(0.0f);
+    CHECK(h.core.startRecording(0, 0, 60, false, 4 * 96000));
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + 750);  // count-in plus 144000 frames (1.5 bars)
+    h.core.setAudioRunning(false);
+    h.core.stop();
+    h.core.track(0).compact();
+    const int64_t len = h.core.track(0).fullLengthFrames();
+    CHECK(len == 750 * kBlock);
+    CHECK(len < 4 * 96000);
+}
+
+// Continuing: the recording's beat counts from the same origin as its song frame, so the bar counter reads
+// the bar being recorded; the count-in, elapsed recording time and song position stay separate.
+static void testContinuedRecordingStatus() {
+    RampHarness h;
+    h.core.setTempo(120.0);
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setClickVolume(0.0f);
+    const int64_t start = 8 * 96000;  // continuing from bar 9
+    CHECK(h.core.startRecording(0, 0, 60, false, 4 * 96000, start));
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock / 2);  // half way through the count-in: it counts its own beats, from zero
+    {
+        const EngineStatus c = h.core.status();
+        CHECK(c.state == TransportState::CountIn);
+        CHECK(c.beat >= 1 && c.beat <= 2 && c.songFrame < start && c.recordedFrames == 0);
+    }
+    h.run(96000 / kBlock - 96000 / kBlock / 2 + 500);  // the rest of the count-in, then 96000 frames of recording
+    const EngineStatus st = h.core.status();
+    CHECK(st.state == TransportState::Recording);
+    CHECK(st.countInBeats == 4);
+    // Elapsed recording time is independent of the count-in and of where in the song it started.
+    CHECK(st.recordedFrames == 500 * kBlock);
+    CHECK(st.songFrame == start + 500 * kBlock);
+    // The beat is the song's beat (bar 9 = beats 32..35), the same position as the song frame.
+    CHECK(st.beat == st.songFrame / 24000 + st.countInBeats);
+    CHECK((st.beat - st.countInBeats) / 4 + 1 == 10);  // exactly one bar in: bar 10 of the song (it used to read bar 2)
+    h.core.setAudioRunning(false);
+    h.core.stop();
+}
+
+// A new take (nothing before it) is unchanged: beat counts from bar 1 after the count-in.
+static void testNewTakeBeatStillCountsFromBarOne() {
+    RampHarness h;
+    h.core.setTempo(120.0);
+    h.core.setBeatsPerBar(4);
+    h.core.setCountInBars(1);
+    h.core.setClickVolume(0.0f);
+    CHECK(h.core.startRecording(0, 0, 60));
+    h.core.setAudioRunning(true);
+    h.run(96000 / kBlock + 250);
+    const EngineStatus st = h.core.status();
+    CHECK(st.state == TransportState::Recording);
+    CHECK(st.songFrame == 250 * kBlock);
+    CHECK(st.beat - st.countInBeats == st.songFrame / 24000);
+    h.core.setAudioRunning(false);
+    h.core.stop();
+}
+
+// The whole path on real frames: eight bars, then four more bars from bar 9. The original eight bars are
+// bit-for-bit what they were, the four new bars follow exactly, and nothing else is added or lost.
+static void testFixedLengthContinuationKeepsEveryFrame() {
+    namespace fs = std::filesystem;
+    const double bpm = 120.0;
+    const int64_t bar = 96000;
+    const fs::path dir = fs::temp_directory_path() / "riffley_r01_join";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "take.wav").string();
+
+    // Record eight bars, exactly.
+    std::vector<float> first;
+    {
+        RampHarness h;
+        h.core.setTempo(bpm);
+        h.core.setBeatsPerBar(4);
+        h.core.setCountInBars(1);
+        h.core.setClickVolume(0.0f);
+        CHECK(h.core.startRecording(0, 0, 120, false, 8 * bar));
+        h.core.setAudioRunning(true);
+        h.run(static_cast<int>(10 * bar / kBlock));
+        h.core.setAudioRunning(false);
+        h.core.track(0).compact();
+        first = h.core.track(0).takeCopy();
+        CHECK(static_cast<int64_t>(first.size()) == 8 * bar);
+    }
+    CHECK(writeWavMono(path, first, kRate));
+
+    // Continue for four bars from bar 9 (the take is 8 bars: the start is its end).
+    std::vector<float> added;
+    {
+        RampHarness h;
+        h.inputFrame = 5000000;  // a different moment of the session
+        h.core.setTempo(bpm);
+        h.core.setBeatsPerBar(4);
+        h.core.setCountInBars(1);
+        h.core.setClickVolume(0.0f);
+        CHECK(h.core.startRecording(0, 0, 120, false, 4 * bar, 8 * bar));
+        h.core.setAudioRunning(true);
+        h.run(static_cast<int>(6 * bar / kBlock));
+        h.core.setAudioRunning(false);
+        h.core.track(0).compact();
+        added = h.core.track(0).takeCopy();
+        CHECK(static_cast<int64_t>(added.size()) == 4 * bar);
+    }
+    std::vector<float> joined;
+    CHECK(joinTake(path, kRate, 8 * bar, added, joined, 8 * bar));
+    CHECK(static_cast<int64_t>(joined.size()) == 12 * bar);
+    CHECK(std::equal(first.begin(), first.end(), joined.begin()));            // the original, bit for bit
+    CHECK(std::equal(added.begin(), added.end(), joined.begin() + 8 * bar));  // then the new bars, frame for frame
+
+    // A second fixed continuation of four bars from bar 13 goes on from twelve, the first twelve untouched.
+    CHECK(writeWavMono(path, joined, kRate));
+    std::vector<float> again;
+    CHECK(joinTake(path, kRate, 12 * bar, added, again, 12 * bar));
+    CHECK(static_cast<int64_t>(again.size()) == 16 * bar);
+    CHECK(std::equal(joined.begin(), joined.end(), again.begin()));
+    fs::remove_all(dir);
+}
+
+// The join never drops audio before the end of the take as it was shown: a bar line a frame (or the run-on
+// past a bar) short of it keeps the old audio, with the new bars laid over it.
+static void testJoinKeepsAudioPastASlightlyEarlyBarLine() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_r01_keep";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "take.wav").string();
+    std::vector<float> old(1000);
+    for (size_t i = 0; i < old.size(); ++i) old[i] = 0.25f + 0.0005f * static_cast<float>(i);
+    CHECK(writeWavMono(path, old, kRate));
+    const std::vector<float> added(300, 0.5f);
+    std::vector<float> joined;
+
+    // One frame short of the end (a rounding): the last old frame survives.
+    CHECK(joinTake(path, kRate, 999, added, joined, 1000));
+    CHECK(joined.size() == 1299);
+    CHECK(std::equal(old.begin(), old.begin() + 999, joined.begin()));
+    CHECK(joined[999] == old[999] + 0.5f);
+    CHECK(joined[1000] == 0.5f);
+    // Ten frames short (the run-on past the bar): all ten old frames survive under the new bars.
+    CHECK(joinTake(path, kRate, 990, added, joined, 1000));
+    CHECK(joined.size() == 1290);
+    for (size_t i = 0; i < 990; ++i) CHECK(joined[i] == old[i]);
+    for (size_t i = 990; i < 1000; ++i) CHECK(joined[i] == old[i] + 0.5f);
+    CHECK(joined[1000] == 0.5f);
+    // New bars shorter than that tail: the tail is still all there.
+    CHECK(joinTake(path, kRate, 990, std::vector<float>(4, 0.5f), joined, 1000));
+    CHECK(joined.size() == 1000);
+    for (size_t i = 994; i < 1000; ++i) CHECK(joined[i] == old[i]);
+    // No promise made (keepUntil 0): the part past the start is replaced, as before.
+    CHECK(joinTake(path, kRate, 400, added, joined));
+    CHECK(joined.size() == 700 && joined[400] == 0.5f);
+    // A cut take: audio after the cut (hidden) is not promised and is replaced; up to the cut it is kept.
+    CHECK(joinTake(path, kRate, 600, added, joined, 600));
+    CHECK(joined.size() == 900 && joined[599] == old[599] && joined[600] == 0.5f);
+    fs::remove_all(dir);
+}
+
+// A bar line far short of the take (a grid that changed since: the stale-bar-count defect) is refused, and the
+// take is left as it was, instead of cutting the performance off.
+static void testJoinRefusesAStartFarBeforeTheTakesEnd() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_r01_refuse";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "take.wav").string();
+    const int64_t fourBarsAt60 = 4 * 192000;
+    std::vector<float> old(static_cast<size_t>(fourBarsAt60), 0.3f);
+    CHECK(writeWavMono(path, old, kRate));
+    const std::vector<float> added(96000, 0.7f);
+    const std::vector<float> keep = {9.0f};
+    std::vector<float> joined = keep;
+    // Four bars recorded at 60 BPM; the tempo is now 120 and the remembered "bar 5" maps to 4 * 96000.
+    CHECK(!joinTake(path, kRate, 4 * 96000, added, joined, fourBarsAt60));
+    CHECK(joined == keep);
+    // From the right place (the end of the take, on today's grid) it joins whole.
+    CHECK(joinTake(path, kRate, fourBarsAt60, added, joined, fourBarsAt60));
+    CHECK(static_cast<int64_t>(joined.size()) == fourBarsAt60 + 96000);
+    CHECK(std::equal(old.begin(), old.end(), joined.begin()));
+    // The limit is the documented one.
+    CHECK(joinTake(path, kRate, fourBarsAt60 - kMaxJoinOverlapFrames, added, joined, fourBarsAt60));
+    CHECK(!joinTake(path, kRate, fourBarsAt60 - kMaxJoinOverlapFrames - 1, added, joined, fourBarsAt60));
+    fs::remove_all(dir);
+}
+
 int main() {
     gFailures += runChordTests();
     testPlaybackFromASpotMidSong();
@@ -2095,6 +2340,13 @@ int main() {
     testHumWithOctaveErrorFramesGivesRightNotes();
     testRecordNBarsStopsByItself();
     testContinueRecordingPlaysTheBarsBefore();
+    testRecordNBarsIsExact();
+    testEarlyStopKeepsWhatWasRecorded();
+    testContinuedRecordingStatus();
+    testNewTakeBeatStillCountsFromBarOne();
+    testFixedLengthContinuationKeepsEveryFrame();
+    testJoinKeepsAudioPastASlightlyEarlyBarLine();
+    testJoinRefusesAStartFarBeforeTheTakesEnd();
     testTrimCutsAndFades();
     testHumOverPlaybackGivesRightNotes();
     testGuitarThatCreptInIsRemoved();

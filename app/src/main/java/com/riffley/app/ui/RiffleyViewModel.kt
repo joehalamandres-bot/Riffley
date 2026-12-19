@@ -68,6 +68,7 @@ import com.riffley.app.data.TakeFinish
 import com.riffley.app.data.TakeFinishOps
 import com.riffley.app.data.TakePlan
 import com.riffley.app.data.TakeSave
+import com.riffley.app.data.TakeGrid
 import com.riffley.app.data.TakeSaveOps
 import com.riffley.app.data.TakeSaveTrouble
 import com.riffley.app.data.FailedRestoreOps
@@ -591,9 +592,16 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             return
         }
         if (recoveryHeld(listOf(RecoveryHold.GUITAR))) return
-        val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
-        // Continue: start at the first bar after the take; the count-in plays the bar before.
-        continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
+        val bar = barFrames()
+        // The N bars asked for are counted from where this recording starts (a continuation adds N bars).
+        val stopAt = if (s.settings.recordBars > 0) TakeGrid.barLine(s.settings.recordBars, bar) else -1L
+        // Continue: start at the first bar line after the take, worked out now from the take the engine holds
+        // and the grid as it is now (never from a bar count remembered under another tempo or time signature);
+        // the count-in plays the bar before.
+        val point = if (s.continueTake && s.take.hasAudio) TakeGrid.continuePointAt(engine.trackLengthFrames(GUITAR_TRACK), bar) else null
+        continueFrom = point?.startFrame ?: 0L
+        continueKeepUntil = point?.keepUntil ?: 0L
+        continueBars = point?.bars ?: 0
         val ok = engine.startRecording(
             GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
             songStartFrame = continueFrom,
@@ -603,6 +611,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** Song frame the guitar take being recorded starts at (0 = a new take from bar 1). */
     private var continueFrom = 0L
+
+    /** When continuing: the end of the take as it was shown and played, which the join must not cut into. */
+    private var continueKeepUntil = 0L
+
+    /** When continuing: the bars of the old take that stay (0 = a new take). */
+    private var continueBars = 0
 
     override fun setContinueTake(on: Boolean) {
         if (_state.value.transport != Transport.Idle || RecordingStart.underWay(recordingTrack)) return
@@ -615,8 +629,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val from = fromBar.coerceIn(1, s.songBars)
         val to = toBar.coerceIn(from, s.songBars)
         val bar = barFrames()
-        val start = ((from - 1) * bar).toLong()
-        val end = (to * bar).toLong()
+        val start = TakeGrid.barLine(from - 1, bar)
+        val end = TakeGrid.barLine(to, bar)
         val added = (end - start) * (times - 1)
         val secS = start.toDouble() / sampleRate
         val secE = end.toDouble() / sampleRate
@@ -641,11 +655,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (!idle() || !s.take.hasAudio || stillSaving()) return
         val fullFrames = engine.fullLengthFrames(GUITAR_TRACK)
         val bar = barFrames()
-        val lastBar = kotlin.math.ceil(fullFrames / bar).toInt().coerceAtLeast(1)
+        val lastBar = TakeGrid.barsCovering(fullFrames, bar)
         val from = fromBar.coerceIn(1, lastBar)
         val to = toBar.coerceIn(from, lastBar)
-        val start = ((from - 1) * bar).toLong()
-        val end = minOf((to * bar).toLong(), fullFrames)
+        val start = TakeGrid.barLine(from - 1, bar)
+        val end = minOf(TakeGrid.barLine(to, bar), fullFrames)
         // Nothing would be left: that's deleting the take.
         if (start <= 0 && end >= fullFrames) {
             deleteTake()
@@ -1465,6 +1479,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         applySettingsToEngine(next)
         store.save(next)
         if (next.bpm != tempoBefore.bpm) reshapeAllNotes() // quantize grid moved
+        // The take covers a different number of bars on a new grid, and Continue starts at a different bar.
+        if (next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar) refreshBarCounts()
         if (next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar) applyDrumsToEngine()
         // A new grid or tuning: listen again, unless the chart was fixed by hand.
         val chordsChanged = next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar ||
@@ -2060,9 +2076,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val countInLeft =
             if (st.transport == Transport.CountIn && st.beat >= 0) max(0, st.countInBeats - st.beat.toInt()) else 0
         val songSeconds = max(0L, st.songFrame).toDouble() / sampleRate
-        val songBeat = st.beat - st.countInBeats
-        val bar = if ((st.transport == Transport.Recording || st.transport == Transport.Playing) && songBeat >= 0) {
-            (songBeat / bpb).toInt() + 1
+        // The bar counter reads the song frame, the same position shown as the time: where a recording that
+        // continues a take starts, the counter starts at that bar, not at 1. The count-in has no bar yet.
+        val bar = if (st.transport == Transport.Recording || st.transport == Transport.Playing) {
+            TakeGrid.barAtFrame(st.songFrame, TakeGrid.barFrames(bpb, _state.value.settings.bpm, st.sampleRate))
         } else 0
 
         // Meter falls back slowly so short peaks stay visible.
@@ -2132,9 +2149,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (track < 0) return
         if (plan.touchIdea) ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
         val from = continueFrom
+        val keepUntil = continueKeepUntil
+        val keepBars = continueBars
         val trouble = TakeSaveTrouble()
         save(
-            work = { f -> TakeSave.run(plan, f.song.trackFile(track), f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), from, takeSaveOps(f, track, part, engine::commitTake), trouble) },
+            work = { f -> TakeSave.run(plan, f.song.trackFile(track), f.song.backupFile(GUITAR_TRACK), f.song.referenceFile(track), from, takeSaveOps(f, track, part, engine::commitTake), trouble, keepUntil) },
             failMessage = NOT_SAVED,
             failText = {
                 if (trouble.continueFailed && trouble.engineKeptTake) {
@@ -2175,7 +2194,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             if (recorded) unsaved = unsaved.without(track) // the take on screen is the saved one
             TakeFinish.run(
                 plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
-                ops = takeFinishOps(track, part, from, takeShownBefore),
+                ops = takeFinishOps(track, part, from, keepBars, takeShownBefore),
             )
             settleTake(track, part)
         }
@@ -2196,8 +2215,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         override fun backUpTake() = backUpGuitarTake(f)
         override fun backUpHum() = backUpHum(f, part)
         override fun commit(path: String) = commit(track, path)
-        override fun splice(backupPath: String, from: Long, outPath: String) =
-            engine.spliceTake(GUITAR_TRACK, backupPath, from, outPath)
+        override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String) =
+            engine.spliceTake(GUITAR_TRACK, backupPath, from, keepUntil, outPath)
         override fun length() = engine.trackLengthFrames(track)
         override fun saveReference(path: String) = engine.saveReference(track, path)
         override fun holdHum() = f.recovery.begin(listOf(part))
@@ -2213,7 +2232,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** What follows the save of the recording on [track]; [shownBefore]: the waveform before Record. */
-    private fun takeFinishOps(track: Int, part: Int, from: Long, shownBefore: TakeUi?) = object : TakeFinishOps {
+    private fun takeFinishOps(track: Int, part: Int, from: Long, keepBars: Int, shownBefore: TakeUi?) = object : TakeFinishOps {
         override suspend fun reloadTake() = refreshTake()
         // Nothing was recorded: only the live waveform goes. No cut is written or moved.
         override fun showTakeAsBefore() = _state.update { it.copy(take = shownBefore ?: it.take.copy(live = false)) }
@@ -2224,7 +2243,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 UndoStep.RestoreHum(part, "Undo new ${partName(part)}")
             },
         )
-        override fun autoTrim() = autoTrimGuitar()
+        override fun autoTrim() = autoTrimGuitar(keepBars)
         // Bars added to a take keep the chart's hand changes.
         override fun findChords() = findChordsNow(keepEdits = from > 0)
         override fun analyseHum() = this@RiffleyViewModel.analyseHum(part)
@@ -2307,7 +2326,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 _state.update { it.copy(message = UnsavedTakes.SAVED_NOW) }
                 TakeFinish.run(
                     plan, guitar = track == GUITAR_TRACK, part = part, hasHum = part >= 0 && engine.trackLengthFrames(track) > 0,
-                    ops = takeFinishOps(track, part, 0L, null),
+                    ops = takeFinishOps(track, part, 0L, 0, null),
                 )
                 pendingTakes = pendingTakes.settled(track) // the new hum is analysing now (or isn't analysed)
                 refreshUndoLabel()
@@ -2389,19 +2408,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     private fun barFrames(): Double {
         val s = _state.value.settings
-        return s.beatsPerBar * 60.0 / s.bpm * sampleRate
+        return TakeGrid.barFrames(s.beatsPerBar, s.bpm, sampleRate)
     }
 
-    /** After a take: cut at the bar line where the playing ended (or after the N bars asked for). */
-    private fun autoTrimGuitar() {
+    /**
+     * After a take: cut at the bar line where the playing ended, or after the N bars asked for. [keepBars]: the
+     * bars of an older take this one continued. N counts the new bars, so the end is N bars after them (not N bars
+     * from bar 1, which would hide the old take and the bars just added), and the old bars are never cut into.
+     */
+    private fun autoTrimGuitar(keepBars: Int = 0) {
         val take = _state.value.take
-        val full = (take.seconds * sampleRate).toLong()
         val bars = _state.value.settings.recordBars
-        val cut = if (bars > 0) {
-            TakeTrim.snapToBar(bars * barFrames(), barFrames(), full)
-        } else {
-            TakeTrim.autoTrim(take.peaks, PEAK_FRAMES, barFrames(), full)
-        }
+        val cut = TakeGrid.cutForNewTake(
+            take.peaks, PEAK_FRAMES, barFrames(), engine.fullLengthFrames(GUITAR_TRACK), bars, keepBars,
+        )
         if (cut != null) changeCut(cut, auto = bars == 0)
     }
 
@@ -2410,7 +2430,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val take = _state.value.take
         if (!take.hasAudio || _state.value.transport == Transport.Recording || RecordingStart.underWay(recordingTrack)) return
         if (unsavedBlocks(unsaved.mayCut())) return
-        val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), (take.seconds * sampleRate).toLong())
+        val cut = TakeTrim.snapToBar(seconds * sampleRate, barFrames(), engine.fullLengthFrames(GUITAR_TRACK))
         changeCut(cut ?: -1L, auto = false)
     }
 
@@ -2459,7 +2479,17 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 ),
             )
         }
-        val bars = if (_state.value.take.hasAudio) songBars(frames) else 0
+        refreshBarCounts(frames)
+    }
+
+    /**
+     * The bars the take covers and the bar Continue starts at, worked out again from the take and the grid as they
+     * are now. Called whenever the cut moves and whenever the tempo or time signature changes: a count kept from
+     * before would map the old bar line to the wrong frame.
+     */
+    private fun refreshBarCounts(trimFrames: Long = store.trimEnd(GUITAR_TRACK)) {
+        val has = _state.value.take.hasAudio
+        val bars = if (has) songBars(trimFrames) else 0
         _state.update { it.copy(songBars = bars, continueFromBar = bars + 1) }
     }
 
@@ -2824,11 +2854,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Bars the drums cover: the guitar take, rounded up to whole bars (8 bars before there is one). */
     private fun songBars(trimFrames: Long = store.trimEnd(GUITAR_TRACK)): Int {
         val take = _state.value.take
-        val seconds = if (trimFrames >= 0) trimFrames.toDouble() / sampleRate else take.seconds
-        if (seconds <= 0.0) return 8
-        val s = _state.value.settings
-        val barSeconds = s.beatsPerBar * 60.0 / s.bpm
-        return kotlin.math.ceil(seconds / barSeconds - 0.01).toInt().coerceAtLeast(1)
+        // Frames, not seconds rounded back to frames; a take still being recorded is measured as shown.
+        val full = if (take.live) Math.round(take.seconds * sampleRate) else engine.fullLengthFrames(GUITAR_TRACK)
+        val extent = TakeGrid.extentFrames(full, trimFrames)
+        if (extent <= 0L) return 8
+        return TakeGrid.barsCovering(extent, barFrames())
     }
 
     /** Puts the groove being auditioned, or else the chosen one, on the drum track. */
