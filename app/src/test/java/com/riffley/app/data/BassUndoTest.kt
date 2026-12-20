@@ -6,183 +6,413 @@ import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * R01-D, round 2: Undo of added bars puts the bass that followed the chords back as part of the same checked Undo,
- * through the real chord and note files. "Reopening" reads those files back the way the app does when an idea is
- * opened ([ChordStore.loadMeta], [HumTextFiles.loadNotes], then [BassLink.settle] and [BassLink.migrate] as in
- * loadChords) and asks [BassLink.follows], which is what the screen and every chord change go by.
+ * R01-D, round 3: Undo of bars added to a take puts the guitar take, the chord files and the bass that followed the
+ * chords back as ONE arrangement, through the production path the app runs ([ContinuationUndo.prepare], then
+ * [Restoration.restoreGuitar], [Restoration.restorePart], [SafeFiles.restoreFromDir] for the chords, the cut, and
+ * [RecoveryHold.finishRecovery]), on real files in a temporary idea folder.
+ *
+ * "The app closing" is a [Crash] at a named point: nothing after it runs. "Reopening" is a new [RecoveryHold] over the
+ * same folder: if it lists unfinished keys, Undo offers "Undo failed edit" ([UndoStep.Recover] in the app), which runs
+ * the same restore from the held backups, as the app does. The bass link is then read the way loadChords reads it
+ * ([BassLink.migrate], then [BassLink.follows]).
  */
 class BassUndoTest {
     private val dir: File = Files.createTempDirectory("bass-undo").toFile()
-    private val chords = ChordStore(dir)
-    private val hum = HumTextFiles(File(dir, "hum2.txt"), File(dir, "notes2.txt"))
     private val part = 2
     private val partId = 77L
+
+    // The idea's files, named as the app names them (only their roles matter here).
+    private val guitar = File(dir, "track0.wav")
+    private val guitarBackup = File(dir, "track0_previous.wav")
+    private val cut = File(dir, "trim0.txt")
+    private val backupCut = File(dir, "trim0_previous.txt")
+    private val analysis = File(dir, "hum2.txt")
+    private val notesFile = File(dir, "notes2.txt")
+    private val bassFiles = listOf(File(dir, "track5.wav"), File(dir, "track6.wav"), File(dir, "track6_ref.wav"), analysis, notesFile)
+    private val bassSpec = PartFiles(5, bassFiles[0], 6, bassFiles[1], bassFiles[2], bassFiles)
+    private val chords = ChordStore(dir)
+    private val hum = HumTextFiles(analysis, notesFile)
+    private fun recovery() = RecoveryHold(dir, guitarBackup, Slots.parts.toList())
 
     @After
     fun cleanUp() {
         dir.deleteRecursively()
     }
 
+    private class Crash : RuntimeException("the app closed")
+
     private fun note(start: Double, midi: Int) = PlayedNote(start, start + 0.5, midi)
     private val original = listOf(note(0.0, 36), note(0.5, 43), note(1.0, 36))
     private val extended = original + listOf(note(1.5, 38), note(2.0, 45))
     private fun meta(written: List<PlayedNote>) = ChordMeta(bassPart = part, detectedAt = 5L, written = written, bassPartId = partId)
     private val chart8 = ChordChart.fromDetected(DetectedChords(List(32) { Chord(0, ChordQuality.Major) }, 0, false), 4, 120)
-    private val chart12 = ChordChart.fromDetected(DetectedChords(List(48) { Chord(0, ChordQuality.Major) }, 0, false), 4, 120)
+    private val chart12 = ChordChart.fromDetected(DetectedChords(List(48) { Chord(7, ChordQuality.Major) }, 0, false), 4, 120)
 
-    /** On disk after bars were added: the bass extended with them, and the chart's memory of it. */
-    private fun afterContinuation() {
+    /** On disk after four bars were added to eight: the take before them is in the backup, the bass was extended. */
+    private fun afterContinuation(bassNotes: List<PlayedNote> = extended) {
+        guitarBackup.writeText("take-8")
+        backupCut.writeText("-1")
+        guitar.writeText("take-12")
+        cut.writeText("-1")
         chords.saveChart(chart12)
+        chords.saveDetected(chart12)
         chords.saveMeta(meta(extended))
-        hum.saveNotes(extended)
+        analysis.writeText("analysis")
+        bassSpec.notesAudio.writeText("bass-audio")
+        hum.saveNotes(bassNotes)
     }
 
-    /** The idea opened again from what is on disk: is the bass still linked to the chords? */
-    private fun reopen(): Pair<List<PlayedNote>?, Boolean> {
-        val notes = hum.loadNotes()
-        val parts = listOf(PartIdentity(part, partId, notes ?: emptyList()))
-        val m = BassLink.migrate(BassLink.settle(chords.loadMeta(), parts), parts)
-        return notes to BassLink.follows(m, parts)
+    /** What the Undo brings back, as the app's step remembers it (the chart's snapshot from before the bars). */
+    private fun target(plan: BassUndo): (ChordStore) -> Unit = { cs ->
+        cs.saveChart(chart8)
+        cs.saveDetected(chart8)
+        cs.saveChroma(emptyList())
+        cs.saveMeta(ContinuationUndo.metaAfter(plan, meta(original)))
     }
 
-    /** The Undo's persist step as the app runs it (RiffleyViewModel.undo, RestoreTake). */
-    private fun persist(plan: BassUndo, failNotes: Boolean = false, failFinalMeta: Boolean = false) = BassContinuation.persist(
-        plan, meta(original),
-        writeChords = { m -> chords.saveChart(chart8); chords.saveMeta(m) },
-        saveNotes = { p, n ->
-            assertEquals(part, p)
-            if (failNotes) throw IOException("storage full")
-            hum.saveNotes(n)
-        },
-        saveMeta = { m -> if (failFinalMeta) throw IOException("storage full") else chords.saveMeta(m) },
+    private val loaded = HashMap<Int, String?>()
+    private var failLoad: (Int) -> Unit = {}
+    private val ops = TrackOps(
+        load = { slot, path -> failLoad(slot); loaded[slot] = File(path).readText(); true },
+        loadReference = { _, _ -> true },
+        clear = { slot -> loaded[slot] = null },
     )
 
     private fun planNow(busy: Boolean = false, plays: List<PlayedNote> = extended, id: Long = partId) =
         BassContinuation.undoPlan(FollowingBass(partId, original), extended, listOf(PartIdentity(part, id, plays))) { busy }
 
-    @Test
-    fun successfulRestorationPutsTheBassBackAndKeepsItLinkedAfterReopening() {
-        afterContinuation()
-        val plan = planNow()
-        assertEquals(BassUndo.Restore(part, original, extended), plan)
-        persist(plan)
-        val (notes, follows) = reopen()
-        assertEquals(original, notes)
-        assertTrue(follows)
-        assertEquals(meta(original), chords.loadMeta()) // nothing pending left on disk
-        assertEquals(chart8, chords.loadChart())
-    }
-
-    @Test
-    fun aFailedNoteWriteLeavesTheSavedBassLinkedAndTheUndoCanBeTriedAgain() {
-        afterContinuation()
-        val plan = planNow()
-        try {
-            persist(plan, failNotes = true)
-            fail("the Undo must not finish")
-        } catch (e: IOException) {
-            // The Undo reports failure (the app offers it again; the backups are kept).
+    /**
+     * The restore and its save steps as RiffleyViewModel.restoreFromBackups runs them for [keys], stopping with a
+     * [Crash] where [crashAt] names a point. [saveCut] stands for SongStore.saveTrimEnd.
+     */
+    private fun restore(r: RecoveryHold, keys: List<Int>, crashAt: String?, saveCut: (String) -> Boolean = { cut.writeText(it); true }) {
+        fun point(name: String) { if (name == crashAt) throw Crash() }
+        val parts = keys.filter { it >= 0 }
+        // work
+        var trim: String? = null
+        if (RecoveryHold.GUITAR in keys) {
+            Restoration.restoreGuitar(ops, 0, guitar, guitarBackup)
+            trim = backupCut.readText()
+            point("guitar")
         }
-        // Reopened now: the notes are still the extended ones, and the memory accepts them, so the bass still follows.
-        val (notes, follows) = reopen()
-        assertEquals(extended, notes)
-        assertTrue(follows)
-        // Before: the memory went back without the notes, so the saved bass no longer matched what it remembered.
-        val candidateMeta = meta(original)
-        assertFalse(BassLink.follows(candidateMeta, listOf(PartIdentity(part, partId, extended))))
+        for (p in parts) {
+            assertEquals(part, p)
+            Restoration.restorePart(ops, bassSpec, r.backupDir(p))
+            point("bass")
+        }
+        if (RecoveryHold.CHORDS in keys) {
+            SafeFiles.restoreFromDir(chords.files(), r.chordsBackupDir())
+            point("chords")
+        }
+        // persist
+        Restoration.finishUndo(
+            saveCut = trim?.let { t -> { saveCut(t).also { point("cut") } } },
+            writeChords = {},
+            dropBackups = {
+                r.finishRecovery(keys) {
+                    point("released")
+                    if (RecoveryHold.GUITAR in keys) { guitarBackup.delete(); backupCut.delete() }
+                    if (RecoveryHold.CHORDS in keys) r.chordsBackupDir().deleteRecursively()
+                    for (p in parts) r.backupDir(p).deleteRecursively()
+                }
+            },
+        )
     }
 
-    @Test
-    fun retryAfterAFailureFinishesTheRestoration() {
-        afterContinuation()
-        val plan = planNow()
-        runCatching { persist(plan, failNotes = true) }
-        // Undo again: the plan is worked out the same way (the app's memory and the track are as before).
-        val again = planNow()
-        assertEquals(plan, again)
-        persist(again)
-        val (notes, follows) = reopen()
-        assertEquals(original, notes)
-        assertTrue(follows)
+    /** The Undo of the added bars (RiffleyViewModel.undoAddedBars): prepare, then the restore. */
+    private fun undo(
+        plan: BassUndo,
+        crashAt: String? = null,
+        writeNotes: ((File, List<PlayedNote>) -> Unit)? = null,
+        saveCut: (String) -> Boolean = { cut.writeText(it); true },
+    ) {
+        val r = recovery()
+        ContinuationUndo.prepare(
+            r, guitarBackup, target(plan), plan,
+            partFiles = { bassFiles }, notesFileName = { notesFile.name }, staging = File(dir, "undo_target.tmp"),
+            writeNotes = writeNotes ?: { f, n -> HumTextFiles(File(f.parentFile, "analysis.tmp"), f).saveNotes(n) },
+        )
+        if (crashAt == "prepared") throw Crash()
+        restore(r, ContinuationUndo.keys(plan), crashAt, saveCut)
     }
 
+    /** The idea opened again: a change left unfinished is recovered by Undo, from the held backups only. */
+    private fun reopenAndRecover(crashAt: String? = null): List<Int> {
+        val r = recovery()
+        val keys = r.restorableKeys()
+        if (keys.isNotEmpty()) restore(r, keys, crashAt)
+        return keys
+    }
+
+    private enum class Arrangement { EIGHT_BARS, TWELVE_BARS, MIXED }
+
+    /** What the idea's files hold, read the way the app reads them on opening. */
+    private fun arrangement(): Arrangement {
+        val notes = hum.loadNotes() ?: emptyList()
+        val parts = listOf(PartIdentity(part, partId, notes))
+        val m = BassLink.migrate(chords.loadMeta(), parts)
+        val follows = BassLink.follows(m, parts)
+        return when {
+            guitar.readText() == "take-8" && chords.loadChart() == chart8 && notes == original && follows && cut.readText() == "-1" ->
+                Arrangement.EIGHT_BARS
+            guitar.readText() == "take-12" && chords.loadChart() == chart12 && notes == extended && follows -> Arrangement.TWELVE_BARS
+            else -> Arrangement.MIXED
+        }
+    }
+
+    private fun backupsGone() = !guitarBackup.exists() && !recovery().chordsBackupDir().exists() && !recovery().backupDir(part).exists()
+
+    // ---- interruption at every stage ----
+
     @Test
-    fun stoppingAfterAnyStepLeavesTheBassLinked() {
-        // Each prefix of the Undo's writes, as if the app closed (or a write failed) right after it.
-        for (stopAfter in 0..3) {
+    fun anUndoStoppedAtAnyStageEndsAsOneWholeArrangementAfterReopening() {
+        val keys = listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part)
+        for (stage in listOf("before", "inPrepare", "prepared", "guitar", "inBass", "bass", "chords", "cut", "released", "none")) {
+            dir.listFiles()!!.forEach { it.deleteRecursively() }
+            loaded.clear()
             afterContinuation()
-            val plan = planNow() as BassUndo.Restore
-            val after = BassContinuation.metaAfterUndo(plan, meta(original))
-            if (stopAfter >= 1) { chords.saveChart(chart8); chords.saveMeta(after.copy(pendingWritten = plan.replaced)) }
-            if (stopAfter >= 2) hum.saveNotes(plan.notes)
-            if (stopAfter >= 3) chords.saveMeta(after)
-            val (notes, follows) = reopen()
-            assertTrue("stopped after step $stopAfter", follows)
-            assertEquals(if (stopAfter >= 2) original else extended, notes)
+            val plan = planNow()
+            assertEquals(BassUndo.Restore(part, original, extended), plan)
+            failLoad = { slot -> if (stage == "inBass" && slot == bassSpec.notesSlot) throw Crash() }
+            try {
+                when (stage) {
+                    "before" -> throw Crash()
+                    "inPrepare" -> undo(plan, writeNotes = { _, _ -> throw Crash() }) // the chords' target is written, the bass's isn't
+                    "none" -> undo(plan)
+                    else -> undo(plan, crashAt = stage)
+                }
+                assertEquals("finished", "none", stage)
+            } catch (e: Crash) {
+                // The app closed.
+            }
+            failLoad = {}
+            // Reopened: what the files say is unfinished is exactly the Undo's arrangement, or nothing.
+            val held = recovery().restorableKeys()
+            val begun = stage !in listOf("before", "inPrepare")
+            val unfinished = begun && stage !in listOf("released", "none")
+            assertEquals(stage, if (unfinished) keys else emptyList<Int>(), held)
+            val recovered = reopenAndRecover()
+            assertEquals(stage, held, recovered)
+            // Never an eight-bar guitar with the twelve-bar bass (or any other mix): the earlier arrangement whole,
+            // or (stopped before the Undo had begun) the later one untouched.
+            assertEquals(stage, if (begun) Arrangement.EIGHT_BARS else Arrangement.TWELVE_BARS, arrangement())
+            if (begun && stage != "released") assertTrue(stage, backupsGone())
+            if (!begun) {
+                // Nothing held, nothing lost: the take before the bars is still in its backup.
+                assertEquals("take-8", guitarBackup.readText())
+                assertTrue(recovery().heldKeys().isEmpty())
+            }
+            assertTrue(recovery().restorableKeys().isEmpty())
         }
-        // A failure in the last step alone: the notes are back and still linked.
-        afterContinuation()
-        runCatching { persist(planNow(), failFinalMeta = true) }
-        assertEquals(original to true, reopen())
     }
 
     @Test
-    fun aBusyOrUnsavedBassMakesTheWholeUndoWait() {
+    fun theMismatchTheEarlierReadingAcceptedIsNeverTheResult() {
+        // Stopped after the guitar came back and before the bass did.
+        afterContinuation()
+        try { undo(planNow(), crashAt = "guitar") } catch (e: Crash) { }
+        assertEquals("take-8", guitar.readText())
+        assertEquals(extended, hum.loadNotes())
+        // Before (9ca40af): on reopening, BassLink.settle accepted whatever the track played as the written bass,
+        // so an eight-bar take with the twelve-bar bass passed for a finished, linked arrangement.
+        val parts = listOf(PartIdentity(part, partId, extended))
+        val candidate = legacySettle(meta(original), pending = extended, parts)
+        assertTrue(BassLink.follows(candidate, parts))
+        // Now: the files say the Undo is unfinished, Undo offers to finish it, and it ends as the eight bars whole.
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        reopenAndRecover()
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+    }
+
+    @Test
+    fun aRecoveryStoppedAgainIsFinishedOnTheNextReopening() {
+        afterContinuation()
+        try { undo(planNow(), crashAt = "guitar") } catch (e: Crash) { }
+        for (stage in listOf("guitar", "bass", "chords", "cut")) {
+            try { reopenAndRecover(crashAt = stage) } catch (e: Crash) { }
+            assertEquals(stage, listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        }
+        reopenAndRecover()
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertTrue(backupsGone())
+    }
+
+    // ---- repeated failures and retries ----
+
+    @Test
+    fun twoNoteWriteFailuresBeforeAnythingChangesLeaveTheTwelveBarsAndTheUndoWorksAfter() {
+        afterContinuation()
+        repeat(2) { attempt ->
+            try {
+                undo(planNow(), writeNotes = { _, _ -> throw IOException("storage full") })
+                fail("the Undo must not finish")
+            } catch (e: IOException) {
+                // Reported; the app puts the step back on the Undo list.
+            }
+            assertEquals("attempt $attempt", Arrangement.TWELVE_BARS, arrangement())
+            assertTrue(recovery().heldKeys().isEmpty())
+            assertFalse(File(dir, "undo_target.tmp").exists())
+            assertEquals("take-8", guitarBackup.readText())
+        }
+        // The plan is worked out again from what the files hold, unchanged.
+        undo(planNow())
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertTrue(backupsGone())
+    }
+
+    @Test
+    fun twoNoteWriteFailuresWhileTheBassGoesBackAreRetriedFromTheHeldBackups() {
+        afterContinuation()
+        // The notes file can't be replaced (a directory squats on its temporary name).
+        val block = File(dir, notesFile.name + ".tmp")
+        File(block, "x").mkdirs()
+        try {
+            undo(planNow())
+            fail("the Undo must not finish")
+        } catch (e: IOException) { }
+        // Half done, and the files say so: the guitar is back, the bass and the chart aren't yet.
+        assertEquals("take-8", guitar.readText())
+        assertEquals(Arrangement.MIXED, arrangement())
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        // Second failure: the recovery (after reopening) fails the same way and holds everything again.
+        try {
+            reopenAndRecover()
+            fail("the recovery must not finish")
+        } catch (e: IOException) { }
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        // The target is still in the backups, whatever the screen was shown meanwhile.
+        assertEquals(original, HumTextFiles(File(dir, "none"), File(recovery().backupDir(part), notesFile.name)).loadNotes())
+        assertEquals(meta(original), ChordStore(recovery().chordsBackupDir()).loadMeta())
+        block.deleteRecursively()
+        reopenAndRecover()
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertTrue(backupsGone())
+    }
+
+    @Test
+    fun failedSaveStepsLeaveTheRetryReadingTheBackupsNotTheScreen() {
+        afterContinuation()
+        val plan = planNow() as BassUndo.Restore
+        // The cut can't be saved, twice: the files are back, the backups and their holds stay.
+        try {
+            undo(plan, saveCut = { false })
+            fail("the Undo must not finish")
+        } catch (e: IOException) { }
+        // The app's completion callback runs anyway (SaveQueue does after a failed save step). It now reads the
+        // chart, the bass memory and the notes back from the files, so the screen is what the disk holds.
+        val screenNotes = hum.loadNotes()
+        val screenMeta = chords.loadMeta()
+        assertEquals(original, screenNotes)
+        assertEquals(meta(original), screenMeta)
+        // Before (9ca40af): the callback set the bass on screen from the plan, without the disk (toDisk = false); a
+        // failed note write left the disk on the extended bass while the screen and the next Undo's plan used the
+        // original one.
+        val candidateScreen = plan.notes
+        val candidateDisk = plan.replaced
+        assertNotEquals(candidateScreen, candidateDisk)
+        // The next Undo is the recovery (the keys are held), which reads only the backups.
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        try {
+            restore(recovery(), recovery().restorableKeys(), null, saveCut = { false })
+            fail("the recovery must not finish")
+        } catch (e: IOException) { }
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS, part), recovery().restorableKeys())
+        reopenAndRecover()
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertTrue(backupsGone())
+    }
+
+    // ---- what is not the continuation's bass ----
+
+    @Test
+    fun aBusyOrUnsavedBassMakesTheWholeUndoWaitWithNothingChanged() {
         // Busy covers a new hum saving, being analysed, or held unsaved after a failed save (AnalysisHold.trackBusy).
         assertEquals(BassUndo.Wait, planNow(busy = true))
         assertTrue(AnalysisHold.trackBusy(part, emptyList(), PendingTakes(), UnsavedTakes().withFailed(Slots.raw(part))))
         assertTrue(AnalysisHold.trackBusy(part, listOf(part), PendingTakes(), UnsavedTakes()))
-        // Waiting changes nothing on disk.
+        // The app returns before preparing anything: the files are as they were.
         afterContinuation()
-        assertEquals(extended to true, reopen())
+        assertEquals(Arrangement.TWELVE_BARS, arrangement())
+        assertTrue(recovery().heldKeys().isEmpty())
     }
 
     @Test
-    fun anIndependentlyEditedOrReplacedBassIsLeftAlone() {
+    fun anIndependentlyEditedBassIsNeverTouchedEvenWhenTheUndoIsInterrupted() {
         val edited = extended.dropLast(1) + note(2.0, 47)
         assertEquals(BassUndo.Leave, planNow(plays = edited))
         assertEquals(BassUndo.Leave, planNow(id = 5L)) // another track in that slot
         assertEquals(BassUndo.Leave, BassContinuation.undoPlan(null, extended, listOf(PartIdentity(part, partId, extended))) { false })
-        // The Undo then writes only the chart's memory; the player's notes stay as they are on disk.
-        chords.saveMeta(meta(extended))
-        hum.saveNotes(edited)
-        persist(BassUndo.Leave)
-        val (notes, follows) = reopen()
-        assertEquals(edited, notes)
-        assertFalse(follows) // the player's own bass: no longer the written one
+        assertEquals(listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS), ContinuationUndo.keys(BassUndo.Leave))
+        // The bass track's own older backup (from an earlier recording) must survive too.
+        val older = recovery().backupDir(part).apply { mkdirs() }
+        File(older, notesFile.name).writeText("older")
+        for (crash in listOf("guitar", "chords", null)) {
+            afterContinuation(bassNotes = edited)
+            try { undo(BassUndo.Leave, crashAt = crash) } catch (e: Crash) { }
+            reopenAndRecover()
+            assertEquals("take-8", guitar.readText())
+            assertEquals(chart8, chords.loadChart())
+            assertEquals(edited, hum.loadNotes()) // the player's notes, as they were
+            assertEquals("older", File(older, notesFile.name).readText())
+            val parts = listOf(PartIdentity(part, partId, edited))
+            assertFalse(BassLink.follows(BassLink.migrate(chords.loadMeta(), parts), parts)) // theirs, not the written one
+            assertTrue(recovery().restorableKeys().isEmpty())
+        }
+    }
+
+    @Test
+    fun aBassBackupHeldByAnotherUnfinishedChangeIsNeverReplaced() {
+        afterContinuation()
+        val r = recovery()
+        File(r.backupDir(part), notesFile.name).apply { parentFile.mkdirs() }.writeText("held")
+        r.begin(listOf(part))
+        try {
+            undo(planNow())
+            fail("the Undo must not start")
+        } catch (e: IOException) { }
+        assertEquals("held", File(r.backupDir(part), notesFile.name).readText())
+        assertEquals(listOf(part), recovery().restorableKeys())
+        // Nothing of the arrangement was touched, and the Undo's own target was never held.
+        assertEquals("take-12", guitar.readText())
+        assertEquals(chart12, chords.loadChart())
+        assertEquals(extended, hum.loadNotes())
+    }
+
+    @Test
+    fun aMissingTakeBackupRefusesTheUndoAndNeverDeletesTheTake() {
+        afterContinuation()
+        guitarBackup.delete()
+        try {
+            undo(planNow())
+            fail("the Undo must not start")
+        } catch (e: IOException) { }
+        assertEquals(Arrangement.TWELVE_BARS, arrangement())
+        assertTrue(guitar.exists())
+        assertTrue(recovery().heldKeys().isEmpty())
     }
 
     @Test
     fun anUnchangedGeneratedBassKeepsItsLink() {
         afterContinuation()
-        persist(planNow())
+        undo(planNow())
         val m = chords.loadMeta()
         val parts = listOf(PartIdentity(part, partId, hum.loadNotes()!!))
         assertTrue(BassLink.follows(m, parts))
         // And the next continuation remembers it again as the bass that follows.
         assertEquals(FollowingBass(partId, original), BassContinuation.before(m, parts))
+        // The chord memory is saved in the format every version reads.
+        assertEquals("2 RootFifth 5 77\n0.0 0.5 36\n0.5 1.0 43\n1.0 1.5 36", ChordMeta.encode(m))
     }
 
-    @Test
-    fun thePendingNotesAreSkippedByOlderVersionsAndNeverKeptInMemory() {
-        val withPending = meta(original).copy(pendingWritten = extended)
-        val text = ChordMeta.encode(withPending)
-        assertEquals(withPending, ChordMeta.decode(text))
-        // An older version's reader: only "start end midi" lines.
-        val older = text.lines().drop(1).filter { it.split(" ").size == 3 }
-        assertEquals(original.size, older.size)
-        // A memory without pending notes is saved exactly as before.
-        assertEquals("2 RootFifth 5 77\n0.0 0.5 36\n0.5 1.0 43\n1.0 1.5 36", ChordMeta.encode(meta(original)))
-        // Settled on reading: whichever the track plays.
-        val p = listOf(PartIdentity(part, partId, extended))
-        assertEquals(meta(extended), BassLink.settle(withPending, p))
-        assertEquals(meta(original), BassLink.settle(withPending, listOf(PartIdentity(part, partId, original))))
-        assertNull(BassLink.settle(withPending, listOf(PartIdentity(part, partId, emptyList()))).pendingWritten.firstOrNull())
+    /** BassLink.settle as 9ca40af had it: a pending memory took whichever notes the track played. */
+    private fun legacySettle(meta: ChordMeta, pending: List<PlayedNote>, parts: List<PartIdentity>): ChordMeta {
+        val plays = parts.firstOrNull { it.index == meta.bassPart }?.notes
+        return if (plays == pending) meta.copy(written = pending) else meta
     }
 }

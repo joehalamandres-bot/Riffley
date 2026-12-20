@@ -75,6 +75,7 @@ import com.riffley.app.data.ChordContinuation
 import com.riffley.app.data.ChordFollowUp
 import com.riffley.app.data.ChordJobs
 import com.riffley.app.data.ChordRequest
+import com.riffley.app.data.ContinuationUndo
 import com.riffley.app.data.FollowingBass
 import com.riffley.app.data.GridLock
 import com.riffley.app.data.TakeGrid
@@ -399,7 +400,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Opening another idea empties the engine: a recording only it holds would be lost.
         if (unsavedBlocks(unsaved.mayLeaveIdea())) return false
         val s = _state.value
-        if (saves.busy || s.parts.any { it.analysing } || s.exporting) {
+        // A new guitar take still being finished (reloaded, cut, its chords found): leaving now would drop its chords
+        // and reopen the new audio with the chart of the take before it. Released once they are found, fail or are
+        // set aside (ChordJobs), never later.
+        if (saves.busy || s.parts.any { it.analysing } || s.exporting || guitarFinishing) {
             _state.update { it.copy(message = "One moment, Riffley is still working on this idea.") }
             return false
         }
@@ -1161,7 +1165,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         /** Put the cut back where it was ([frames], -1 = no cut). */
         class Cut(val frames: Long) : UndoStep("Undo cut")
         /** Bring back the take kept in the backup file. */
-        class RestoreTake(label: String, val chords: ChordSnapshot? = null, val bass: FollowingBass? = null) : UndoStep(label)
+        class RestoreTake(
+            label: String,
+            val chords: ChordSnapshot? = null,
+            val bass: FollowingBass? = null,
+            /** Bars were added: undone as one held, recoverable arrangement (see [ContinuationUndo]). */
+            val continuation: Boolean = false,
+        ) : UndoStep(label)
         /**
          * Bring back instrument track [part] as kept in its hum backup folder.
          * [dropIfEmpty]: the track was made by the step being undone, so take it away.
@@ -1350,24 +1360,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             ) {
                 step.chords?.let { restoreChords(it, save = false) }
             }
-            is UndoStep.RestoreTake -> restoreFromBackups(
-                step, guitar = true, parts = emptyList(),
-                // The chord files and the bass notes are saved with the take, before its backup goes: if any of it
-                // can't be written the Undo is offered again, and what is on disk always keeps the bass linked.
-                persistChords = { f ->
-                    step.chords?.let { snap ->
-                        BassContinuation.persist(
-                            bassPlan, snap.meta,
-                            writeChords = { m -> writeChords(f, snap.chart, snap.detected, snap.chroma, m) },
-                            saveNotes = { part, notes -> f.hums[part].saveNotes(notes) },
-                            saveMeta = { m -> f.chords.saveMeta(m) },
-                        )
-                    }
-                },
-            ) {
-                step.chords?.let { restoreChords(it.copy(meta = BassContinuation.metaAfterUndo(bassPlan, it.meta)), save = false) }
-                // Already saved above: only the screen and the engine follow.
-                if (bassPlan is BassUndo.Restore) setEditedNotes(bassPlan.part, bassPlan.notes, toDisk = false)
+            is UndoStep.RestoreTake -> {
+                val snap = step.chords
+                if (step.continuation && snap != null) undoAddedBars(step, snap, bassPlan)
+                else restoreFromBackups(
+                    step, guitar = true, parts = emptyList(),
+                    persistChords = { f -> snap?.let { writeChords(f, it.chart, it.detected, it.chroma, it.meta) } },
+                ) {
+                    snap?.let { restoreChords(it, save = false) }
+                }
             }
             is UndoStep.ChartEdit -> {
                 changeChart(step.chart, undoLabel = null)
@@ -1386,6 +1387,37 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /**
+     * Undo of bars added to a take: the guitar take, the chord files and (per [bassPlan]) the bass that followed the
+     * chords go back as one arrangement. Everything it brings back is first put in the backups and held
+     * ([ContinuationUndo.prepare]); the restore then reads only those. If it stops halfway (a failed write, the app
+     * closing) the holds stay and Undo offers to finish it from the same backups, after reopening too. What is shown
+     * afterwards is read back from the files, so a failed save step never leaves the screen ahead of the disk.
+     */
+    private fun undoAddedBars(step: UndoStep.RestoreTake, snap: ChordSnapshot, bassPlan: BassUndo) {
+        val parts = listOfNotNull((bassPlan as? BassUndo.Restore)?.part)
+        // The bass track's backup folder is about to hold the bass this Undo brings back: older steps that relied on
+        // what it held can't be undone any more.
+        if (parts.isNotEmpty()) forgetBackups(take = false, parts = parts.toSet())
+        val meta = ContinuationUndo.metaAfter(bassPlan, snap.meta)
+        restoreFromBackups(
+            step, guitar = true, parts = parts, chordFiles = true,
+            prepare = { f ->
+                ContinuationUndo.prepare(
+                    f.recovery, f.song.backupFile(GUITAR_TRACK),
+                    writeChords = { cs -> writeChords(cs, snap.chart, snap.detected, snap.chroma, meta) },
+                    plan = bassPlan,
+                    partFiles = { partFiles(f, it) },
+                    notesFileName = { f.hums[it].notesFile().name },
+                    staging = File(f.song.trackFile(GUITAR_TRACK).parentFile, "undo_target.tmp"),
+                )
+            },
+        ) {
+            // The chart, the bass memory and the bass notes as the files now hold them.
+            loadChords()
+        }
+    }
+
+    /**
      * Undo of [step], kept in backup files: puts the guitar take ([guitar])
      * and instrument tracks [parts] back, then runs [then]. The backups are
      * deleted only once everything is back and its cut and chord files are
@@ -1398,7 +1430,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         persistChords: (IdeaFiles) -> Unit = {},
         /** A recovery of an arrangement edit: the chord files go back from their backup too. */
         chordFiles: Boolean = false,
-        then: () -> Unit,
+        /** Save queue, before anything is restored (see [ContinuationUndo.prepare]); throwing fails the Undo with nothing changed. */
+        prepare: (IdeaFiles) -> Unit = {},
+        then: suspend () -> Unit,
     ) {
         engine.stopTransport()
         val failMessage = "Couldn't fully put that back (storage full, or a saved recording is damaged). " +
@@ -1417,6 +1451,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         })
         save(
             work = { f ->
+                prepare(f)
                 val trim = if (guitar) restoreGuitarFiles(f) else null
                 val loaded = parts.associateWith { restoreHumFiles(f, it) }
                 if (chordFiles) SafeFiles.restoreFromDir(f.chords.files(), f.recovery.chordsBackupDir())
@@ -1532,8 +1567,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         get() = GridLock.locked(
             transportBusy = _state.value.transport.let { it != Transport.Idle && it != Transport.ClickOnly },
             // From Record until the take is saved, cut and its chords found: the grid it was recorded on stays put.
-            guitarFinishing = GUITAR_TRACK in pendingTakes.tracks || chordJobs.running?.finishesTake == true,
+            guitarFinishing = guitarFinishing,
         )
+
+    /** From Record until the guitar take is saved, reloaded, cut and its own chords are found (or failed, or set aside). */
+    private val guitarFinishing: Boolean
+        get() = GUITAR_TRACK in pendingTakes.tracks || chordJobs.finishingTake
 
     override fun setBpm(bpm: Int) = updateSettings { it.copy(bpm = bpm.coerceIn(40, 240)) }
     override fun nudgeBpm(delta: Int) = setBpm(_state.value.settings.bpm + delta)
@@ -1574,7 +1613,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val chordsChanged = next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar ||
             next.tuning != tempoBefore.tuning || next.detune != tempoBefore.detune || next.capo != tempoBefore.capo
         val chart = _state.value.chords.chart
-        if (chordsChanged && _state.value.take.hasAudio && (chart == null || !chart.edited)) findChordsNow(followRequest())
+        if (chordsChanged && _state.value.take.hasAudio) {
+            // A Listen again still running heard the take on the grid (or tuning) before: it starts again on this one,
+            // and its old answer is dropped. The chart fixed by hand stays until the new one is in.
+            val again = ChordFollowUp.restartListenAgain(chordJobs.running, next.bpm, next.beatsPerBar)
+            if (again != null) findChordsNow(again)
+            else if (chart == null || !chart.edited) findChordsNow(followRequest())
+        }
     }
 
     override fun setTuning(tuning: GuitarTuning) = updateSettings { it.copy(tuning = tuning) }
@@ -2331,6 +2376,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     // The bass that followed the chords is extended with the bars: Undo puts the old one back with them.
                     // Taken with the chart's snapshot, so the two always agree.
                     bass = if (from > 0) BassContinuation.before(chordMeta, _state.value.partIdentities) else null,
+                    continuation = from > 0,
                 )
             } else {
                 UndoStep.RestoreHum(part, "Undo new ${partName(part)}")
@@ -2623,10 +2669,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         }
         detectedChart = loaded.first.second
         chordChroma = loaded.first.third
-        // The tracks are loaded first, so a link saved before tracks had ids can be checked now, and so can one saved
-        // while an Undo was putting the bass back.
-        val parts = _state.value.partIdentities
-        val meta = BassLink.migrate(BassLink.settle(loaded.second.first, parts), parts)
+        // The tracks are loaded first, so a link saved before tracks had ids can be checked now.
+        val meta = BassLink.migrate(loaded.second.first, _state.value.partIdentities)
         val counts = loaded.second.second
         _state.update {
             it.copy(
@@ -2661,11 +2705,14 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     }
 
     /** The idea's chord files, as they are now. Save queue. */
-    private fun writeChords(f: IdeaFiles, chart: ChordChart?, detected: ChordChart?, chroma: List<FloatArray>, meta: ChordMeta) {
-        f.chords.saveChart(chart)
-        f.chords.saveDetected(detected)
-        f.chords.saveChroma(chroma)
-        f.chords.saveMeta(meta)
+    private fun writeChords(f: IdeaFiles, chart: ChordChart?, detected: ChordChart?, chroma: List<FloatArray>, meta: ChordMeta) =
+        writeChords(f.chords, chart, detected, chroma, meta)
+
+    private fun writeChords(cs: ChordStore, chart: ChordChart?, detected: ChordChart?, chroma: List<FloatArray>, meta: ChordMeta) {
+        cs.saveChart(chart)
+        cs.saveDetected(detected)
+        cs.saveChroma(chroma)
+        cs.saveMeta(meta)
     }
 
     /** Beats in the song as it plays (to the cut). */
@@ -2729,15 +2776,26 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         showChordsBusy()
         val st = s.settings
         chordJob = viewModelScope.launch {
-            val d = withContext(Dispatchers.Default) {
-                val examples = ChordLearning.forDetector(learning.all(), GuitarSetup.key(st.tuning, st.detune))
-                engine.detectChords(GUITAR_TRACK, request.bpm, request.beatsPerBar, GuitarSetup.drones(st.tuning, st.detune, st.capo), examples)
+            // A detector that throws counts as one that found nothing: the answer is still taken (and the guards a
+            // take's chords hold, on the grid and on leaving the idea, released), never left running for good.
+            val d = try {
+                withContext(Dispatchers.Default) {
+                    val examples = ChordLearning.forDetector(learning.all(), GuitarSetup.key(st.tuning, st.detune))
+                    engine.detectChords(GUITAR_TRACK, request.bpm, request.beatsPerBar, GuitarSetup.drones(st.tuning, st.detune, st.capo), examples)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
             }
             // Set aside meanwhile (Undo, another detection, another idea): its answer belongs to nothing any more.
             if (!chordJobs.finish(ticket)) return@launch
             showChordsBusy()
             val found = d?.let { ChordChart.fromDetected(it, request.beatsPerBar, request.bpm) }
-            val out = ChordFollowUp.outcome(request, found, _state.value.chords.chart, songBeats())
+            val grid = _state.value.settings
+            // Heard on a grid the song no longer has (only a take's own chords may be): never applied.
+            val out = if (!ChordFollowUp.onSongGrid(request, grid.bpm, grid.beatsPerBar)) null
+            else ChordFollowUp.outcome(request, found, _state.value.chords.chart, songBeats())
             if (out != null) {
                 if (d != null && found != null) {
                     detectedChart = found

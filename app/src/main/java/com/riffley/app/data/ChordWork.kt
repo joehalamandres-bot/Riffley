@@ -80,6 +80,21 @@ object ChordFollowUp {
         return kept.fitTo(maxOf(length, kept.totalBeats))
     }
 
+    /**
+     * The tempo, time signature or tuning changed while [running] was being listened for: a Listen again is
+     * started again on the new grid (its old answer is then dropped, see [ChordJobs]); null for anything else.
+     */
+    fun restartListenAgain(running: ChordRequest?, bpm: Int, beatsPerBar: Int): ChordRequest? =
+        if (running is ChordRequest.ListenAgain) ChordRequest.ListenAgain(bpm, beatsPerBar) else null
+
+    /**
+     * Whether an answer to [request] may still be applied with the song on [bpm] and [beatsPerBar]: a take's own
+     * chords always (they are on the take's grid by design, see [relistenOnSongGrid]); anything else only on the
+     * song's grid as it is now.
+     */
+    fun onSongGrid(request: ChordRequest, bpm: Int, beatsPerBar: Int): Boolean =
+        request.finishesTake || (request.bpm == bpm && request.beatsPerBar == beatsPerBar)
+
     /** After a take's chords were found on its own grid: a chart the detector owns is heard again on the song's grid, if that moved. */
     fun relistenOnSongGrid(chart: ChordChart?, request: ChordRequest, bpm: Int, beatsPerBar: Int): Boolean =
         (request.bpm != bpm || request.beatsPerBar != beatsPerBar) && (chart == null || !chart.edited)
@@ -118,6 +133,9 @@ class ChordJobs {
         private set
 
     val busy: Boolean get() = running != null
+
+    /** A guitar take's own chords are being found: its grid stays put and the idea may not be left until they are. */
+    val finishingTake: Boolean get() = running?.finishesTake == true
 
     /** Starts [request]; the ticket its answer must show. */
     fun start(request: ChordRequest): Long {

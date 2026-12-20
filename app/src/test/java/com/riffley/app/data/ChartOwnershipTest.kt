@@ -32,7 +32,7 @@ class ChartOwnershipTest {
         ChordChart.fromDetected(DetectedChords(perBar.flatMap { c -> List(bpb) { c } }, 0, false), bpb, bpm)
 
     /** The app's chart state and the steps a guitar take goes through, as the ViewModel has them. */
-    private inner class Song(var chart: ChordChart?, var detected: ChordChart?, val bpm: Int = 120, val bpb: Int = 4) {
+    private inner class Song(var chart: ChordChart?, var detected: ChordChart?, var bpm: Int = 120, var bpb: Int = 4) {
         var songBars = chart?.barCount ?: 0
         val jobs = ChordJobs()
         var takeFinishing = false
@@ -59,12 +59,23 @@ class ChartOwnershipTest {
         fun answer(found: ChordChart?, forTicket: Long = ticket): Boolean {
             val request = jobs.running ?: return false
             if (!jobs.finish(forTicket)) return false
+            // Heard on a grid the song no longer has (only a take's own chords may be): never applied.
+            if (!ChordFollowUp.onSongGrid(request, bpm, bpb)) return true
             val out = ChordFollowUp.outcome(request, found, chart, songBars * bpb) ?: return true
             if (found != null) detected = found
             else if (out.heardBeats >= 0) detected = ChordFollowUp.keepHeard(detected, out.heardBeats, out.chart?.totalBeats ?: 0)
             out.undoChart?.let { undoChart = it; undoSteps++ }
             chart = out.chart
             return true
+        }
+
+        // RiffleyViewModel.updateSettings (the chord part): the tempo or the time signature changed.
+        fun setGrid(newBpm: Int, newBpb: Int) {
+            bpm = newBpm
+            bpb = newBpb
+            val again = ChordFollowUp.restartListenAgain(jobs.running, bpm, bpb)
+            if (again != null) findChordsNow(again)
+            else if (chart == null || !chart!!.edited) findChordsNow(ChordRequest.Follow(bpm, bpb))
         }
 
         /** Record pressed to continue from [keepBars] bars: refused, or the original chart and boundary captured. */
@@ -362,6 +373,142 @@ class ChartOwnershipTest {
         jobs.cancel()
         jobs.start(ChordRequest.ListenAgain(120, 4))
         assertFalse(GridLock.locked(transportBusy = false, guitarFinishing = jobs.running?.finishesTake == true))
+    }
+
+    // ---- Round 3, C1: leaving the idea while a new take's chords are found ----
+
+    @Test
+    fun leavingTheIdeaWaitsForANewTakesChordsAndTheReopenedChartIsTheNewOne() {
+        val dir = java.nio.file.Files.createTempDirectory("chart-switch").toFile()
+        try {
+            val store = ChordStore(dir)
+            // Eight bars with a fixed chord, cut to four, four bars of new harmony added; the save has finished.
+            val heard = chart(listOf(C, G, Am, F, C, G, Am, F), 120)
+            val fixed = heard.setChord(1, E)
+            val song = Song(fixed, heard)
+            store.saveChart(fixed)
+            song.applyTrim(4)
+            val request = song.record(keepBars = 4)!!
+            song.finish(request, fullBars = 8, cutBars = null)
+            // The detector hasn't answered yet: leaving the idea is refused (canLeaveIdea: guitarFinishing).
+            assertTrue(song.jobs.finishingTake)
+            // Before: nothing refused it, switchTo set the detection aside, and the idea reopened with the chart of the
+            // take before (bars 5-8 the old harmony over the new audio).
+            val candidate = ChordJobs().apply { start(request) }
+            candidate.cancel()
+            assertFalse(candidate.finishingTake)
+            assertEquals(listOf(C, E, Am, F, C, G, Am, F), store.loadChart()!!.chordPerBeat().chunked(4).map { it.first() })
+            // The answer comes: the guard is released and the chart is saved (saveChords).
+            assertTrue(song.answer(chart(listOf(C, G, Am, F, Dm, Dm, E, E), 120)))
+            assertFalse(song.jobs.finishingTake)
+            store.saveChart(song.chart)
+            // Reopened: the new bars' chords, the fixed one kept.
+            assertEquals(listOf(C, E, Am, F, Dm, Dm, E, E), store.loadChart()!!.chordPerBeat().chunked(4).map { it.first() })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aFailedOrSetAsideDetectionReleasesTheIdeaToo() {
+        val heard = chart(listOf(C, G, Am, F), 120)
+        val fixed = heard.setChord(0, E)
+        // Failed (no chords found, or the detector threw: the app takes that as nothing found).
+        val failed = Song(fixed, heard)
+        failed.finish(failed.record(keepBars = 4)!!, fullBars = 8, cutBars = null)
+        assertTrue(failed.jobs.finishingTake)
+        failed.answer(null)
+        assertFalse(failed.jobs.finishingTake)
+        assertEquals(listOf(E, G, Am, F, null, null, null, null), failed.chart!!.chordPerBeat().chunked(4).map { it.first() })
+        // Set aside by Undo of the take.
+        val undone = Song(fixed, heard)
+        undone.finish(undone.record(keepBars = 4)!!, fullBars = 8, cutBars = null)
+        assertTrue(undone.jobs.onUndo(touchesChart = true) is ChordRequest.Continued)
+        assertFalse(undone.jobs.finishingTake)
+        // Other chord work never holds the idea: Listen again, or the follow-up on a moved grid.
+        val jobs = ChordJobs()
+        jobs.start(ChordRequest.ListenAgain(120, 4))
+        assertFalse(jobs.finishingTake)
+        jobs.start(ChordRequest.Follow(100, 4))
+        assertFalse(jobs.finishingTake)
+    }
+
+    // ---- Round 3, C2: Listen again while the grid changes ----
+
+    @Test
+    fun aTempoChangeDuringListenAgainListensAgainOnTheNewTempo() {
+        val fixed = chart(listOf(C, G), 100).setChord(0, F)
+        val song = Song(fixed, null, bpm = 100)
+        song.findChordsNow(ChordRequest.ListenAgain(100, 4))
+        val old = song.ticket
+        song.setGrid(120, 4)
+        assertEquals(ChordRequest.ListenAgain(120, 4), song.jobs.running)
+        // The answer heard at 100 bpm arrives late: dropped; the fixed chords stay, no Undo step.
+        assertFalse(song.answer(chart(listOf(Am, Am), 100), forTicket = old))
+        assertEquals(fixed, song.chart)
+        assertEquals(0, song.undoSteps)
+        // Before: the 100 bpm answer went in over the fixed chords with the song at 120.
+        val candidate = ChordFollowUp.outcome(ChordRequest.ListenAgain(100, 4), chart(listOf(Am, Am), 100), fixed, 8)!!
+        assertEquals(100, candidate.chart!!.bpm)
+        // The new answer: in, at 120, with its Undo step bringing the fixed chords back.
+        assertTrue(song.answer(chart(listOf(Am, Dm), 120)))
+        assertEquals(120, song.chart!!.bpm)
+        assertEquals(1, song.undoSteps)
+        assertEquals(fixed, song.undoChart)
+    }
+
+    @Test
+    fun aMeterChangeDuringListenAgainListensAgainInTheNewMeter() {
+        val fixed = chart(listOf(C, G), 100).setChord(0, F)
+        val song = Song(fixed, null, bpm = 100)
+        song.findChordsNow(ChordRequest.ListenAgain(100, 4))
+        val old = song.ticket
+        song.setGrid(100, 3)
+        assertEquals(ChordRequest.ListenAgain(100, 3), song.jobs.running)
+        assertFalse(song.answer(chart(listOf(Am, Am), 100, 4), forTicket = old))
+        assertEquals(fixed, song.chart)
+        assertTrue(song.answer(chart(listOf(Am, Dm), 100, 3)))
+        assertEquals(3, song.chart!!.beatsPerBar)
+        assertEquals(fixed, song.undoChart)
+    }
+
+    @Test
+    fun undoAfterTheRestartStopsItAndKeepsTheFixedChords() {
+        val fixed = chart(listOf(C, G), 100).setChord(0, F)
+        val song = Song(fixed, null, bpm = 100)
+        song.findChordsNow(ChordRequest.ListenAgain(100, 4))
+        val first = song.ticket
+        song.setGrid(110, 4)
+        val second = song.ticket
+        assertTrue(song.jobs.onUndo(touchesChart = true) is ChordRequest.ListenAgain) // "Listen again stopped"
+        assertFalse(song.jobs.finish(first))
+        assertFalse(song.jobs.finish(second))
+        assertEquals(fixed, song.chart)
+        assertEquals(0, song.undoSteps)
+        // A failed restarted detection uses no Undo step either.
+        song.findChordsNow(ChordRequest.ListenAgain(110, 4))
+        song.setGrid(90, 4)
+        song.answer(null)
+        assertEquals(fixed, song.chart)
+        assertEquals(0, song.undoSteps)
+    }
+
+    @Test
+    fun anAnswerOnAGridTheSongNoLongerHasIsNeverAppliedButATakesOwnChordsAre() {
+        val fixed = chart(listOf(C, G), 100).setChord(0, F)
+        val song = Song(fixed, null, bpm = 100)
+        song.findChordsNow(ChordRequest.ListenAgain(100, 4))
+        song.bpm = 120 // moved without the restart (it couldn't start): the old ticket is still current
+        assertTrue(song.answer(chart(listOf(Am, Am), 100)))
+        assertEquals(fixed, song.chart)
+        assertEquals(0, song.undoSteps)
+        assertFalse(ChordFollowUp.onSongGrid(ChordRequest.Follow(100, 4), 120, 4))
+        assertTrue(ChordFollowUp.onSongGrid(ChordRequest.NewTake(100, 4), 120, 4))
+        assertTrue(ChordFollowUp.onSongGrid(ChordRequest.Continued(100, 4, null, 8), 120, 4))
+        // A change of tuning alone restarts it on the same grid; nothing else is restarted.
+        assertEquals(ChordRequest.ListenAgain(100, 4), ChordFollowUp.restartListenAgain(ChordRequest.ListenAgain(100, 4), 100, 4))
+        assertNull(ChordFollowUp.restartListenAgain(ChordRequest.Follow(100, 4), 120, 4))
+        assertNull(ChordFollowUp.restartListenAgain(null, 120, 4))
     }
 
     /** The merge as the candidate e265989 had it: every old beat kept, the detector only past the old chart's end. */

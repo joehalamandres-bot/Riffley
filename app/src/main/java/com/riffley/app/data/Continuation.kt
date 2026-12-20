@@ -1,5 +1,8 @@
 package com.riffley.app.data
 
+import java.io.File
+import java.io.IOException
+
 /**
  * What a guitar recording was started with, kept unchanged until it has been saved and shown. The transport can
  * be idle long before that (the save runs on its own queue), so nothing that finishes the recording may read the
@@ -194,33 +197,65 @@ object BassContinuation {
         val notes = toRestore(saved, writtenAfter, current) ?: return BassUndo.Leave
         return BassUndo.Restore(current.index, notes, current.notes)
     }
+}
+
+/**
+ * Undo of bars added to a take, made recoverable the way a failed arrangement edit is ([RecoveryHold]): before
+ * anything of the arrangement is touched, everything the Undo brings back is put where a recovery reads it and
+ * held there. The guitar take is already in its backup file; the chord files are written to the chords backup
+ * folder; a bass track that gets its notes back is copied to its backup folder with those notes. Only then does
+ * the Undo restore from those backups. If it stops anywhere after that (a failed write, the app closing), the
+ * holds remain: on reopening, Undo offers to finish the recovery from the same backups, so the guitar, the chart
+ * and the bass always end up as the one arrangement before the bars were added, never a mix, and each retry
+ * reads the same saved target rather than whatever the screen shows.
+ */
+object ContinuationUndo {
+    /** The [RecoveryHold] keys the Undo holds: the guitar, the chords and the bass track when its notes go back. */
+    fun keys(plan: BassUndo): List<Int> =
+        listOf(RecoveryHold.GUITAR, RecoveryHold.CHORDS) + listOfNotNull((plan as? BassUndo.Restore)?.part)
 
     /**
-     * The chord files and the bass notes an Undo of added bars puts back, in an order that keeps the saved notes and
-     * the chart's memory of them agreeing whenever it stops (a failed write throws, and the Undo is offered again;
-     * the app may close at any point): the memory first, accepting the bass both as it was and as it is now
-     * ([ChordMeta.pendingWritten]); then the notes; then the memory alone. [meta] is the memory the Undo brings back
-     * (see [metaAfterUndo]).
-     * Save queue.
+     * Save queue, before the restore. [guitarBackup]: the take before the bars were added (it must be there: an Undo
+     * of added bars never leaves no take). [writeChords] writes the chord files the Undo brings back into the store it
+     * is given. [partFiles]: an instrument track's files (its notes file among them, named [notesFileName]).
+     * [staging]: a scratch folder. [writeNotes] writes a notes file (the app's own format). Throws, holding nothing,
+     * if any of it can't be done; the arrangement is untouched then.
      */
-    fun persist(
+    fun prepare(
+        recovery: RecoveryHold,
+        guitarBackup: File,
+        writeChords: (ChordStore) -> Unit,
         plan: BassUndo,
-        meta: ChordMeta,
-        writeChords: (ChordMeta) -> Unit,
-        saveNotes: (part: Int, notes: List<PlayedNote>) -> Unit,
-        saveMeta: (ChordMeta) -> Unit,
+        partFiles: (Int) -> List<File>,
+        notesFileName: (Int) -> String,
+        staging: File,
+        writeNotes: (File, List<PlayedNote>) -> Unit = { f, n -> HumTextFiles(File(f.parentFile, f.name + ".analysis"), f).saveNotes(n) },
     ) {
-        val after = metaAfterUndo(plan, meta)
-        if (plan !is BassUndo.Restore) {
-            writeChords(after)
-            return
+        if (!guitarBackup.exists()) throw IOException("The take before the new bars is missing")
+        val keys = keys(plan)
+        for (k in keys) recovery.requireFree(k)
+        staging.deleteRecursively()
+        try {
+            val chords = File(staging, "chords")
+            if (!chords.mkdirs()) throw IOException("Couldn't make ${chords.name}")
+            val store = ChordStore(chords)
+            writeChords(store)
+            SafeFiles.copyIntoDir(store.files(), recovery.chordsBackupDir())
+            if (plan is BassUndo.Restore) {
+                val bass = File(staging, "bass")
+                if (!bass.mkdirs()) throw IOException("Couldn't make ${bass.name}")
+                val files = partFiles(plan.part)
+                for (f in files) if (f.exists()) f.copyTo(File(bass, f.name))
+                writeNotes(File(bass, notesFileName(plan.part)), plan.notes)
+                SafeFiles.copyIntoDir(files.map { File(bass, it.name) }, recovery.backupDir(plan.part))
+            }
+        } finally {
+            staging.deleteRecursively()
         }
-        writeChords(after.copy(pendingWritten = plan.replaced))
-        saveNotes(plan.part, plan.notes)
-        saveMeta(after)
+        // From here a recovery puts all of it back, whenever the app closes.
+        recovery.begin(keys)
     }
 
-    /** The chart's memory of the bass once the Undo is done: what the bass track then plays, when it is put back. */
-    fun metaAfterUndo(plan: BassUndo, meta: ChordMeta): ChordMeta =
-        if (plan is BassUndo.Restore) meta.copy(written = plan.notes, pendingWritten = emptyList()) else meta
+    /** The chart's memory of the bass the Undo brings back: what the bass track then plays, when its notes go back. */
+    fun metaAfter(plan: BassUndo, meta: ChordMeta): ChordMeta = if (plan is BassUndo.Restore) meta.copy(written = plan.notes) else meta
 }
