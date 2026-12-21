@@ -219,6 +219,11 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private val backgroundGate = BackgroundGate()
     /** The drum hits couldn't go on the drum track (a recording was on its way): put on once it is over. */
     private var drumHitsDeferred = false
+    /**
+     * The cut the last deferred drum hits were worked out for (the one shown then, which a take that failed to save
+     * doesn't share with the saved cut): the flush uses it with the take's length and the settings as they are then.
+     */
+    private var drumHitsDeferredTrim = -1L
 
     init {
         applySettingsToEngine(_state.value.settings)
@@ -2275,7 +2280,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Background changes stop the transport: only once no recording is on its way (R02).
         backgroundGate.observe(st.transport == Transport.Idle, st.armedTrack, recordingTrack)
         if (backgroundGate.open && notesDirty.isNotEmpty()) applyDirtyNotes()
-        if (backgroundGate.open && drumHitsDeferred) applyDrumsToEngine()
+        if (backgroundGate.open && drumHitsDeferred) applyDrumsToEngine(drumHitsDeferredTrim)
         if (st.transport == Transport.Idle && analysisWaiting.isNotEmpty()) retryWaitingAnalyses()
         if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
@@ -2667,7 +2672,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** The cut in the engine and on screen only: writes nothing, changes no chords. */
     private fun showTrim(frames: Long, auto: Boolean) {
         engine.setPlayEnd(GUITAR_TRACK, frames)
-        if (drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
+        // Hits still waiting for a recording to end are worked out again for this cut (the one shown from now on).
+        if (drumHitsDeferred || drumHitsBars != songBars(frames)) applyDrumsToEngine(frames)
         _state.update {
             it.copy(
                 take = it.take.copy(
@@ -3138,7 +3144,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // Putting the hits on stops the transport: refused while a recording is on its way. They are worked out
         // again from what is current (idea, groove, tempo, cut) once it is over, never an old idea's.
         drumHitsDeferred = !engine.setDrumHitsInBackground(DRUM_TRACK, hits)
-        if (!drumHitsDeferred) drumHitsBars = bars
+        if (drumHitsDeferred) drumHitsDeferredTrim = trimFrames else drumHitsBars = bars
     }
 
     private fun updateDrums(change: (DrumUiState) -> DrumUiState) {
