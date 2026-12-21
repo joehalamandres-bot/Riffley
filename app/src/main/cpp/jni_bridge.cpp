@@ -23,6 +23,9 @@ using riffley::FxSettings;
 namespace {
 OboeEngine* engine(jlong handle) { return reinterpret_cast<OboeEngine*>(handle); }
 bool validTrack(jint track) { return track >= 0 && track < riffley::kMaxTracks; }
+EngineCore::Change changeKind(jboolean background) {
+    return background ? EngineCore::Change::Background : EngineCore::Change::Deliberate;
+}
 
 std::string toString(JNIEnv* env, jstring s) {
     const char* chars = env->GetStringUTFChars(s, nullptr);
@@ -226,11 +229,12 @@ JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
 
 // After a recording that continued the song from startFrame: puts the old
 // take (read from oldPath) before it, cut or padded with silence to
-// startFrame, and saves the joined take to outPath. False, with the engine
+// startFrame (never dropping audio before keepUntil, the end of the old take as
+// it was shown: see joinTake), and saves the joined take to outPath. False, with the engine
 // and the file at outPath left as they were, if the old take can't be read
 // completely or the joined take can't be written.
 JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, jstring oldPath, jlong startFrame,
-                                   jstring outPath) {
+                                   jlong keepUntil, jstring outPath) {
     if (!validTrack(track) || startFrame < 0) return false;
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
@@ -238,7 +242,7 @@ JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, js
     riffley::Track& t = core.track(track);
     // The take before must be read completely: if not, nothing is written and the engine is left as it was.
     std::vector<float> joined;
-    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined)) return false;
+    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined, keepUntil)) return false;
     // Replaces the file only once the joined take is complete; the engine follows only if it was saved.
     if (!riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate())) return false;
     t.setTake(std::move(joined));
@@ -305,13 +309,13 @@ JNI_FN(void, nativeSetTrackFx)(JNIEnv* env, jobject, jlong h, jint track, jfloat
 }
 
 // One velocity layer (0 = softest) of a drum piece, mono at the engine's rate.
-JNI_FN(void, nativeLoadDrumSample)(JNIEnv* env, jobject, jlong h, jint piece, jint layer, jfloatArray samples) {
+// background: never stop a recording (R02); false = refused while a recording
+// is accepted, nothing changed, try again once it is over.
+JNI_FN(jboolean, nativeLoadDrumSample)(JNIEnv* env, jobject, jlong h, jint piece, jint layer, jfloatArray samples,
+                                       jboolean background) {
     std::vector<float> data(static_cast<size_t>(env->GetArrayLength(samples)));
     env->GetFloatArrayRegion(samples, 0, static_cast<jsize>(data.size()), data.data());
-    EngineCore& core = engine(h)->core();
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    core.kit().setLayer(piece, layer, std::move(data));
+    return engine(h)->core().loadDrumLayer(piece, layer, std::move(data), changeKind(background));
 }
 
 // One recorded note of a sampled instrument (see assets/instruments). Stops the transport.
@@ -330,9 +334,11 @@ JNI_FN(void, nativeLoadInstrumentZone)(JNIEnv* env, jobject, jlong h, jint instr
     core.instrument(instrument).addZone(std::move(zone));
 }
 
-// Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport.
-JNI_FN(void, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray hits) {
-    if (!validTrack(track)) return;
+// Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport;
+// background: as nativeLoadDrumSample (false = refused, nothing changed).
+JNI_FN(jboolean, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray hits,
+                                    jboolean background) {
+    if (!validTrack(track)) return false;
     EngineCore& core = engine(h)->core();
     const jsize n = env->GetArrayLength(hits) / 3;
     std::vector<float> raw(static_cast<size_t>(n) * 3);
@@ -343,9 +349,7 @@ JNI_FN(void, nativeSetDrumHits)(JNIEnv* env, jobject, jlong h, jint track, jfloa
         const int64_t frame = std::llround(static_cast<double>(raw[i * 3]) * core.sampleRate());
         if (frame >= 0) out.push_back({frame, static_cast<int>(raw[i * 3 + 1]), raw[i * 3 + 2]});
     }
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    core.drums(track).setHits(std::move(out), &core.kit());
+    return core.setDrumHits(track, std::move(out), changeKind(background));
 }
 
 // The pitch the mic hears now in Hz, 0 when there is none (tuner).
@@ -400,18 +404,16 @@ JNI_FN(jshortArray, nativeBounce)(JNIEnv* env, jobject, jlong h, jdouble tailSec
 
 // notes: [startSeconds, endSeconds, midiPitch, velocity 0..1] per note.
 // Overlapping notes (chords) need a sampled instrument (index 3 and up).
-JNI_FN(void, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument) {
-    if (!validTrack(track)) return;
+// Stops the transport; background: as nativeLoadDrumSample (false = refused).
+JNI_FN(jboolean, nativeSetNotes)(JNIEnv* env, jobject, jlong h, jint track, jfloatArray notes, jint instrument,
+                                 jboolean background) {
+    if (!validTrack(track)) return false;
     EngineCore& core = engine(h)->core();
     const jsize n = env->GetArrayLength(notes) / riffley::kNoteStride;
     std::vector<float> raw(static_cast<size_t>(n) * riffley::kNoteStride);
     env->GetFloatArrayRegion(notes, 0, n * riffley::kNoteStride, raw.data());
     std::vector<riffley::Note> out = riffley::notesFromFloats(raw.data(), raw.size(), core.sampleRate());
-    std::lock_guard<std::mutex> lock(core.controlMutex());
-    core.stopAndWait();
-    const int inst = std::clamp(static_cast<int>(instrument), 0, riffley::kInstrumentCount - 1);
-    riffley::SampledInstrument* sampler = inst >= riffley::kFirstSampled ? &core.instrument(inst) : nullptr;
-    core.notes(track).setNotes(std::move(out), static_cast<riffley::Instrument>(inst), core.sampleRate(), sampler);
+    return core.setNotes(track, std::move(out), instrument, changeKind(background));
 }
 
 // New notes (or sound) for a track while it plays: no stop, see NoteTrack::queueNotes.

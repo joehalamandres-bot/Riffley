@@ -134,6 +134,7 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
     // The take loses latencyFrames at its start when it is trimmed, so run on
     // for that long (plus a block of margin) to keep the full length.
     mArmStopAt.store(stopAtSongFrame >= 0 ? stopAtSongFrame + std::max<int64_t>(0, latencyFrames) + 1024 : -1);
+    mArmStopFrames.store(stopAtSongFrame >= 0 ? stopAtSongFrame : -1);
     mArmLatency.store(latencyFrames);
     mSongStart.store(std::max<int64_t>(0, songStartFrame));
     post(Command::CountIn);
@@ -163,6 +164,38 @@ bool EngineCore::idleWithNothingToStart() const {
     if (mState.load() != TransportState::Idle) return false;
     const Command pending = mPending.load();
     return pending == Command::None || pending == Command::Stop;
+}
+
+bool EngineCore::stopForChange(Change change) {
+    // Stopping (and so the change) would end, cancel or cut short the recording.
+    if (change == Change::Background && recordingAccepted()) return false;
+    stopAndWait();
+    return true;
+}
+
+bool EngineCore::loadDrumLayer(int piece, int layer, std::vector<float> samples, Change change) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    mKit.setLayer(piece, layer, std::move(samples));
+    return true;
+}
+
+bool EngineCore::setDrumHits(int index, std::vector<DrumHit> hits, Change change) {
+    if (index < 0 || index >= kMaxTracks) return false;
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    mDrumTracks[static_cast<size_t>(index)].setHits(std::move(hits), &mKit);
+    return true;
+}
+
+bool EngineCore::setNotes(int index, std::vector<Note> notes, int instrument, Change change) {
+    if (index < 0 || index >= kMaxTracks) return false;
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    const int inst = std::clamp(instrument, 0, kInstrumentCount - 1);
+    SampledInstrument* sampler = inst >= kFirstSampled ? &mInstruments[static_cast<size_t>(inst)] : nullptr;
+    mNoteTracks[static_cast<size_t>(index)].setNotes(std::move(notes), static_cast<Instrument>(inst), mSampleRate, sampler);
+    return true;
 }
 
 bool EngineCore::beginAnalysisHold() {
@@ -265,7 +298,11 @@ void EngineCore::applyCommand(Command command) {
 
 void EngineCore::render(const float* input, int inputFrames, float* output, int outputFrames,
                         int channels) {
-    applyCommand(mPending.exchange(Command::None, std::memory_order_acq_rel));
+    const Command taken = mPending.exchange(Command::None, std::memory_order_acq_rel);
+#ifdef RIFFLEY_TEST_HOOKS
+    if (taken != Command::None && testCommandTaken != nullptr) testCommandTaken(testCommandTakenArg);
+#endif
+    applyCommand(taken);
 
     // Input level meter, always on so the user can check the mic.
     float peak = mInputPeak.load(std::memory_order_relaxed);
@@ -365,7 +402,11 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         } else if (state == TransportState::Recording && armStopAt >= 0 && frame - countIn >= armStopAt) {
             // Record N bars: done. Keep this block's input first.
             if (armed >= 0 && recordFromInput >= 0) {
-                mTracks[static_cast<size_t>(armed)].write(input + recordFromInput, inputFrames - recordFromInput);
+                Track& stopped = mTracks[static_cast<size_t>(armed)];
+                stopped.write(input + recordFromInput, inputFrames - recordFromInput);
+                // N bars means N bars to the frame: the take is not left longer by the run-on margin or the
+                // rest of this block (that would show as an extra bar once the grid is tight or the tempo fast).
+                stopped.limitRecording(mArmStopFrames.load(std::memory_order_relaxed));
             }
             finishRecordingAndIdle();
             state = TransportState::Idle;
@@ -503,8 +544,10 @@ EngineStatus EngineCore::status() {
     const double fpb = Metronome::framesPerBeat(mSampleRate, mBpm.load());
     if (s.state != TransportState::Idle) {
         const int64_t heard = transport - mOutputLatencyFrames.load();
-        // Playing from a spot mid-song counts beats (and so bars) from the song's start.
-        const int64_t beatFrame = heard + (s.state == TransportState::Playing ? mSongStart.load() : 0);
+        // Playing, or recording from a spot mid-song (continuing a take), counts beats (and so bars) from the
+        // song's start, the same origin as songFrame. The count-in counts its own beats from zero.
+        const bool fromSongStart = s.state == TransportState::Playing || s.state == TransportState::Recording;
+        const int64_t beatFrame = heard + (fromSongStart ? mSongStart.load() : 0);
         s.beat = beatFrame < 0 ? -1 : Metronome::beatAt(beatFrame, fpb);
         s.songFrame = heard - countIn + mSongStart.load();
     }

@@ -78,7 +78,7 @@ class ReplacementHumTest {
                 File(path).writeText(engineHum)
                 return true
             }
-            override fun splice(backupPath: String, from: Long, outPath: String) = false
+            override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String) = false
             override fun length(): Long = engineHum.length.toLong()
             override fun saveReference(path: String): Boolean {
                 step("saveReference")

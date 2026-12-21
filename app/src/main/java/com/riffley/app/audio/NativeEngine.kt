@@ -161,9 +161,13 @@ class NativeEngine {
     fun repeatFrames(track: Int, start: Long, end: Long, times: Int) = lease.use(Unit) { h -> nativeRepeatFrames(h, track, start, end, times) }
     /** Takes song frames [start, end) out of a track; later audio moves earlier. Stops the transport. */
     fun deleteFrames(track: Int, start: Long, end: Long) = lease.use(Unit) { h -> nativeDeleteFrames(h, track, start, end) }
-    /** After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath]. */
-    fun spliceTake(track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean =
-        lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, outPath) }
+    /**
+     * After a take that continued the song: the old take ([oldPath]) up to [startFrame], then the new one. Saves to [outPath].
+     * [keepUntil] is the end of the old take as it was shown (cut or whole): audio before it is never dropped, and a
+     * [startFrame] that falls far short of it is refused (false) rather than cutting the old performance.
+     */
+    fun spliceTake(track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean =
+        lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, keepUntil, outPath) }
     fun clearTrack(track: Int) = lease.use(Unit) { h -> nativeClearTrack(h, track) }
     fun saveTrack(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveTrack(h, track, path) }
     fun saveReference(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveReference(h, track, path) }
@@ -178,14 +182,25 @@ class NativeEngine {
     fun loadReferenceChecked(track: Int, path: String): Boolean = lease.use(false) { h -> nativeLoadReferenceChecked(h, track, path) }
     fun setTrackMuted(track: Int, audioMuted: Boolean, notesMuted: Boolean) =
         lease.use(Unit) { h -> nativeSetTrackMuted(h, track, audioMuted, notesMuted) }
-    /** One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. */
     /** One recorded note of a sampled instrument (engine index 3+). Safe while playing. */
     fun loadInstrumentZone(instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray) =
         lease.use(Unit) { h -> nativeLoadInstrumentZone(h, instrument, layer, root, sourceRate, samples) }
 
-    fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray) = lease.use(Unit) { h -> nativeLoadDrumSample(h, piece, layer, samples) }
+    /**
+     * One velocity layer (0 = softest) of a drum piece, mono at 48 kHz. Stops the transport. [background]: work
+     * the musician didn't ask for just now, which must never end a recording: while one is accepted (Record
+     * pressed, counting in, recording, or ending) nothing changes and false comes back; try again once it is
+     * over (see data/BackgroundGate). True: installed. False also when the engine is gone.
+     */
+    fun loadDrumSample(piece: Int, layer: Int, samples: FloatArray, background: Boolean): Boolean =
+        lease.use(false) { h -> nativeLoadDrumSample(h, piece, layer, samples, background) }
     /** Drum hits as (seconds, piece, velocity 0..1) triples. Stops the transport. */
-    fun setDrumHits(track: Int, hits: FloatArray) = lease.use(Unit) { h -> nativeSetDrumHits(h, track, hits) }
+    fun setDrumHits(track: Int, hits: FloatArray) {
+        lease.use(false) { h -> nativeSetDrumHits(h, track, hits, false) }
+    }
+    /** As [setDrumHits], for background work: false (nothing changed) while a recording is accepted; see [loadDrumSample]. */
+    fun setDrumHitsInBackground(track: Int, hits: FloatArray): Boolean =
+        lease.use(false) { h -> nativeSetDrumHits(h, track, hits, true) }
     /** The pitch the mic hears now in Hz, 0 when there is none (tuner). */
     fun tunerPitch(): Float = lease.use(0f) { h -> nativeTunerPitch(h) }
     /** Plays a drum now (tap pads), even when stopped. */
@@ -213,7 +228,12 @@ class NativeEngine {
      * Notes as (start s, end s, MIDI pitch) triples. Overlapping notes (chords)
      * need a sampled instrument. Stops the transport.
      */
-    fun setNotes(track: Int, notes: FloatArray, instrument: Int) = lease.use(Unit) { h -> nativeSetNotes(h, track, notes, instrument) }
+    fun setNotes(track: Int, notes: FloatArray, instrument: Int) {
+        lease.use(false) { h -> nativeSetNotes(h, track, notes, instrument, false) }
+    }
+    /** As [setNotes], for background work: false (nothing changed) while a recording is accepted; see [loadDrumSample]. */
+    fun setNotesInBackground(track: Int, notes: FloatArray, instrument: Int): Boolean =
+        lease.use(false) { h -> nativeSetNotes(h, track, notes, instrument, true) }
 
     /** Like [setNotes] but while playing: the track switches to these notes and sound at once, no stop. */
     fun queueNotes(track: Int, notes: FloatArray, instrument: Int) = lease.use(Unit) { h -> nativeQueueNotes(h, track, notes, instrument) }
@@ -264,7 +284,7 @@ class NativeEngine {
     ): Boolean
     private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
     private external fun nativeDeleteFrames(h: Long, track: Int, start: Long, end: Long)
-    private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, outPath: String): Boolean
+    private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
     private external fun nativeStartPlayback(h: Long, fromFrame: Long): Boolean
@@ -288,13 +308,13 @@ class NativeEngine {
     private external fun nativeSetTrackMuted(h: Long, track: Int, audioMuted: Boolean, notesMuted: Boolean)
     private external fun nativeSetTrackGain(h: Long, track: Int, audioGain: Float, notesGain: Float)
     private external fun nativeSetTrackFx(h: Long, track: Int, values: FloatArray)
-    private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray)
-    private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray)
+    private external fun nativeLoadDrumSample(h: Long, piece: Int, layer: Int, samples: FloatArray, background: Boolean): Boolean
+    private external fun nativeSetDrumHits(h: Long, track: Int, hits: FloatArray, background: Boolean): Boolean
     private external fun nativeTapDrum(h: Long, piece: Int, velocity: Float)
     private external fun nativeTunerPitch(h: Long): Float
     private external fun nativeHeardSongSeconds(h: Long): Double
     private external fun nativeLoadInstrumentZone(h: Long, instrument: Int, layer: Int, root: Float, sourceRate: Int, samples: FloatArray)
-    private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
+    private external fun nativeSetNotes(h: Long, track: Int, notes: FloatArray, instrument: Int, background: Boolean): Boolean
     private external fun nativeQueueNotes(h: Long, track: Int, notes: FloatArray, instrument: Int)
     private external fun nativeDetectChords(
         h: Long, track: Int, bpm: Double, beatsPerBar: Int, drones: IntArray, examples: FloatArray,

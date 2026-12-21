@@ -71,7 +71,9 @@ public:
     // songStartFrame: where in the song the recording starts (0 = bar 1).
     // Later than 0 continues the song: the count-in plays the bars before it
     // and the recording replaces the armed track from there on (the caller
-    // splices it onto the old take). stopAtSongFrame counts from songStartFrame.
+    // splices it onto the old take). stopAtSongFrame counts from songStartFrame
+    // and is the take's exact length when the counter stops it (a Stop before
+    // then keeps what was recorded).
     bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
                         int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
     bool startPlayback(int64_t fromFrame = 0);  // song frame to start at; 0 = the top
@@ -102,6 +104,32 @@ public:
     bool waitForBlockAfter(int64_t mark) const;
     static constexpr int kBlockWaitMs = 500;
     bool analysisHeld() const { return mAnalysisHolds.load() > 0; }
+
+    // R02: work the app does in the background (installing the drum kit, the
+    // drum hits, notes whose sound finished loading) must never end a recording.
+    // A recording is accepted from the moment startRecording() arms its track
+    // (under controlMutex, before the count-in command is posted) until the run
+    // ends and disarms it (finishRecordingAndIdle, after the take is finished or
+    // cancelled): the posted command, the block in which the audio thread has
+    // taken it but not yet set the state, the count-in, the recording and its
+    // ending. Read under controlMutex() it is exact: no start can arm a track
+    // meanwhile.
+    bool recordingAccepted() const { return mArmed.load() >= 0; }
+    // How a change to the tracks, kit or notes treats the transport.
+    enum class Change {
+        Deliberate,  // the musician's own edit: stops whatever runs (stopAndWait)
+        Background,  // refused (false, nothing changed) while a recording is accepted;
+                     // otherwise stops playback or the click as before
+    };
+    // The stop a change makes first. Call under controlMutex(). False: refused
+    // (Background while a recording is accepted); the caller changes nothing.
+    bool stopForChange(Change change);
+    // Installs one velocity layer of a drum piece. Takes controlMutex().
+    bool loadDrumLayer(int piece, int layer, std::vector<float> samples, Change change);
+    // Puts these hits (song frames) on drum track `index`. Takes controlMutex().
+    bool setDrumHits(int index, std::vector<DrumHit> hits, Change change);
+    // Puts these notes on note track `index`, played by `instrument`. Takes controlMutex().
+    bool setNotes(int index, std::vector<Note> notes, int instrument, Change change);
     // Stops the transport and waits until the audio thread no longer touches
     // the tracks, so the caller may then change them.
     void stopAndWait();
@@ -138,6 +166,14 @@ public:
     // input: mono samples captured since the last call (count may vary).
     // output: interleaved, `channels` per frame.
     void render(const float* input, int inputFrames, float* output, int outputFrames, int channels);
+
+#ifdef RIFFLEY_TEST_HOOKS
+    // Desktop tests only (never built into the app): called on the audio thread
+    // after render() has taken a posted command and before it applies it, the
+    // moment the command is gone but the state it leads to isn't set yet.
+    void (*testCommandTaken)(void* arg) = nullptr;
+    void* testCommandTakenArg = nullptr;
+#endif
 
 public:
     // Length of the longest track, audio, notes or drums.
@@ -216,6 +252,7 @@ private:
     std::atomic<int64_t> mArmLatency{0};
     std::atomic<bool> mArmReference{false};
     std::atomic<int64_t> mArmStopAt{-1};
+    std::atomic<int64_t> mArmStopFrames{-1};  // the take's exact length when stopped by the counter
 
     // Audio-thread state (published through atomics for status()).
     std::atomic<int64_t> mTransportFrame{0};
