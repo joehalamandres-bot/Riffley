@@ -25,6 +25,8 @@ add_executable(engine_tests
         ${SRC}/core/ChordDetector.cpp
         ${SRC}/core/WavFile.cpp)
 target_include_directories(engine_tests PRIVATE ${SRC})
+# Test-only seams in the engine (EngineCore.h); never defined for the app.
+target_compile_definitions(engine_tests PRIVATE RIFFLEY_TEST_HOOKS)
 target_compile_options(engine_tests PRIVATE -Wall -Wextra -Werror)
 find_package(Threads REQUIRED)
 target_link_libraries(engine_tests Threads::Threads)
