@@ -132,7 +132,7 @@ class FailedContinuationTest {
         idea.first(trouble)
         assertEquals("ORIG+$NEW", idea.file.readText())
         assertEquals("ORIG", idea.backup.readText()) // Undo still has the take before
-        assertEquals(listOf("backUpTake", "commit", "splice", "drop", "loadJoined"), idea.calls)
+        assertEquals(listOf("backUpTake", "commit", "splice", "loadJoined", "drop"), idea.calls)
         assertFalse(trouble.continueFailed)
         assertNull(Additions.load(idea.file))
         assertFalse(Additions.audioFor(idea.file).exists() || Additions.recordFor(idea.file).exists())
@@ -555,7 +555,8 @@ class FailedContinuationTest {
         assertNull(UnsavedTakes.retrySucceededMessage(cutSaved = false, shown = true)) // the warning stays
         // A result the engine couldn't show is always said, with the saved state it is in.
         assertEquals(UnsavedTakes.ADDITION_JOINED_NOT_SHOWN, UnsavedTakes.retrySucceededMessage(cutSaved = true, shown = false))
-        assertEquals(UnsavedTakes.ADDITION_JOINED_NOT_SHOWN, UnsavedTakes.retrySucceededMessage(cutSaved = false, shown = false))
+        // ... and, if the cut couldn't be saved either, that too (W1-D; JoinedFinishTest has every combination).
+        assertEquals(UnsavedTakes.ADDITION_JOINED_NOT_SHOWN_NO_CUT, UnsavedTakes.retrySucceededMessage(cutSaved = false, shown = false))
     }
 
     @Test

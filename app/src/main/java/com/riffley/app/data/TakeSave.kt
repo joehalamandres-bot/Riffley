@@ -118,6 +118,11 @@ interface TakeSaveOps {
     fun loadJoined(file: File): Boolean = true
     /** How the last join of files went, if it was one ([JoinResult]); null if the join wasn't between files. */
     fun lastJoin(): JoinResult? = null
+    /**
+     * The joined take is saved but the engine couldn't be given it (W1-A): keeps a marker beside it ([JoinedFinish]) so the
+     * cut, chords and bass of the added bars are finished when the idea is next opened. True only if it reached storage.
+     */
+    fun keepFinish(): Boolean = false
 }
 
 /** What a failed save found out, for the message and the clean-up. */
@@ -137,6 +142,8 @@ class TakeSaveTrouble {
      * the joined take is never removed or joined again, and nothing that follows may use what the engine holds.
      */
     var joinedNotShown = false
+    /** [joinedNotShown]: what is left to finish is noted on disk, so reopening finishes it. */
+    var finishKept = false
     /** How the join of files that failed went (null: not a join of files, or it didn't fail). */
     var joinResult: JoinResult? = null
 }
@@ -196,11 +203,15 @@ object TakeSave {
                 if (saved) saved = ops.splice(backup.absolutePath, from, keepUntil, file.absolutePath)
                 // Joined: the side file has done its job. Not joined: it is all that is left of the new bars.
                 if (saved) {
+                    // The join is on disk and stays. Whether the engine took it is a separate matter (W1-A): if not,
+                    // it shows nothing rather than the take before, nothing below touches the file, and what is left to
+                    // finish is noted before the bars' own record goes (a stop in between loses neither).
+                    if (!ops.loadJoined(file)) {
+                        trouble.joinedNotShown = true
+                        trouble.finishKept = ops.keepFinish()
+                    }
                     added.delete()
                     ops.dropAddition()
-                    // The join is on disk and stays. Whether the engine took it is a separate matter (W1-A): if not,
-                    // it shows nothing rather than the take before, and nothing below touches the file.
-                    if (!ops.loadJoined(file)) trouble.joinedNotShown = true
                 } else {
                     trouble.joinResult = ops.lastJoin()
                 }

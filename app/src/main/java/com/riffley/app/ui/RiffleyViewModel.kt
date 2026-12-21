@@ -99,6 +99,9 @@ import com.riffley.app.data.UnsavedTakes
 import com.riffley.app.data.Additions
 import com.riffley.app.data.AdditionApart
 import com.riffley.app.data.JoinResult
+import com.riffley.app.data.JoinedFinish
+import com.riffley.app.data.JoinedFinishAction
+import com.riffley.app.data.JoinedFinishRule
 import com.riffley.app.data.OriginalId
 import com.riffley.app.data.PendingAddition
 import java.io.File
@@ -249,14 +252,30 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 val file = f.song.trackFile(GUITAR_TRACK)
                 val hasGuitar = file.exists()
                 if (hasGuitar) engine.loadTrack(GUITAR_TRACK, file.absolutePath) else engine.clearTrack(GUITAR_TRACK)
-                Triple(hasGuitar, Slots.parts.map { loadPartFiles(f, it) }, Additions.load(file))
+                val finish = Additions.loadFinish(file)
+                SongLoad(
+                    hasGuitar, Slots.parts.map { loadPartFiles(f, it) }, Additions.load(file), finish,
+                    takeNow = finish?.let { OriginalId.of(file) },
+                    backupNow = finish?.let { OriginalId.of(f.song.backupFile(GUITAR_TRACK)) },
+                )
             },
             failMessage = "Couldn't open this idea's recordings.",
-        ) { (hasGuitar, parts, pendingAddition) ->
+        ) { load ->
+            val hasGuitar = load.hasGuitar
+            val parts = load.parts
+            // Bars that were joined to the take whose finishing didn't happen (W1-A): the take loaded is the joined one,
+            // never joined again; only its cut, chords and bass are still to do (see [finishJoinedTake]).
+            val finishAction = load.finish?.let {
+                JoinedFinishRule.onReopen(it, load.takeNow, engine.fullLengthFrames(GUITAR_TRACK), load.backupNow)
+            }
+            val finishing = finishAction as? JoinedFinishAction.Finish
             // The engine now holds what this idea's files hold. New bars that couldn't be joined to the take before
-            // Riffley closed are kept beside it (W1): the take shows as saved, and they are on offer again.
-            unsaved = pendingAddition?.let { UnsavedTakes().withAddition(it) } ?: UnsavedTakes()
+            // Riffley closed are kept beside it (W1): the take shows as saved, and they are on offer again. A record
+            // left behind by a join that did complete is not an offer: it goes with the finishing.
+            unsaved = load.addition?.takeIf { finishing == null }?.let { UnsavedTakes().withAddition(it) } ?: UnsavedTakes()
             pendingTakes = PendingTakes() // no recording of this idea is on its way
+            // The take is being finished: nothing pads or listens under the chart until that is done.
+            if (finishing != null) pendingTakes = pendingTakes.accepted(GUITAR_TRACK)
             analysisWaiting.clear() // nor an analysis of one
             if (hasGuitar) refreshTake()
             for (part in Slots.parts) {
@@ -267,7 +286,68 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             refreshUndoLabel()
             if (files.recovery.unverified()) _state.update { it.copy(message = UNVERIFIED_MESSAGE) }
             loadChords()
+            when (finishAction) {
+                is JoinedFinishAction.Finish -> finishJoinedTake(load.finish!!, finishAction.pushUndo, staleAddition = load.addition != null)
+                JoinedFinishAction.Wait -> _state.update { it.copy(message = UnsavedTakes.ADDITION_FINISH_STILL_NOT_SHOWN) }
+                JoinedFinishAction.Drop -> save(work = { f -> Additions.clearFinish(f.song.trackFile(GUITAR_TRACK)) })
+                null -> Unit
+            }
         }
+    }
+
+    /** What reading an idea's files found ([loadSong]). */
+    private class SongLoad(
+        val hasGuitar: Boolean,
+        val parts: List<Pair<HumAnalysis?, List<PlayedNote>?>?>,
+        val addition: PendingAddition?,
+        val finish: JoinedFinish?,
+        val takeNow: OriginalId?,
+        val backupNow: OriginalId?,
+    )
+
+    /** The joined take whose cut, chords and bass are being finished (until its chords are found and saved). */
+    private var finishOpen: JoinedFinish? = null
+
+    /**
+     * Finishes bars that were joined to the take and saved, but could not be loaded into the engine then (W1-A): the take
+     * is already the joined one and is never joined again. As after any bars added: the cut is reset and set where the
+     * bars end, the chords of the bars that stayed are kept as they are (hand changes too) and the new bars' chords are
+     * found, and the bass that follows the chords follows them. The marker goes once the chords are found and saved; if
+     * this stops before, the next opening does it again (it changes nothing twice).
+     */
+    private fun finishJoinedTake(m: JoinedFinish, pushUndo: Boolean, staleAddition: Boolean) {
+        val started = m.pending.toTakeStart()
+        val plan = TakePlan.of(replaced = true, guitar = true, part = -1, continueFrom = m.pending.startFrame).copy(pushUndo = pushUndo)
+        // As when Record was pressed: the chart the bars that stay keep their chords from is the one saved with the take.
+        continueChordsBefore = _state.value.chords.chart
+        finishOpen = m
+        _state.update { it.copy(message = UnsavedTakes.ADDITION_FINISH_NOTE) }
+        save(
+            work = { f ->
+                Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut")
+                if (staleAddition) Additions.clear(f.song.trackFile(GUITAR_TRACK))
+                Unit
+            },
+            failMessage = UnsavedTakes.ADDITION_FINISH_CUT_FAILED,
+            onError = {
+                finishOpen = null // the marker stays: the next opening tries again
+                pendingTakes = pendingTakes.settled(GUITAR_TRACK)
+            },
+        ) {
+            TakeFinish.run(
+                plan, guitar = true, part = -1, hasHum = false,
+                ops = takeFinishOps(GUITAR_TRACK, -1, m.pending.startFrame, started, null),
+            )
+            pendingTakes = pendingTakes.settled(GUITAR_TRACK)
+            refreshUndoLabel()
+        }
+    }
+
+    /** The chords of the take being finished are found and saved: nothing is left to finish. */
+    private fun finishDone() {
+        if (finishOpen == null) return
+        finishOpen = null
+        save(work = { f -> Additions.clearFinish(f.song.trackFile(GUITAR_TRACK)) })
     }
 
     /** The files that make up an instrument track. */
@@ -501,6 +581,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.setDrumHits(DRUM_TRACK, FloatArray(0))
         undoSteps.clear()
         continuationHolds = emptySet()
+        finishOpen = null
         drumTaps.clear()
         notesDirty.clear()
         guitarBoost = 1f
@@ -1365,6 +1446,8 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             val guitarAudio = last is UndoStep.RestoreTake || last is UndoStep.RestoreAll || last is UndoStep.Cut
             val hums = if (last is UndoStep.RestoreHum || last is UndoStep.RestoreAll) last.parts else emptySet()
             if (unsavedBlocks(unsaved.mayUndo(guitarAudio, hums))) return
+            // Taking back a chord change writes the bass again: not while only the engine holds new bars (W1-B).
+            if (last is UndoStep.ChartEdit && musicBlocked()) return
         }
         // The bass that followed the chords goes back with added bars, as part of the same Undo: decided now, before
         // anything is put back. A bass track whose new recording isn't finished makes the whole Undo wait.
@@ -2472,6 +2555,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             engine.clearTrack(GUITAR_TRACK)
             return false
         }
+        override fun keepFinish(): Boolean {
+            val pending = addition ?: return false
+            val take = f.song.trackFile(GUITAR_TRACK)
+            val now = OriginalId.of(take) ?: return false
+            return Additions.keepFinish(take, JoinedFinish(pending.copy(durable = true), now))
+        }
         override fun originalId() = OriginalId.of(f.song.trackFile(GUITAR_TRACK))
         override fun stageAddition(path: String) = engine.saveTake(track, path)
         override fun recordAddition(original: OriginalId?) =
@@ -2669,7 +2758,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
             refreshIdeas()
             // A warning that the cut couldn't be saved stays (the message is only replaced when nothing went wrong).
-            UnsavedTakes.retrySucceededMessage(cutSaved, shown = !trouble.joinedNotShown)?.let { m -> _state.update { it.copy(message = m) } }
+            UnsavedTakes.retrySucceededMessage(cutSaved, shown = !trouble.joinedNotShown, finishKept = trouble.finishKept)?.let { m -> _state.update { it.copy(message = m) } }
             if (trouble.joinedNotShown) forgetBackups(take = true, parts = emptySet()) // the backup now holds the take before
             TakeFinish.run(
                 plan, guitar = true, part = -1, hasHum = false,
@@ -3101,6 +3190,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 setChart(out.chart, followBass = true)
                 saveChords()
             }
+            if (request is ChordRequest.Continued) finishDone() // queued after the chords' own save
             // A take's chords were found on the grid it was recorded on; if the song's has moved since (a retried
             // save), the detector's chart follows it as after any tempo change.
             val now = _state.value.settings
@@ -3130,6 +3220,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun changeChart(next: ChordChart, undoLabel: String?) {
         val before = _state.value.chords.chart ?: return
         if (next == before) return
+        if (musicBlocked()) return
         if (chordsBusy()) return
         // A recovery would put the saved chords (and the bass that follows them) back over this.
         if (editBlocked(MusicEdits.chart(_state.value.bassFollowsChords, bassParts()))) return
@@ -3207,6 +3298,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     override fun setBassStyle(style: BassStyle) {
         if (style == chordMeta.style) return
+        if (musicBlocked()) return // before the style, the bass or anything saved changes
         val before = chordMeta
         // Everything is checked before the style changes: a bass that follows the chords is rewritten in the new
         // style, and if that write must wait, the style stays as it is too (nothing saved).
@@ -3266,7 +3358,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             .ifEmpty { BassWriter.DEFAULT_KICKS }
     }
 
-    override fun writeBass() = writeBass(chordMeta)
+    override fun writeBass() {
+        if (musicBlocked()) return
+        writeBass(chordMeta)
+    }
+
+    /**
+     * True (and says why) while only the engine holds new bars that couldn't be joined (W1-B): the bass is worked out from
+     * the length the engine holds, which is then only the new bars'. Checked before any Undo step, chord file or bass
+     * note is touched; mixing, notes and the rest are not held up.
+     */
+    private fun musicBlocked(): Boolean {
+        if (unsaved.mayChangeMusic()) return false
+        _state.update { it.copy(message = UnsavedTakes.ADDITION_ONLY_BLOCKS_MUSIC) }
+        return true
+    }
 
     /**
      * Writes the bass onto the track that holds the written bass, or a new
@@ -3470,6 +3576,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     private fun bassFollowsKick() {
         if (chordMeta.style != BassStyle.FollowKick) return
         val chart = _state.value.chords.chart ?: return
+        if (!unsaved.mayChangeMusic()) return // the bass keeps its notes until the new bars are saved or discarded (W1-B)
         if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
         setChart(chart, followBass = true)
         saveChords()

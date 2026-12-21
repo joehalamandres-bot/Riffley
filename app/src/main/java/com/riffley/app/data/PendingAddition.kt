@@ -99,6 +99,55 @@ data class PendingAddition(
     }
 }
 
+/**
+ * Bars that were joined to the take and saved, but whose engine reload failed (W1-A): what is left to finish when the
+ * idea is next opened. Kept beside the take as `track1_finish.txt` ([Additions.keepFinish]). [pending] says how the
+ * recording was made (where the new bars start, the bars that stay), [joined] who the joined take was: a take that is
+ * not that one any more is never finished (see [JoinedFinishRule]). The join itself is never repeated.
+ */
+data class JoinedFinish(val pending: PendingAddition, val joined: OriginalId) {
+    fun encode(): String = pending.encode() + "joinedBytes=${joined.bytes}\njoinedSha256=${joined.sha256}\n"
+
+    companion object {
+        /** The marker in [text], or null if it isn't a complete one (it is then ignored, never guessed at). */
+        fun decode(text: String): JoinedFinish? {
+            val pending = PendingAddition.decode(text) ?: return null
+            val kv = text.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val bytes = kv["joinedBytes"]?.toLongOrNull() ?: return null
+            val sha = kv["joinedSha256"] ?: return null
+            if (bytes < 0 || sha.length != 64) return null
+            return JoinedFinish(pending, OriginalId(bytes, sha))
+        }
+    }
+}
+
+/** What to do about a [JoinedFinish] found when an idea is opened. */
+sealed interface JoinedFinishAction {
+    /** The joined take is there and loaded: finish its cut, chords and bass. [pushUndo]: the backup still is the take before. */
+    data class Finish(val pushUndo: Boolean) : JoinedFinishAction
+    /** The joined take is there but can't be loaded or read now: nothing is changed, the marker stays for the next opening. */
+    data object Wait : JoinedFinishAction
+    /** The take on disk is not the joined one any more: the marker means nothing, it goes. */
+    data object Drop : JoinedFinishAction
+}
+
+object JoinedFinishRule {
+    /**
+     * [takeNow] the take on disk as it is, [engineFrames] what the engine holds of it after loading, [backupNow] the
+     * backup of the take before. A take that was changed since is never finished (its chords and cut are its own).
+     */
+    fun onReopen(marker: JoinedFinish, takeNow: OriginalId?, engineFrames: Long, backupNow: OriginalId?): JoinedFinishAction {
+        if (takeNow == null) return JoinedFinishAction.Wait
+        if (takeNow != marker.joined) return JoinedFinishAction.Drop
+        if (engineFrames <= marker.pending.startFrame) return JoinedFinishAction.Wait
+        val before = marker.pending.original
+        return JoinedFinishAction.Finish(pushUndo = before != null && backupNow == before)
+    }
+}
+
 /** Where a take's pending addition lives, and how it is kept and cleared. Save queue. */
 object Additions {
     /** The saved bars of the take at [take] (`track1.wav` -> `track1_addition.wav`). */
@@ -149,6 +198,34 @@ object Additions {
         if (record.exists() && !record.delete() && record.exists()) return ClearResult.RecordKept
         if (audio.exists() && !audio.delete() && audio.exists()) return ClearResult.LeftoverAudio
         return ClearResult.Cleared
+    }
+
+    /** The marker of a join whose finishing is outstanding ([JoinedFinish]). */
+    fun finishFor(take: File) = File(take.parentFile, take.nameWithoutExtension + "_finish.txt")
+
+    /** The outstanding finishing of the take at [take], if a complete marker is there. */
+    fun loadFinish(take: File): JoinedFinish? {
+        val f = finishFor(take)
+        if (!f.isFile) return null
+        val text = try { f.readText(Charsets.UTF_8) } catch (e: IOException) { return null }
+        return JoinedFinish.decode(text)
+    }
+
+    /** Writes the marker; true only if it reached storage. */
+    fun keepFinish(
+        take: File, finish: JoinedFinish,
+        writeText: (File, String) -> Unit = { f, t -> SafeFiles.writeTextAtomically(f, t) },
+    ): Boolean = try {
+        writeText(finishFor(take), finish.encode())
+        true
+    } catch (e: IOException) {
+        false
+    }
+
+    /** Removes the marker; false if it is still there. */
+    fun clearFinish(take: File): Boolean {
+        val f = finishFor(take)
+        return !f.exists() || f.delete() || !f.exists()
     }
 
     /**

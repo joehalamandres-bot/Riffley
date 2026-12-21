@@ -34,6 +34,12 @@ data class UnsavedTakes(
      */
     val holdsAdditionOnly: Boolean get() = addition?.durable == false
     fun mayDetectChords(): Boolean = !holdsAdditionOnly
+    /**
+     * Writing the bass again, changing its style, or changing the chords by hand (or taking such a change back) works
+     * out the bass from the length of what the engine holds: bars that only the engine holds are not the song's length
+     * (W1-B), so these wait. Mixing, notes and the rest stay available.
+     */
+    fun mayChangeMusic(): Boolean = !holdsAdditionOnly
     fun mayChangeTuning(): Boolean = !holdsAdditionOnly
 
     fun withAddition(pending: PendingAddition): UnsavedTakes =
@@ -134,7 +140,30 @@ data class UnsavedTakes(
                 "Free some space and tap Retry, or Discard the new bars."
         const val ADDITION_JOINED_NOT_SHOWN =
             "The new bars are added to your take and saved, but Riffley couldn't load the result to show it. " +
-                "Close and reopen this idea to see and play it."
+                "Close and reopen this idea: Riffley then shows it and finishes its cut, chords and bass."
+        const val ADDITION_JOINED_NOT_SHOWN_NO_CUT =
+            "The new bars are added to your take and saved, but Riffley couldn't load the result to show it, and " +
+                "couldn't save the cut for it either (is the phone's storage full?). Free some space, then close and " +
+                "reopen this idea: Riffley then shows it and finishes its cut, chords and bass."
+        const val ADDITION_JOINED_NOT_SHOWN_NOT_NOTED =
+            "The new bars are added to your take and saved, but Riffley couldn't load the result to show it, and " +
+                "couldn't note that its chords and bass are still to do. Close and reopen this idea; its chords and " +
+                "bass may still be those of the shorter take, so tap Listen again once it shows."
+        const val ADDITION_JOINED_NOT_SHOWN_NOTHING_KEPT =
+            "The new bars are added to your take and saved, but Riffley couldn't load the result to show it, and " +
+                "couldn't save its cut or note that its chords and bass are still to do (is the phone's storage " +
+                "full?). Free some space and reopen this idea: the old cut may still apply, so check the cut, and " +
+                "tap Listen again for the chords."
+        const val ADDITION_FINISH_NOTE = "The bars you added are in your take. Riffley is finishing their cut, chords and bass."
+        const val ADDITION_FINISH_CUT_FAILED =
+            "The bars you added are in your take, but Riffley couldn't finish their cut. Is the phone's storage full? " +
+                "Free some space and reopen this idea: nothing is lost."
+        const val ADDITION_FINISH_STILL_NOT_SHOWN =
+            "The bars you added are in your take, but Riffley still can't load it. Close the app and reopen it; " +
+                "nothing is lost."
+        const val ADDITION_ONLY_BLOCKS_MUSIC =
+            "That has to wait: the new bars aren't saved yet, and the chords and bass are written for the whole take. " +
+                "Free some space and tap Retry, or Discard the new bars."
         const val ADDITION_ORIGINAL_UNUSABLE =
             "The saved take can't be read completely, so the new bars can't be added to it. It was left untouched. " +
                 "Save the new bars as a new idea, or Discard them."
@@ -143,10 +172,15 @@ data class UnsavedTakes(
 
         /**
          * What to say once a retry added the bars. Null = say nothing new: the cut couldn't be saved and that warning
-         * ([cutSaved] false) must stay on screen. A result that couldn't be shown is always said.
+         * ([cutSaved] false) must stay on screen. A result that couldn't be shown is always said, and with it what else
+         * went wrong (W1-D): both consequences, never one hiding the other. [finishKept]: what is left to finish is noted
+         * on the phone, so reopening finishes it.
          */
-        fun retrySucceededMessage(cutSaved: Boolean, shown: Boolean): String? = when {
-            !shown -> ADDITION_JOINED_NOT_SHOWN
+        fun retrySucceededMessage(cutSaved: Boolean, shown: Boolean, finishKept: Boolean = true): String? = when {
+            !shown && !cutSaved && finishKept -> ADDITION_JOINED_NOT_SHOWN_NO_CUT
+            !shown && !cutSaved -> ADDITION_JOINED_NOT_SHOWN_NOTHING_KEPT
+            !shown && finishKept -> ADDITION_JOINED_NOT_SHOWN
+            !shown -> ADDITION_JOINED_NOT_SHOWN_NOT_NOTED
             !cutSaved -> null
             else -> ADDITION_SAVED
         }
