@@ -34,7 +34,7 @@ class CombinedProtectionsTest {
             }
             override fun backUpHum() { calls += "backUpHum" }
             override fun commit(path: String): Boolean { calls += "commit"; if (commitOk) File(path).writeText(engineTake); return commitOk }
-            override fun splice(backupPath: String, from: Long, outPath: String) = false
+            override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String) = false
             override fun length(): Long = engineTake.length.toLong()
             override fun saveReference(path: String) = true
             override fun holdHum() { calls += "holdHum" }

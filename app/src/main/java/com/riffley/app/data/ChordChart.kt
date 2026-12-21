@@ -66,6 +66,12 @@ data class ChordChart(
     val edited: Boolean = false,
     /** The player said the whole chart is right, so every beat (not only the ones they changed) teaches the detector. */
     val confirmed: Boolean = false,
+    /**
+     * The tempo the chart's beats were laid out at (0 = saved before this was kept). Beats are counted, not timed,
+     * so a chart fixed by hand does not follow a tempo change: this says when its beats no longer line up with the
+     * take (see [ChordContinuation]).
+     */
+    val bpm: Int = 0,
 ) {
     val totalBeats: Int get() = spans.lastOrNull()?.endBeat ?: 0
     val barCount: Int get() = (totalBeats + beatsPerBar - 1) / beatsPerBar
@@ -185,7 +191,7 @@ data class ChordChart(
             return out
         }
 
-        fun fromDetected(d: DetectedChords, beatsPerBar: Int): ChordChart {
+        fun fromDetected(d: DetectedChords, beatsPerBar: Int, bpm: Int = 0): ChordChart {
             val bpb = beatsPerBar.coerceAtLeast(1)
             // A lone odd beat inside a bar is almost always a strum smear: give it
             // to its neighbour so the chart reads like a chart.
@@ -193,7 +199,29 @@ data class ChordChart(
             for (i in 1 until beats.size - 1) {
                 if (beats[i] != beats[i - 1] && beats[i] != beats[i + 1] && i % bpb != 0) beats[i] = beats[i - 1]
             }
-            return ChordChart(bpb, spansFrom(beats, bpb), d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major)
+            return ChordChart(bpb, spansFrom(beats, bpb), d.keyRoot, if (d.minorKey) Scale.Minor else Scale.Major, bpm = bpm)
+        }
+
+        /**
+         * A chart fixed by hand ([old]) after bars were added to its take: the take's first [keepBars] bars stayed, so
+         * their beats keep the chart's chords and splits (the player's, and the detector's where they didn't change
+         * them); every beat after them was recorded anew, so it takes what the detector [found] there, never the old
+         * chart's chords for a tail the cut had hidden, nor empty bars added to fill the length. Null if the meters
+         * differ: the beats can't be matched (see [ChordContinuation.refusal], which stops that before recording).
+         */
+        fun continued(old: ChordChart, keepBars: Int, found: ChordChart): ChordChart? {
+            if (old.beatsPerBar != found.beatsPerBar) return null
+            val keep = (keepBars * found.beatsPerBar).coerceAtLeast(0)
+            val oldBeats = old.chordPerBeat()
+            val foundBeats = found.chordPerBeat()
+            val kept = minOf(keep, oldBeats.size)
+            val merged = List(maxOf(kept, foundBeats.size)) { i -> if (i < kept) oldBeats[i] else foundBeats.getOrNull(i) }
+            val forced = old.spans.map { it.startBeat }.filter { it < kept }.toSet() + found.spans.map { it.startBeat }.filter { it >= kept }
+            // New bars come from the detector, so the chart is no longer all confirmed.
+            return old.copy(
+                beatsPerBar = found.beatsPerBar, spans = spansFrom(merged, found.beatsPerBar, forced), confirmed = false,
+                bpm = if (found.bpm > 0) found.bpm else old.bpm,
+            )
         }
 
         /**
@@ -222,7 +250,7 @@ data class ChordChart(
 
         fun encode(c: ChordChart): String = buildString {
             append("riffley-chords 1\n")
-            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0} ${if (c.confirmed) 1 else 0}\n")
+            append("${c.beatsPerBar} ${c.keyRoot} ${c.scale.name} ${if (c.edited) 1 else 0} ${if (c.confirmed) 1 else 0} ${c.bpm}\n")
             for (s in c.spans) {
                 val ch = s.chord
                 append("${s.startBeat} ${s.beats} ${ch?.root ?: -1} ${ch?.quality?.code ?: 0} ${ch?.bass ?: -1}\n")
@@ -246,6 +274,7 @@ data class ChordChart(
                 scale = Scale.entries.firstOrNull { it.name == h[2] } ?: Scale.Major,
                 edited = h[3] == "1",
                 confirmed = h.getOrNull(4) == "1",
+                bpm = h.getOrNull(5)?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             )
         }
     }

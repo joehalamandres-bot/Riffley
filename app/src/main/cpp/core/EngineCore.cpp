@@ -134,6 +134,7 @@ bool EngineCore::startRecording(int track, int64_t latencyFrames, int maxSeconds
     // The take loses latencyFrames at its start when it is trimmed, so run on
     // for that long (plus a block of margin) to keep the full length.
     mArmStopAt.store(stopAtSongFrame >= 0 ? stopAtSongFrame + std::max<int64_t>(0, latencyFrames) + 1024 : -1);
+    mArmStopFrames.store(stopAtSongFrame >= 0 ? stopAtSongFrame : -1);
     mArmLatency.store(latencyFrames);
     mSongStart.store(std::max<int64_t>(0, songStartFrame));
     post(Command::CountIn);
@@ -365,7 +366,11 @@ void EngineCore::render(const float* input, int inputFrames, float* output, int 
         } else if (state == TransportState::Recording && armStopAt >= 0 && frame - countIn >= armStopAt) {
             // Record N bars: done. Keep this block's input first.
             if (armed >= 0 && recordFromInput >= 0) {
-                mTracks[static_cast<size_t>(armed)].write(input + recordFromInput, inputFrames - recordFromInput);
+                Track& stopped = mTracks[static_cast<size_t>(armed)];
+                stopped.write(input + recordFromInput, inputFrames - recordFromInput);
+                // N bars means N bars to the frame: the take is not left longer by the run-on margin or the
+                // rest of this block (that would show as an extra bar once the grid is tight or the tempo fast).
+                stopped.limitRecording(mArmStopFrames.load(std::memory_order_relaxed));
             }
             finishRecordingAndIdle();
             state = TransportState::Idle;
@@ -503,8 +508,10 @@ EngineStatus EngineCore::status() {
     const double fpb = Metronome::framesPerBeat(mSampleRate, mBpm.load());
     if (s.state != TransportState::Idle) {
         const int64_t heard = transport - mOutputLatencyFrames.load();
-        // Playing from a spot mid-song counts beats (and so bars) from the song's start.
-        const int64_t beatFrame = heard + (s.state == TransportState::Playing ? mSongStart.load() : 0);
+        // Playing, or recording from a spot mid-song (continuing a take), counts beats (and so bars) from the
+        // song's start, the same origin as songFrame. The count-in counts its own beats from zero.
+        const bool fromSongStart = s.state == TransportState::Playing || s.state == TransportState::Recording;
+        const int64_t beatFrame = heard + (fromSongStart ? mSongStart.load() : 0);
         s.beat = beatFrame < 0 ? -1 : Metronome::beatAt(beatFrame, fpb);
         s.songFrame = heard - countIn + mSongStart.load();
     }

@@ -226,11 +226,12 @@ JNI_FN(void, nativeDeleteFrames)(JNIEnv*, jobject, jlong h, jint track, jlong st
 
 // After a recording that continued the song from startFrame: puts the old
 // take (read from oldPath) before it, cut or padded with silence to
-// startFrame, and saves the joined take to outPath. False, with the engine
+// startFrame (never dropping audio before keepUntil, the end of the old take as
+// it was shown: see joinTake), and saves the joined take to outPath. False, with the engine
 // and the file at outPath left as they were, if the old take can't be read
 // completely or the joined take can't be written.
 JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, jstring oldPath, jlong startFrame,
-                                   jstring outPath) {
+                                   jlong keepUntil, jstring outPath) {
     if (!validTrack(track) || startFrame < 0) return false;
     EngineCore& core = engine(h)->core();
     std::lock_guard<std::mutex> lock(core.controlMutex());
@@ -238,7 +239,7 @@ JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, js
     riffley::Track& t = core.track(track);
     // The take before must be read completely: if not, nothing is written and the engine is left as it was.
     std::vector<float> joined;
-    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined)) return false;
+    if (!riffley::joinTake(toString(env, oldPath), core.sampleRate(), startFrame, t.takeCopy(), joined, keepUntil)) return false;
     // Replaces the file only once the joined take is complete; the engine follows only if it was saved.
     if (!riffley::writeWavMono(toString(env, outPath), joined, core.sampleRate())) return false;
     t.setTake(std::move(joined));

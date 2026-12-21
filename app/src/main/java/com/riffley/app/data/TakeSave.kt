@@ -68,8 +68,11 @@ interface TakeSaveOps {
     fun backUpHum()
     /** Engine commit: writes the take to [path] only if the recording replaced it; false if that write failed. */
     fun commit(path: String): Boolean
-    /** Joins the new bars onto the take in [backupPath] and writes the result to [outPath]. */
-    fun splice(backupPath: String, from: Long, outPath: String): Boolean
+    /**
+     * Joins the new bars onto the take in [backupPath] at song frame [from] and writes the result to [outPath].
+     * [keepUntil]: the end of that take as it was shown and played; the join never drops audio before it.
+     */
+    fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String): Boolean
     /** Frames the engine holds on the track. */
     fun length(): Long
     /** Saves what played under the hum. */
@@ -102,7 +105,7 @@ object TakeSave {
      * wrong in [trouble]) if a new take or hum couldn't be saved; the take before it is then
      * still on disk (WAV writes replace a file only once complete). Save queue.
      */
-    fun run(plan: TakePlan, file: File, backup: File, reference: File, from: Long, ops: TakeSaveOps, trouble: TakeSaveTrouble) {
+    fun run(plan: TakePlan, file: File, backup: File, reference: File, from: Long, ops: TakeSaveOps, trouble: TakeSaveTrouble, keepUntil: Long = 0L) {
         // Continuing: the new bars alone go to a side file, so the whole take before them stays in
         // place until the joined take is complete.
         val added = if (plan.splice) File(file.path + ".new") else file
@@ -128,7 +131,7 @@ object TakeSave {
             if (plan.splice) {
                 // The joined take is only made if the new bars were taken over properly, and the splice
                 // only writes if the take before them can be read completely.
-                if (saved) saved = ops.splice(backup.absolutePath, from, file.absolutePath)
+                if (saved) saved = ops.splice(backup.absolutePath, from, keepUntil, file.absolutePath)
                 added.delete()
             }
             if (!plan.replaced) return // nothing recorded: no file is touched

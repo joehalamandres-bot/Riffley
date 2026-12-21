@@ -5,6 +5,9 @@ import kotlin.math.roundToLong
 
 /** Working out where to cut the end of a take. All positions are in frames from bar 1. */
 object TakeTrim {
+    /** A cut this close to (or past) the end of the take is not worth making: less than a twentieth of a second. */
+    const val NOT_WORTH_CUTTING_FRAMES = 2400L
+
     /**
      * Where the playing ended: the last stretch clearly louder than the
      * background noise at the end of the take. [peaks] has one value per
@@ -44,6 +47,6 @@ object TakeTrim {
     private fun cutAt(bars: Double, barFrames: Double, fullFrames: Long): Long? {
         val cut = (bars * barFrames).roundToLong()
         // Less than a twentieth of a second to cut: not worth it.
-        return if (cut >= fullFrames - 2400) null else cut
+        return if (cut >= fullFrames - NOT_WORTH_CUTTING_FRAMES) null else cut
     }
 }
