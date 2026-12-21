@@ -130,6 +130,11 @@ interface RecorderActions {
      * back) and goes back to their saved versions.
      */
     fun discardUnsaved()
+    /**
+     * While [UnsavedUi.canSaveAsNewIdea]: keeps the new bars that couldn't be added to the take as an idea of their own.
+     * The idea they were recorded for is not changed.
+     */
+    fun saveUnsavedAsNewIdea()
     /** Starts a blank idea and opens it. The current one stays saved. */
     fun newIdea()
     fun openIdeas()

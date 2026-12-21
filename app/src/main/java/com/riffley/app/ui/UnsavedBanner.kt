@@ -41,15 +41,23 @@ fun UnsavedBanner(state: RecorderUiState, actions: RecorderActions) {
             Text(unsaved.text, style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { confirming = true }, enabled = idle) { Text("Discard") }
-                TextButton(onClick = { actions.saveIdea() }, enabled = idle) { Text("Save") }
+                if (unsaved.canSaveAsNewIdea) {
+                    TextButton(onClick = { actions.saveUnsavedAsNewIdea() }, enabled = idle) { Text("Save as new idea") }
+                }
+                TextButton(onClick = { actions.saveIdea() }, enabled = idle) { Text(unsaved.saveLabel) }
             }
         }
     }
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text("Discard the unsaved recording?") },
-            text = { Text("It goes for good, and the saved version comes back. Undo can't bring it back.") },
+            title = { Text(if (unsaved.canSaveAsNewIdea) "Discard the new bars?" else "Discard the unsaved recording?") },
+            text = {
+                Text(
+                    if (unsaved.canSaveAsNewIdea) "They go for good, and your saved take stays as it is. Undo can't bring them back."
+                    else "It goes for good, and the saved version comes back. Undo can't bring it back.",
+                )
+            },
             confirmButton = { TextButton(onClick = { actions.discardUnsaved(); confirming = false }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("Keep it") } },
         )

@@ -141,6 +141,29 @@ bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
     std::vector<float> take;
     bool complete = false;
     if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return false;
+    return joinSamples(std::move(take), startFrame, added, joined, keepUntil);
+}
+
+bool joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
+               int64_t keepUntil, const std::string& outPath) {
+    if (startFrame < 0 || outPath.empty()) return false;
+    std::vector<float> added;
+    bool complete = false;
+    // The addition is read completely too: half of it joined on would pass for the whole performance.
+    if (!readWavMono(addedPath, targetRate, added, &complete) || !complete || added.empty()) return false;
+    std::vector<float> take;
+    if (!oldPath.empty()) {
+        complete = false;
+        if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return false;
+    }
+    std::vector<float> joined;
+    if (!joinSamples(std::move(take), startFrame, added, joined, keepUntil)) return false;
+    return writeWavMono(outPath, joined, targetRate);
+}
+
+bool joinSamples(std::vector<float> take, int64_t startFrame, const std::vector<float>& added,
+                 std::vector<float>& joined, int64_t keepUntil) {
+    if (startFrame < 0) return false;
     // The promised end can't be past the file; a start well before it is a grid that no longer matches the take.
     const int64_t promised = std::min<int64_t>(std::max<int64_t>(keepUntil, 0), static_cast<int64_t>(take.size()));
     const int64_t overlap = std::max<int64_t>(0, promised - startFrame);

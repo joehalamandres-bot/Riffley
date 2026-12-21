@@ -3136,6 +3136,100 @@ static void testIntRepeatedContinuationsAndDeferredDrums() {
     fs::remove_all(dir);
 }
 
+// ---- W1: joining saved bars to a take from files (a retry, a copy), touching no track ----
+
+static std::vector<float> w1Ramp(size_t n, float base) {
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = base + 0.0005f * static_cast<float>(i);
+    return v;
+}
+
+// The same saved take and saved bars always give the same joined file, however often it is tried again: a retry
+// joins from the take before and the saved bars, so no bar is ever added twice.
+static void testW1JoinFilesIsRepeatable() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_w1_repeat";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string old = (dir / "old.wav").string(), add = (dir / "add.wav").string(), out = (dir / "out.wav").string();
+    const std::vector<float> take = w1Ramp(1000, 0.1f), added = w1Ramp(400, 0.6f);
+    CHECK(writeWavMono(old, take, kRate));
+    CHECK(writeWavMono(add, added, kRate));
+    CHECK(joinFiles(old, add, kRate, 1000, 1000, out));
+    std::vector<float> first, again;
+    CHECK(readWavMono(out, kRate, first));
+    CHECK(first.size() == 1400);
+    CHECK(std::equal(take.begin(), take.end(), first.begin()));
+    CHECK(std::equal(added.begin(), added.end(), first.begin() + 1000));
+    // A second try over the same inputs writes the identical file (the take before is not touched by the first).
+    CHECK(joinFiles(old, add, kRate, 1000, 1000, out));
+    CHECK(readWavMono(out, kRate, again));
+    CHECK(first == again);
+    // The old take and the saved bars are left as they were.
+    std::vector<float> o, a;
+    CHECK(readWavMono(old, kRate, o) && o == take);
+    CHECK(readWavMono(add, kRate, a) && a == added);
+    fs::remove_all(dir);
+}
+
+// Whatever can't be read completely changes nothing: the file at outPath stays exactly as it was.
+static void testW1JoinFilesRefusesIncompleteInputs() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_w1_refuse";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string old = (dir / "old.wav").string(), add = (dir / "add.wav").string(), out = (dir / "out.wav").string();
+    const std::vector<float> take = w1Ramp(1000, 0.1f), added = w1Ramp(400, 0.6f), before(50, 0.9f);
+    CHECK(writeWavMono(old, take, kRate));
+    CHECK(writeWavMono(add, added, kRate));
+    CHECK(writeWavMono(out, before, kRate));
+    auto untouched = [&]() {
+        std::vector<float> now;
+        return readWavMono(out, kRate, now) && now == before;
+    };
+    CHECK(!joinFiles((dir / "missing.wav").string(), add, kRate, 1000, 1000, out) && untouched());
+    CHECK(!joinFiles(old, (dir / "missing.wav").string(), kRate, 1000, 1000, out) && untouched());
+    // A take cut short on disk: refused, never silently padded.
+    {
+        const std::string cut = (dir / "cut.wav").string();
+        CHECK(writeWavMono(cut, take, kRate));
+        fs::resize_file(cut, fs::file_size(cut) - 200);
+        CHECK(!joinFiles(cut, add, kRate, 1000, 1000, out) && untouched());
+        CHECK(!joinFiles(old, cut, kRate, 1000, 1000, out) && untouched());
+    }
+    // A start far short of the take (a changed grid) is refused by the same rule as the engine's join.
+    {
+        const std::string big = (dir / "big.wav").string();
+        CHECK(writeWavMono(big, w1Ramp(30000, 0.1f), kRate));
+        CHECK(!joinFiles(big, add, kRate, 1000, 30000, out) && untouched());
+    }
+    // Empty bars are not a performance.
+    {
+        const std::string none = (dir / "none.wav").string();
+        CHECK(writeWavMono(none, std::vector<float>(), kRate));
+        CHECK(!joinFiles(old, none, kRate, 1000, 1000, out) && untouched());
+    }
+    fs::remove_all(dir);
+}
+
+// With no take before (oldPath ""), the saved bars keep their song position: silence up to startFrame, then the bars.
+static void testW1JoinFilesWithoutATakeBefore() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riffley_w1_alone";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string add = (dir / "add.wav").string(), out = (dir / "out.wav").string();
+    const std::vector<float> added = w1Ramp(300, 0.4f);
+    CHECK(writeWavMono(add, added, kRate));
+    CHECK(joinFiles("", add, kRate, 700, 0, out));
+    std::vector<float> got;
+    CHECK(readWavMono(out, kRate, got));
+    CHECK(got.size() == 1000);
+    for (size_t i = 0; i < 700; ++i) CHECK(got[i] == 0.0f);
+    CHECK(std::equal(added.begin(), added.end(), got.begin() + 700));
+    fs::remove_all(dir);
+}
+
 int main() {
     gFailures += runChordTests();
     testPlaybackFromASpotMidSong();
@@ -3230,6 +3324,9 @@ int main() {
     testIntImmediateRecordingDuringKitLoading();
     testIntContinuationCountInAndEarlyStop();
     testIntRepeatedContinuationsAndDeferredDrums();
+    testW1JoinFilesIsRepeatable();
+    testW1JoinFilesRefusesIncompleteInputs();
+    testW1JoinFilesWithoutATakeBefore();
     if (gFailures) {
         std::fprintf(stderr, "%d check(s) failed\n", gFailures);
         return 1;

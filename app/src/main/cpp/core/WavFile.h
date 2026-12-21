@@ -34,4 +34,16 @@ constexpr int64_t kMaxJoinOverlapFrames = 12000;  // 0.25 s at 48 kHz: well past
 bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
               const std::vector<float>& added, std::vector<float>& joined, int64_t keepUntil = 0);
 
+// joinTake's rule on samples already in memory: [take] (the old take; empty = none) cut or padded to startFrame,
+// then `added`.
+bool joinSamples(std::vector<float> take, int64_t startFrame, const std::vector<float>& added,
+                 std::vector<float>& joined, int64_t keepUntil = 0);
+
+// joinTake between files, touching no engine: the take at oldPath ("" = there is none, so the new bars follow
+// silence) joined with the bars saved at addedPath (read completely, or false), written to outPath only once the
+// joined take is complete (writeWavMono replaces the file in one step). The same inputs always give the same
+// file: a retry joins from the take before and the saved bars, never from a take already joined.
+bool joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
+               int64_t keepUntil, const std::string& outPath);
+
 }  // namespace riffley

@@ -45,6 +45,12 @@ data class TakePlan(
      * new hold; the old hum's remaining files go, then the new hum is written.
      */
     val holdKept: Boolean = false,
+    /**
+     * Save again of bars that couldn't be joined to the take and are already on disk ([Additions.audioFor]): they
+     * aren't written again, the take is checked to be the one they were recorded onto, and the join starts from the
+     * take before (never from a take already joined), so a retry can't add them twice.
+     */
+    val additionOnDisk: Boolean = false,
 ) {
     companion object {
         fun of(replaced: Boolean, guitar: Boolean, part: Int, continueFrom: Long): TakePlan = TakePlan(
@@ -90,13 +96,34 @@ interface TakeSaveOps {
     fun releaseHum()
     /** After a failed continuation: show the saved take again; true if all of it was read. */
     fun showSaved(file: File): Boolean
+
+    // ---- bars that couldn't be joined to the take are kept (W1); the defaults keep nothing ----
+
+    /** The saved guitar take as it is on disk now (null if it can't be read completely). */
+    fun originalId(): OriginalId? = null
+    /** Writes the new bars the engine holds to [path] (they hadn't reached it); true if they are there whole. */
+    fun stageAddition(path: String): Boolean = false
+    /**
+     * Keeps the record that makes the bars saved beside the take a pending addition ([Additions.keep]); [original] is
+     * the take they were recorded onto. True only if it reached storage.
+     */
+    fun recordAddition(original: OriginalId?): Boolean = false
+    /** The bars were joined: forgets their record and file (best effort; the take is saved either way). */
+    fun dropAddition() {}
 }
 
 /** What a failed save found out, for the message and the clean-up. */
 class TakeSaveTrouble {
     var referenceNotSaved = false
     var continueFailed = false
+    /** After a failed continuation: the saved take is shown in the engine again (the new bars are kept on disk). */
     var engineKeptTake = false
+    /** After a failed continuation: the new bars and their record are on disk (they survive closing Riffley). */
+    var additionKept = false
+    /** The saved take isn't the one the bars were recorded onto: nothing was written, the bars are kept as they are. */
+    var originalChanged = false
+    /** The saved take as it was when the first save of the bars began (null: not read, or not a continuation). */
+    var original: OriginalId? = null
 }
 
 object TakeSave {
@@ -105,13 +132,32 @@ object TakeSave {
      * wrong in [trouble]) if a new take or hum couldn't be saved; the take before it is then
      * still on disk (WAV writes replace a file only once complete). Save queue.
      */
-    fun run(plan: TakePlan, file: File, backup: File, reference: File, from: Long, ops: TakeSaveOps, trouble: TakeSaveTrouble, keepUntil: Long = 0L) {
+    fun run(
+        plan: TakePlan, file: File, backup: File, reference: File, from: Long, ops: TakeSaveOps, trouble: TakeSaveTrouble,
+        keepUntil: Long = 0L,
+        /** A save again of kept bars: the take they were recorded onto is the one they are joined to, or none. */
+        retryOf: PendingAddition? = null,
+    ) {
+        val original = retryOf?.original
         // Continuing: the new bars alone go to a side file, so the whole take before them stays in
-        // place until the joined take is complete.
-        val added = if (plan.splice) File(file.path + ".new") else file
+        // place until the joined take is complete. The side file is kept if the join fails (W1).
+        val added = if (plan.splice) Additions.audioFor(file) else file
         var held = false
         var newHumWritten = false
+        var addedWritten = plan.splice && plan.additionOnDisk
         try {
+            if (plan.splice) {
+                if (retryOf != null) {
+                    // Bars are only joined to the take they were recorded onto, checked before anything is written.
+                    val now = ops.originalId()
+                    if (original == null || now == null || now != original) {
+                        trouble.originalChanged = true
+                        throw IOException("The saved take isn't the one these bars were recorded onto")
+                    }
+                } else {
+                    trouble.original = ops.originalId()
+                }
+            }
             // The take before this one is backed up first: if that fails, nothing is written over it.
             if (plan.backUpTake) ops.backUpTake()
             // The track's old hum, before the new one replaces it.
@@ -127,12 +173,17 @@ object TakeSave {
                 ops.clearOldNotes()
             }
             // Also stops the run and frees its memory when nothing was recorded (then it writes nothing).
-            var saved = ops.commit(added.absolutePath)
+            var saved = plan.additionOnDisk || ops.commit(added.absolutePath)
             if (plan.splice) {
+                addedWritten = addedWritten || saved
                 // The joined take is only made if the new bars were taken over properly, and the splice
                 // only writes if the take before them can be read completely.
                 if (saved) saved = ops.splice(backup.absolutePath, from, keepUntil, file.absolutePath)
-                added.delete()
+                // Joined: the side file has done its job. Not joined: it is all that is left of the new bars.
+                if (saved) {
+                    added.delete()
+                    ops.dropAddition()
+                }
             }
             if (!plan.replaced) return // nothing recorded: no file is touched
             if (!saved) throw IOException("Couldn't save the recording")
@@ -154,13 +205,38 @@ object TakeSave {
             }
             // A new hum that is written (only what played under it failed) keeps the hold until it is analysed.
             if (plan.splice) {
-                // However it failed (even before anything was written), the engine holds only the new
-                // bars, which belong to no take: show the saved take instead. The new bars are dropped.
-                added.delete()
                 trouble.continueFailed = true
-                trouble.engineKeptTake = ops.showSaved(file)
+                keepNewBars(plan, file, added, addedWritten, trouble, original, ops)
             }
             throw e
+        }
+    }
+
+    /**
+     * A continuation that couldn't be joined (W1, D6): the new bars are kept, the saved take is not touched. They are
+     * saved beside it with their record ([Additions]) so they survive closing Riffley, and the saved take is shown
+     * again; if they can't reach storage either, the engine keeps them and nothing else is changed (the caller says
+     * so). A take that isn't the one they were recorded onto leaves everything as it is.
+     */
+    private fun keepNewBars(
+        plan: TakePlan, file: File, added: File, addedWritten: Boolean, trouble: TakeSaveTrouble,
+        original: OriginalId?, ops: TakeSaveOps,
+    ) {
+        if (trouble.originalChanged) return
+        if (plan.additionOnDisk) {
+            // Already kept from before and still are; the engine was never changed by this try.
+            trouble.additionKept = true
+            trouble.engineKeptTake = true
+            return
+        }
+        val onDisk = addedWritten || ops.stageAddition(added.absolutePath)
+        val kept = onDisk && ops.recordAddition(trouble.original ?: original)
+        if (kept) {
+            trouble.additionKept = true
+            trouble.engineKeptTake = ops.showSaved(file)
+        } else {
+            // Only the engine holds them now: it keeps them, shown as they are, and the stray file goes.
+            added.delete()
         }
     }
 }

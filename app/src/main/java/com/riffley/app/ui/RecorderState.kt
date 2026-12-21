@@ -101,7 +101,13 @@ data class RecorderUiState(
 }
 
 /** The warning for a recording that isn't saved; [text] says what is at risk and what to do. */
-data class UnsavedUi(val text: String)
+data class UnsavedUi(
+    val text: String,
+    /** New bars that couldn't be added to the take are kept: they can be saved as an idea of their own. */
+    val canSaveAsNewIdea: Boolean = false,
+    /** The button that tries to save again. */
+    val saveLabel: String = "Save",
+)
 
 /** The mixed-down idea as an audio file, to hand to the phone's share sheet. */
 data class ShareRequest(val path: String, val mimeType: String, val title: String)

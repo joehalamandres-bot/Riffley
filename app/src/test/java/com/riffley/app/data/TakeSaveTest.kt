@@ -249,7 +249,10 @@ class TakeSaveTest {
     }
 
     @Test
-    fun aFailedContinuationKeepsTheTakeAndShowsIt() {
+    fun aFailedContinuationNoLongerDropsTheNewBars() {
+        // W1 (D6) reversed the 15 Dec rule: the saved take is untouched and the new bars are not thrown away. This fake
+        // keeps nothing on disk (the default ops), so the engine keeps them; FailedContinuationTest covers keeping
+        // them on disk, retrying, saving them apart and discarding.
         val idea = Idea(tmp())
         idea.engineTake = "new"
         idea.replaced = true
@@ -261,10 +264,11 @@ class TakeSaveTest {
         } catch (e: IOException) {
         }
         assertTrue(trouble.continueFailed)
-        assertTrue(trouble.engineKeptTake)
+        assertFalse(trouble.engineKeptTake) // the saved take is not put over the new bars
+        assertFalse(trouble.additionKept)
         assertEquals("A", idea.file.readText())
-        assertEquals("A", idea.engineTake) // the engine shows the saved take again
-        assertFalse(File(idea.file.path + ".new").exists())
+        assertEquals("new", idea.engineTake)
+        assertFalse(idea.calls.contains("showSaved"))
     }
 
     @Test
