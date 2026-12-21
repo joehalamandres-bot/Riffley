@@ -22,6 +22,7 @@ import com.riffley.app.data.ChordLearningStore
 import com.riffley.app.data.ChordStore
 import com.riffley.app.data.GuitarSetup
 import com.riffley.app.data.GuitarTuning
+import com.riffley.app.data.BackgroundGate
 import com.riffley.app.data.Chords
 import com.riffley.app.data.DrumFinder
 import com.riffley.app.data.DrumPad
@@ -195,6 +196,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
     /** Style label ("Hip-hop") to the library's style name ("hiphop"). */
     private var styleKeys: Map<String, String> = emptyMap()
     private var drumHitsBars = -1
+    /**
+     * Background work (the drum kit, the drum hits, notes whose sound just loaded) waits here while a recording
+     * is on its way: the engine refuses it then (R02), and it runs once the recording is over.
+     */
+    private val backgroundGate = BackgroundGate()
+    /** The drum hits couldn't go on the drum track (a recording was on its way): put on once it is over. */
+    private var drumHitsDeferred = false
 
     init {
         applySettingsToEngine(_state.value.settings)
@@ -594,6 +602,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val stopAt = if (s.settings.recordBars > 0) (s.settings.recordBars * barFrames()).toLong() else -1L
         // Continue: start at the first bar after the take; the count-in plays the bar before.
         continueFrom = if (s.continueTake && s.take.hasAudio) ((s.continueFromBar - 1) * barFrames()).toLong() else 0L
+        backgroundGate.recordingRequested()
         val ok = engine.startRecording(
             GUITAR_TRACK, s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, stopAtSongFrame = stopAt,
             songStartFrame = continueFrom,
@@ -834,6 +843,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // the hum afterwards); the track being hummed onto stays silent.
         humRecordingPart = part
         applyMutes()
+        backgroundGate.recordingRequested()
         val ok = engine.startRecording(
             Slots.raw(part), s.settings.latencyOffsetMs, MAX_RECORD_SECONDS, captureReference = true,
         )
@@ -1892,7 +1902,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val p = _state.value.part(part)
         if (p == null) {
             if (live) { engine.queueNotes(Slots.notes(part), FloatArray(0), 0); notesDirty += part }
-            else engine.setNotes(Slots.notes(part), FloatArray(0), 0)
+            else if (!engine.setNotesInBackground(Slots.notes(part), FloatArray(0), 0)) notesDirty += part
             return
         }
         val h = p.settings
@@ -1902,16 +1912,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             engine.queueNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
             // Set them once more after the stop, so the song's length fits the new notes exactly.
             notesDirty += part
-        } else {
-            engine.setNotes(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)
+        } else if (!engine.setNotesInBackground(Slots.notes(part), NoteShaper.toEngine(played), sound.engineIndex)) {
+            // Setting them stops the transport: refused while a recording is on its way (even one the poll still
+            // shows as idle). Set once it is over.
+            notesDirty += part
         }
         if (sound.folder != null && sound !in loadedSounds) {
             // Load the samples once (playing on meanwhile), then set the notes again.
             viewModelScope.launch {
                 if (!loadSound(sound)) return@launch
-                when (_state.value.transport) {
-                    Transport.Idle -> applyNotesToEngine(part)
-                    Transport.Playing -> applyNotesToEngine(part, live = true)
+                when {
+                    // Accepted, perhaps not yet counting in: never stop it. Set once it is over.
+                    RecordingStart.underWay(recordingTrack) -> notesDirty += part
+                    _state.value.transport == Transport.Idle -> applyNotesToEngine(part)
+                    _state.value.transport == Transport.Playing -> applyNotesToEngine(part, live = true)
                     else -> notesDirty += part
                 }
             }
@@ -2069,7 +2083,10 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         level = max(st.inputPeak, level * 0.85f)
 
         if (st.transport == Transport.CountIn || st.transport == Transport.Recording) sawRun = true
-        if (st.transport == Transport.Idle && notesDirty.isNotEmpty()) applyDirtyNotes()
+        // Background changes stop the transport: only once no recording is on its way (R02).
+        backgroundGate.observe(st.transport == Transport.Idle, st.armedTrack, recordingTrack)
+        if (backgroundGate.open && notesDirty.isNotEmpty()) applyDirtyNotes()
+        if (backgroundGate.open && drumHitsDeferred) applyDrumsToEngine()
         if (st.transport == Transport.Idle && analysisWaiting.isNotEmpty()) retryWaitingAnalyses()
         if (st.transport == Transport.Idle && lastTransport != Transport.Idle) onStoppedForDrums()
         if (lastTransport == Transport.Recording || lastTransport == Transport.CountIn) {
@@ -2783,23 +2800,34 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     // ---- drums ----
 
-    /** Loads the groove library and the drum kit, then the song's chosen groove. */
+    /** One decoded velocity layer of a drum piece, ready to install. */
+    private class DrumLayer(val piece: Int, val layer: Int, val samples: FloatArray)
+
+    /**
+     * Loads the groove library and the drum kit, then the song's chosen groove. Reading and decoding run at
+     * once, whatever the transport does; installing a layer stops the transport, so while a recording is on its
+     * way (Record may be pressed as soon as the song is loaded) each layer waits until it is over (R02). The
+     * drums show as ready only once the whole kit is in.
+     */
     private suspend fun loadDrums() {
         val assets = getApplication<Application>().assets
-        val ok = withContext(Dispatchers.IO) {
+        val layers = withContext(Dispatchers.IO) {
             runCatching {
                 grooves = GrooveLibrary.parse(assets.open(GrooveLibrary.ASSET).use { it.readBytes() })
-                for (piece in DrumPiece.entries) {
-                    for (layer in 0 until piece.layers) {
+                DrumPiece.entries.flatMap { piece ->
+                    (0 until piece.layers).map { layer ->
                         val wav = assets.open("drums/kit/${piece.fileName}_$layer.wav").use { it.readBytes() }
-                        engine.loadDrumSample(piece.ordinal, layer, decodeWav16(wav))
+                        DrumLayer(piece.ordinal, layer, decodeWav16(wav))
                     }
                 }
-            }.isSuccess
+            }.getOrNull()
         }
-        if (!ok) {
+        if (layers == null) {
             _state.update { it.copy(message = "Couldn't load the drum sounds.") }
             return
+        }
+        withContext(Dispatchers.IO) {
+            backgroundGate.runEachWhenAllowed(layers) { l -> engine.loadDrumSample(l.piece, l.layer, l.samples, background = true) }
         }
         val chosen = grooves.getOrNull(store.grooveId())
         val styles = DrumFinder.styles(grooves)
@@ -2837,10 +2865,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val d = _state.value.drums
         val groove = (d.auditioningId ?: d.chosen?.id)?.let { grooves.getOrNull(it) }
         val bars = songBars(trimFrames)
-        drumHitsBars = bars
         val hits = if (groove == null || _state.value.settings.beatsPerBar != 4) FloatArray(0)
         else DrumFinder.hits(groove, _state.value.settings.bpm, bars)
-        engine.setDrumHits(DRUM_TRACK, hits)
+        // Putting the hits on stops the transport: refused while a recording is on its way. They are worked out
+        // again from what is current (idea, groove, tempo, cut) once it is over, never an old idea's.
+        drumHitsDeferred = !engine.setDrumHitsInBackground(DRUM_TRACK, hits)
+        if (!drumHitsDeferred) drumHitsBars = bars
     }
 
     private fun updateDrums(change: (DrumUiState) -> DrumUiState) {
