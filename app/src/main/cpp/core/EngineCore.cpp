@@ -166,6 +166,38 @@ bool EngineCore::idleWithNothingToStart() const {
     return pending == Command::None || pending == Command::Stop;
 }
 
+bool EngineCore::stopForChange(Change change) {
+    // Stopping (and so the change) would end, cancel or cut short the recording.
+    if (change == Change::Background && recordingAccepted()) return false;
+    stopAndWait();
+    return true;
+}
+
+bool EngineCore::loadDrumLayer(int piece, int layer, std::vector<float> samples, Change change) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    mKit.setLayer(piece, layer, std::move(samples));
+    return true;
+}
+
+bool EngineCore::setDrumHits(int index, std::vector<DrumHit> hits, Change change) {
+    if (index < 0 || index >= kMaxTracks) return false;
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    mDrumTracks[static_cast<size_t>(index)].setHits(std::move(hits), &mKit);
+    return true;
+}
+
+bool EngineCore::setNotes(int index, std::vector<Note> notes, int instrument, Change change) {
+    if (index < 0 || index >= kMaxTracks) return false;
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!stopForChange(change)) return false;
+    const int inst = std::clamp(instrument, 0, kInstrumentCount - 1);
+    SampledInstrument* sampler = inst >= kFirstSampled ? &mInstruments[static_cast<size_t>(inst)] : nullptr;
+    mNoteTracks[static_cast<size_t>(index)].setNotes(std::move(notes), static_cast<Instrument>(inst), mSampleRate, sampler);
+    return true;
+}
+
 bool EngineCore::beginAnalysisHold() {
     if (!idleWithNothingToStart()) return false;
     mAnalysisHolds.fetch_add(1);
@@ -266,7 +298,11 @@ void EngineCore::applyCommand(Command command) {
 
 void EngineCore::render(const float* input, int inputFrames, float* output, int outputFrames,
                         int channels) {
-    applyCommand(mPending.exchange(Command::None, std::memory_order_acq_rel));
+    const Command taken = mPending.exchange(Command::None, std::memory_order_acq_rel);
+#ifdef RIFFLEY_TEST_HOOKS
+    if (taken != Command::None && testCommandTaken != nullptr) testCommandTaken(testCommandTakenArg);
+#endif
+    applyCommand(taken);
 
     // Input level meter, always on so the user can check the mic.
     float peak = mInputPeak.load(std::memory_order_relaxed);
