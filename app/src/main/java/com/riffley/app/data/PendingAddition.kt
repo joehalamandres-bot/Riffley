@@ -109,12 +109,17 @@ object Additions {
 
     /**
      * The pending addition of the take at [take]: its record and its bars must both be there and agree. Anything
-     * less is not a pending addition (a half-written one is ignored, never half-used).
+     * less is not a pending addition (a half-written one is ignored, never half-used). Bars left without a record
+     * (a discard whose last file couldn't be removed) are cleaned away on the way, best effort.
      */
     fun load(take: File): PendingAddition? {
         val record = recordFor(take)
         val audio = audioFor(take)
-        if (!record.isFile || !audio.isFile || audio.length() <= 44L) return null
+        if (!record.isFile) {
+            if (audio.isFile) audio.delete()
+            return null
+        }
+        if (!audio.isFile || audio.length() <= 44L) return null
         val text = try { record.readText(Charsets.UTF_8) } catch (e: IOException) { return null }
         return PendingAddition.decode(text)
     }
@@ -134,15 +139,16 @@ object Additions {
     }
 
     /**
-     * Forgets the pending addition: the record first (without it the bars are nothing), then the bars. True if both
-     * are gone.
+     * Forgets the pending addition: the record first, because it is what makes the bars findable after reopening;
+     * then the bars. A record that can't be removed means nothing was forgotten; bars that can't be removed after it
+     * was are only a leftover file (see [ClearResult]).
      */
-    fun clear(take: File): Boolean {
+    fun clear(take: File): ClearResult {
         val record = recordFor(take)
         val audio = audioFor(take)
-        if (record.exists() && !record.delete() && record.exists()) return false
-        if (audio.exists() && !audio.delete() && audio.exists()) return false
-        return true
+        if (record.exists() && !record.delete() && record.exists()) return ClearResult.RecordKept
+        if (audio.exists() && !audio.delete() && audio.exists()) return ClearResult.LeftoverAudio
+        return ClearResult.Cleared
     }
 
     /**
@@ -166,4 +172,54 @@ enum class OriginalCheck {
     Changed,
     /** What it was when they were recorded was never known (it couldn't be read then). */
     Unknown,
+}
+
+/** How much of a pending addition [Additions.clear] removed. */
+enum class ClearResult {
+    /** The record and the bars are gone. */
+    Cleared,
+    /** The record is gone, so the bars can't be found or used any more; their file is only a leftover. */
+    LeftoverAudio,
+    /** The record is still there: the addition is still pending and still offered. */
+    RecordKept;
+
+    /** The bars are no longer offered: forgotten as far as the musician is concerned. */
+    val forgotten: Boolean get() = this != RecordKept
+}
+
+/** What a file-to-file join answered (the native `JoinResult`), told apart because it decides what can be tried next. */
+enum class JoinResult {
+    Ok,
+    /** The take before can't be read completely: it will fail again every time. */
+    OldUnusable,
+    /** The saved bars can't be read completely. */
+    AddedUnusable,
+    /** The bars start far short of the take (a grid that no longer matches it). */
+    Refused,
+    /** The joined take couldn't be written (storage full, say): it may work later. */
+    WriteFailed;
+
+    companion object {
+        fun fromNative(code: Int): JoinResult = entries.getOrElse(code) { WriteFailed }
+    }
+}
+
+/** Saving kept bars as an idea of their own. */
+object AdditionApart {
+    /** [take] the join was tried with (null: bars alone), [result] how the join went. */
+    data class Outcome(val withTake: Boolean, val result: JoinResult)
+
+    /**
+     * Joins the kept bars into the new idea's take: onto the saved take at [joinTo] if it is still the one they were
+     * recorded onto, and if that take can't be used for it (can't be read completely, or no longer matches the bars'
+     * position) on their own, where they were played. [join] gets the take's path ("" = none). An output that
+     * couldn't be written is not retried without the take: that wasn't the take's fault, and nothing is lost by
+     * trying the whole again later.
+     */
+    fun save(joinTo: File?, join: (oldPath: String) -> JoinResult): Outcome {
+        if (joinTo == null) return Outcome(false, join(""))
+        val first = join(joinTo.absolutePath)
+        if (first == JoinResult.OldUnusable || first == JoinResult.Refused) return Outcome(false, join(""))
+        return Outcome(true, first)
+    }
 }

@@ -35,6 +35,8 @@ class FailedContinuationTest {
         var spliceFails = false
         var stageFails = false
         var recordFails = false
+        var loadJoinedOk = true
+        var lastJoinResult: JoinResult? = null
         val joinedFrom = ArrayList<Long>()
         val calls = ArrayList<String>()
 
@@ -63,7 +65,7 @@ class FailedContinuationTest {
                 // From the take before and the bars as saved (from the file for a retry, the engine otherwise).
                 val bars = if (fromDisk) Additions.audioFor(file).readText() else engineTake
                 File(outPath).writeText(File(backupPath).readText() + "+" + bars)
-                engineTake = File(outPath).readText()
+                if (!fromDisk) engineTake = File(outPath).readText() // the engine's own join leaves it holding the result
                 return true
             }
             override fun length() = engineTake.length.toLong()
@@ -92,6 +94,12 @@ class FailedContinuationTest {
                 calls += "drop"
                 Additions.clear(file)
             }
+            override fun loadJoined(file: File): Boolean {
+                calls += "loadJoined"
+                if (loadJoinedOk) engineTake = file.readText()
+                return loadJoinedOk
+            }
+            override fun lastJoin() = lastJoinResult
         }
 
         val plan: TakePlan = TakePlan.of(true, guitar = true, part = -1, continueFrom = 96_000)
@@ -124,7 +132,7 @@ class FailedContinuationTest {
         idea.first(trouble)
         assertEquals("ORIG+$NEW", idea.file.readText())
         assertEquals("ORIG", idea.backup.readText()) // Undo still has the take before
-        assertEquals(listOf("backUpTake", "commit", "splice", "drop"), idea.calls)
+        assertEquals(listOf("backUpTake", "commit", "splice", "drop", "loadJoined"), idea.calls)
         assertFalse(trouble.continueFailed)
         assertNull(Additions.load(idea.file))
         assertFalse(Additions.audioFor(idea.file).exists() || Additions.recordFor(idea.file).exists())
@@ -326,25 +334,11 @@ class FailedContinuationTest {
         val idea = Idea()
         idea.spliceFails = true
         idea.firstFails()
-        assertTrue(Additions.clear(idea.file))
+        assertEquals(ClearResult.Cleared, Additions.clear(idea.file))
         assertNull(Additions.load(idea.file))
         assertEquals("ORIG", idea.file.readText())
         assertFalse(Additions.audioFor(idea.file).exists())
-        assertTrue(Additions.clear(idea.file)) // clearing nothing is fine
-    }
-
-    @Test
-    fun aDiscardThatStopsHalfwayLeavesNoHalfKeptAddition() {
-        val idea = Idea()
-        idea.spliceFails = true
-        idea.firstFails()
-        // The bars file can't be removed (a directory with the same name stands in for a failed delete).
-        val audio = Additions.audioFor(idea.file)
-        audio.delete()
-        audio.mkdir()
-        File(audio, "x").writeText("x")
-        assertFalse(Additions.clear(idea.file))
-        assertNull(Additions.load(idea.file)) // the record is gone first: the leftovers are nothing
+        assertEquals(ClearResult.Cleared, Additions.clear(idea.file)) // clearing nothing is fine
     }
 
     // ---- reopening ----
@@ -422,5 +416,186 @@ class FailedContinuationTest {
         val ok = Additions.keep(idea.file, idea.pending.copy(startFrame = 1), writeText = { _, _ -> throw IOException("full") })
         assertFalse(ok)
         assertEquals(before, Additions.recordFor(idea.file).readText())
+    }
+
+    // ---- W1-A: a join that is on disk, followed by an engine that can't take it ----
+
+    @Test
+    fun aJoinThatIsSavedStaysSavedWhateverTheEngineHolds() {
+        for (engineHolds in listOf("", "ORIG")) { // nothing, or still the performance before
+            val idea = Idea()
+            idea.spliceFails = true
+            idea.firstFails()
+            idea.spliceFails = false
+            idea.loadJoinedOk = false
+            idea.engineTake = engineHolds
+            val t = TakeSaveTrouble()
+            idea.retry(t) // no exception: the take is saved
+            assertEquals("ORIG+$NEW", idea.file.readText()) // never removed because the engine reports nothing
+            assertTrue(t.joinedNotShown)
+            assertFalse(t.continueFailed)
+            assertNull(Additions.load(idea.file)) // the bars are in the take: nothing left to join again
+            assertFalse(Additions.audioFor(idea.file).exists())
+        }
+    }
+
+    @Test
+    fun anAlreadyJoinedTakeIsNeverJoinedAgain() {
+        val idea = Idea()
+        idea.spliceFails = true
+        idea.firstFails()
+        val kept = Additions.load(idea.file)!!
+        idea.spliceFails = false
+        idea.loadJoinedOk = false
+        idea.retry(TakeSaveTrouble(), kept)
+        // A leftover record of the same bars (say its removal had failed): the take no longer matches it.
+        Additions.audioFor(idea.file).writeText(NEW)
+        assertTrue(Additions.keep(idea.file, kept))
+        idea.calls.clear()
+        val t = TakeSaveTrouble()
+        idea.retryFails(t, Additions.load(idea.file)!!)
+        assertTrue(t.originalChanged)
+        assertEquals("ORIG+$NEW", idea.file.readText()) // still joined once
+        assertEquals(listOf<String>(), idea.calls)
+    }
+
+    private class FinishOps : TakeFinishOps {
+        val calls = ArrayList<String>()
+        override suspend fun reloadTake() { calls += "reload" }
+        override fun showTakeAsBefore() { calls += "before" }
+        override fun pushUndo() { calls += "undo" }
+        override fun autoTrim() { calls += "trim" }
+        override fun findChords() { calls += "chords" }
+        override fun analyseHum() { calls += "hum" }
+        override fun releaseHum() { calls += "release" }
+        override fun applyMutes() { calls += "mutes" }
+    }
+
+    @Test
+    fun nothingIsFinishedFromAnEngineThatDoesntHoldTheJoinedTake() {
+        val plan = TakePlan.of(true, guitar = true, part = -1, continueFrom = 96_000)
+        val shown = FinishOps()
+        kotlinx.coroutines.runBlocking { TakeFinish.run(plan, guitar = true, part = -1, hasHum = false, ops = shown) }
+        assertEquals(listOf("undo", "reload", "trim", "chords"), shown.calls)
+        val notShown = FinishOps()
+        kotlinx.coroutines.runBlocking { TakeFinish.run(plan, guitar = true, part = -1, hasHum = false, ops = notShown, engineShowsTake = false) }
+        assertEquals(listOf("reload"), notShown.calls) // what the engine holds is shown; no cut, chords or Undo from it
+    }
+
+    // ---- W1-B: only new bars in the engine ----
+
+    @Test
+    fun barsOnlyInMemoryStopChordsAndTuningUntilTheyAreResolved() {
+        val memory = UnsavedTakes().withAddition(Idea().pending.copy(durable = false))
+        assertTrue(memory.holdsAdditionOnly)
+        assertFalse(memory.mayDetectChords()) // Listen again, a tuning-triggered listen, an answer arriving
+        assertFalse(memory.mayChangeTuning())
+        // Resolved (discarded, saved apart, joined): the saved take is what the engine holds again.
+        assertTrue(memory.withoutAddition().mayDetectChords() && memory.withoutAddition().mayChangeTuning())
+        // Bars kept on disk leave the engine holding the saved take: its chords may be worked out as always.
+        val onDisk = UnsavedTakes().withAddition(Idea().pending)
+        assertTrue(onDisk.mayDetectChords() && onDisk.mayChangeTuning())
+        // Other unsaved recordings are as before.
+        assertTrue(UnsavedTakes().withFailed(Slots.GUITAR).mayDetectChords())
+        assertTrue(UnsavedTakes().withFailed(Slots.raw(0)).mayDetectChords())
+    }
+
+    // ---- W1-C: an unusable original must not stop the bars being saved ----
+
+    @Test
+    fun keptBarsAreSavedOnTheirOwnWhenTheTakeCantBeUsed() {
+        val take = File(tmp(), "t.wav")
+        val tried = ArrayList<String>()
+        fun run(first: JoinResult, second: JoinResult = JoinResult.Ok) = AdditionApart.save(take) { old ->
+            tried += old
+            if (old.isNotEmpty()) first else second
+        }
+        assertEquals(AdditionApart.Outcome(true, JoinResult.Ok), run(JoinResult.Ok))
+        assertEquals(listOf(take.absolutePath), tried)
+        tried.clear()
+        // Unchanged but incomplete: the identity matches, the native join refuses it.
+        assertEquals(AdditionApart.Outcome(false, JoinResult.Ok), run(JoinResult.OldUnusable))
+        assertEquals(listOf(take.absolutePath, ""), tried)
+        tried.clear()
+        assertEquals(AdditionApart.Outcome(false, JoinResult.Ok), run(JoinResult.Refused)) // a grid that no longer fits
+        // An output that couldn't be written is not the take's fault: no second try without it.
+        tried.clear()
+        assertEquals(AdditionApart.Outcome(true, JoinResult.WriteFailed), run(JoinResult.WriteFailed))
+        assertEquals(listOf(take.absolutePath), tried)
+        // Bars that can't be read, or the second write failing too: reported, never claimed.
+        assertEquals(AdditionApart.Outcome(true, JoinResult.AddedUnusable), run(JoinResult.AddedUnusable))
+        assertEquals(AdditionApart.Outcome(false, JoinResult.WriteFailed), run(JoinResult.OldUnusable, JoinResult.WriteFailed))
+        // No take to put them on (it changed): on their own straight away.
+        tried.clear()
+        assertEquals(AdditionApart.Outcome(false, JoinResult.Ok), AdditionApart.save(null) { old -> tried += old; JoinResult.Ok })
+        assertEquals(listOf(""), tried)
+    }
+
+    @Test
+    fun aRetryOntoAnUnusableTakeSaysSoInsteadOfAskingForSpace() {
+        val idea = Idea()
+        idea.spliceFails = true
+        idea.firstFails()
+        idea.lastJoinResult = JoinResult.OldUnusable
+        val t = TakeSaveTrouble()
+        idea.retryFails(t)
+        assertEquals(JoinResult.OldUnusable, t.joinResult)
+        assertEquals("ORIG", idea.file.readText())
+        assertNotNull(Additions.load(idea.file)) // still kept, still saveable apart
+        assertEquals(JoinResult.WriteFailed, JoinResult.fromNative(4))
+        assertEquals(JoinResult.OldUnusable, JoinResult.fromNative(1))
+        assertEquals(JoinResult.WriteFailed, JoinResult.fromNative(99))
+    }
+
+    // ---- W1-D: what is said, and what is still on offer ----
+
+    @Test
+    fun aCutThatCouldntBeSavedKeepsItsWarning() {
+        assertEquals(UnsavedTakes.ADDITION_SAVED, UnsavedTakes.retrySucceededMessage(cutSaved = true, shown = true))
+        assertNull(UnsavedTakes.retrySucceededMessage(cutSaved = false, shown = true)) // the warning stays
+        // A result the engine couldn't show is always said, with the saved state it is in.
+        assertEquals(UnsavedTakes.ADDITION_JOINED_NOT_SHOWN, UnsavedTakes.retrySucceededMessage(cutSaved = true, shown = false))
+        assertEquals(UnsavedTakes.ADDITION_JOINED_NOT_SHOWN, UnsavedTakes.retrySucceededMessage(cutSaved = false, shown = false))
+    }
+
+    @Test
+    fun aDiscardIsOnlyRefusedWhileTheRecordIsStillThere() {
+        val idea = Idea()
+        idea.spliceFails = true
+        idea.firstFails()
+        // The bars file can't be removed (a directory stands in for a failed delete): the record is gone first, so the
+        // bars are not findable or usable any more: the discard is done, the file only a leftover.
+        val audio = Additions.audioFor(idea.file)
+        audio.delete()
+        audio.mkdir()
+        File(audio, "x").writeText("x")
+        val result = Additions.clear(idea.file)
+        assertEquals(ClearResult.LeftoverAudio, result)
+        assertTrue(result.forgotten)
+        assertNull(Additions.load(idea.file))
+        assertEquals("ORIG", idea.file.readText())
+
+        // The record can't be removed: nothing was discarded, the bars are still kept and still offered.
+        val other = Idea()
+        other.spliceFails = true
+        other.firstFails()
+        val record = Additions.recordFor(other.file)
+        val text = record.readText()
+        record.delete()
+        record.mkdir()
+        File(record, "x").writeText("x")
+        val stuck = Additions.clear(other.file)
+        assertEquals(ClearResult.RecordKept, stuck)
+        assertFalse(stuck.forgotten)
+        assertEquals(NEW, Additions.audioFor(other.file).readText()) // the bars were not touched
+        assertTrue(text.isNotEmpty())
+    }
+
+    @Test
+    fun leftoverBarsWithoutARecordAreCleanedWhenTheIdeaIsOpened() {
+        val idea = Idea()
+        Additions.audioFor(idea.file).writeText(NEW)
+        assertNull(Additions.load(idea.file))
+        assertFalse(Additions.audioFor(idea.file).exists())
     }
 }

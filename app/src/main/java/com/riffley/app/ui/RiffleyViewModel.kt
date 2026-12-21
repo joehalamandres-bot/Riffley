@@ -97,6 +97,8 @@ import com.riffley.app.data.UnsavedDiscard
 import com.riffley.app.data.UnsavedReplacement
 import com.riffley.app.data.UnsavedTakes
 import com.riffley.app.data.Additions
+import com.riffley.app.data.AdditionApart
+import com.riffley.app.data.JoinResult
 import com.riffley.app.data.OriginalId
 import com.riffley.app.data.PendingAddition
 import java.io.File
@@ -1659,6 +1661,13 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val tempoChanged = next.bpm != tempoBefore.bpm || next.beatsPerBar != tempoBefore.beatsPerBar ||
             next.countInBars != tempoBefore.countInBars
         if (tempoChanged && tempoLocked) return // can't change the grid mid-take
+        // The tuning and capo the chords are heard in: not changed while the engine holds only new bars (W1-B).
+        if ((next.tuning != tempoBefore.tuning || next.detune != tempoBefore.detune || next.capo != tempoBefore.capo) &&
+            !unsaved.mayChangeTuning()
+        ) {
+            _state.update { it.copy(message = UnsavedTakes.ADDITION_ONLY_BLOCKS_CHORDS) }
+            return
+        }
         _state.update { it.copy(settings = next) }
         applySettingsToEngine(next)
         store.save(next)
@@ -2385,6 +2394,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                     // protected until it is saved (Save tries again) or discarded; the warning stays up meanwhile.
                     if (trouble.continueFailed) {
                         unsaved = unsaved.withAddition(additionTemplate().copy(original = trouble.original, durable = trouble.additionKept))
+                        if (unsaved.holdsAdditionOnly) stopChords() // nothing heard from the new bars alone may land (W1-B)
                     } else {
                         unsaved = unsaved.withFailed(track)
                     }
@@ -2446,13 +2456,21 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         override fun backUpTake() = backUpGuitarTake(f)
         override fun backUpHum() = backUpHum(f, part)
         override fun commit(path: String) = commit(track, path)
+        private var joined: JoinResult? = null
         override fun splice(backupPath: String, from: Long, keepUntil: Long, outPath: String): Boolean {
             if (!fromDisk) return engine.spliceTake(GUITAR_TRACK, backupPath, from, keepUntil, outPath)
             val bars = Additions.audioFor(f.song.trackFile(GUITAR_TRACK)).absolutePath
-            if (!engine.joinTakeFiles(backupPath, bars, from, keepUntil, outPath)) return false
-            // The take is saved: the engine follows the file (as far as it can be read, never failing the save).
-            if (!engine.loadWhole(GUITAR_TRACK, outPath)) engine.loadTrack(GUITAR_TRACK, outPath)
-            return true
+            val result = engine.joinTakeFiles(backupPath, bars, from, keepUntil, outPath)
+            joined = result
+            return result == JoinResult.Ok // the joined take is on disk; the engine is a separate step ([loadJoined])
+        }
+        override fun lastJoin() = joined
+        override fun loadJoined(file: java.io.File): Boolean {
+            if (!fromDisk) return true // the engine's own join left it holding the joined take
+            if (engine.loadWhole(GUITAR_TRACK, file.absolutePath)) return true
+            // Not the take, and not what it held before: nothing, so nothing is finished from the wrong audio.
+            engine.clearTrack(GUITAR_TRACK)
+            return false
         }
         override fun originalId() = OriginalId.of(f.song.trackFile(GUITAR_TRACK))
         override fun stageAddition(path: String) = engine.saveTake(track, path)
@@ -2610,6 +2628,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         // As when Record was pressed: the chart the bars that stay keep their chords from.
         continueChordsBefore = _state.value.chords.chart
         pendingTakes = pendingTakes.accepted(GUITAR_TRACK)
+        var cutSaved = true
         save(
             work = { f ->
                 TakeSave.run(
@@ -2623,6 +2642,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 when {
                     trouble.originalChanged && pending.original == null -> UnsavedTakes.ADDITION_ORIGINAL_UNKNOWN
                     trouble.originalChanged -> UnsavedTakes.ADDITION_ORIGINAL_CHANGED
+                    trouble.joinResult == JoinResult.OldUnusable -> UnsavedTakes.ADDITION_ORIGINAL_UNUSABLE
                     trouble.additionKept -> UnsavedTakes.ADDITION_STILL_NOT_SAVED
                     else -> UnsavedTakes.ADDITION_STILL_ONLY_IN_MEMORY
                 }
@@ -2641,15 +2661,20 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 refreshUndoLabel()
             },
             persist = { f, _ -> Restoration.requireSaved(f.song.saveTrimEnd(GUITAR_TRACK, -1L), "the cut") },
+            onPersistError = { cutSaved = false },
             persistFailMessage = "The new bars are added, but the cut couldn't be reset. Is the phone's storage full?",
         ) {
+            // The bars are in the take now, whatever the engine can show of it.
             unsaved = unsaved.withoutAddition()
             ideaStore.touch(ideaStore.currentId(), System.currentTimeMillis())
             refreshIdeas()
-            _state.update { it.copy(message = UnsavedTakes.ADDITION_SAVED) }
+            // A warning that the cut couldn't be saved stays (the message is only replaced when nothing went wrong).
+            UnsavedTakes.retrySucceededMessage(cutSaved, shown = !trouble.joinedNotShown)?.let { m -> _state.update { it.copy(message = m) } }
+            if (trouble.joinedNotShown) forgetBackups(take = true, parts = emptySet()) // the backup now holds the take before
             TakeFinish.run(
                 plan, guitar = true, part = -1, hasHum = false,
                 ops = takeFinishOps(GUITAR_TRACK, -1, pending.startFrame, started, null),
+                engineShowsTake = !trouble.joinedNotShown,
             )
             pendingTakes = pendingTakes.settled(GUITAR_TRACK)
             refreshUndoLabel()
@@ -2666,6 +2691,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         if (recordingUnderWay() || !idle() || stillSaving()) return
         val settings = _state.value.settings.copy(bpm = pending.bpm, beatsPerBar = pending.beatsPerBar)
         val now = System.currentTimeMillis()
+        var apartFailure: String? = null
         val ops = DiscardOps(
             loadWhole = { t, path -> engine.loadWhole(t, path) },
             loadReferenceWhole = { t, path -> engine.loadWhole(t, path, reference = true) },
@@ -2678,24 +2704,33 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 val bars = Additions.audioFor(take)
                 // Bars that only the engine holds are written first: that is what makes them copyable at all.
                 if (!pending.durable && !engine.saveTake(GUITAR_TRACK, bars.absolutePath)) throw IOException("Couldn't write the new bars")
-                val joinTo = Additions.joinSource(pending, take)?.absolutePath ?: ""
                 val idea = ideaStore.create(now)
-                try {
+                val withTake = try {
                     val song = SongStore(getApplication(), idea.id)
-                    if (!engine.joinTakeFiles(joinTo, bars.absolutePath, pending.startFrame, pending.keepUntil, song.trackFile(GUITAR_TRACK).absolutePath)) {
-                        throw IOException("Couldn't make the take for the new idea")
+                    // The saved take under them if it is still theirs and usable; otherwise they are saved on their own,
+                    // where they were played (W1-C). An output that can't be written is a failure, never a reason to
+                    // leave the take out.
+                    val outcome = AdditionApart.save(Additions.joinSource(pending, take)) { old ->
+                        engine.joinTakeFiles(old, bars.absolutePath, pending.startFrame, pending.keepUntil, song.trackFile(GUITAR_TRACK).absolutePath)
+                    }
+                    if (outcome.result != JoinResult.Ok) {
+                        val why = if (outcome.result == JoinResult.WriteFailed) UnsavedTakes.ADDITION_NOT_SAVED_APART_WRITE else UnsavedTakes.ADDITION_NOT_SAVED_APART
+                        apartFailure = why
+                        throw IOException(why)
                     }
                     song.save(settings)
+                    outcome.withTake
                 } catch (e: Exception) {
-                    ideaStore.delete(idea.id) // nothing half made is left in the list
+                    ideaStore.delete(idea.id) // nothing half made is left in the list; the bars and the take are untouched
                     throw e
                 }
                 // The new idea holds them now: here they are let go (the take of this idea was never touched).
-                val letGo = Additions.clear(take)
+                val letGo = Additions.clear(take).forgotten
                 val reloaded = pending.durable || UnsavedDiscard.run(GUITAR_TRACK, take, null, ops) != DiscardResult.NotDiscarded
-                Triple(idea, joinTo.isNotEmpty(), letGo && reloaded)
+                Triple(idea, withTake, letGo && reloaded)
             },
             failMessage = UnsavedTakes.ADDITION_NOT_SAVED_APART,
+            failText = { apartFailure ?: UnsavedTakes.ADDITION_NOT_SAVED_APART },
         ) { (idea, withTake, letGo) ->
             if (letGo) {
                 unsaved = unsaved.withoutAddition()
@@ -2729,7 +2764,9 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             work = { f ->
                 // Kept bars: their record goes first (without it they are nothing), so a discard that stops halfway
                 // never leaves a half-kept addition. The saved take is not touched.
-                if (addition != null && !Additions.clear(f.song.trackFile(GUITAR_TRACK))) throw IOException("Couldn't remove the new bars")
+                // Only a record that can't be removed means they weren't discarded; a leftover file of bars nothing can
+                // find any more is not worth refusing a discard for (it is cleaned away when the idea is next opened).
+                if (addition != null && !Additions.clear(f.song.trackFile(GUITAR_TRACK)).forgotten) throw IOException("Couldn't remove the new bars")
                 tracks.associateWith { t ->
                     UnsavedDiscard.run(t, f.song.trackFile(t), if (t == GUITAR_TRACK) null else f.song.referenceFile(t), ops)
                 }
@@ -3011,6 +3048,12 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
 
     /** Listens to the guitar take for chords, for [request] (which says what the answer does, see [ChordFollowUp]). */
     private fun findChordsNow(request: ChordRequest) {
+        // New bars that reached no storage are all the engine's guitar holds: its chords are not the take's, and the
+        // chart and the bass that follows it are left as the take has them (W1-B).
+        if (!unsaved.mayDetectChords()) {
+            _state.update { it.copy(message = UnsavedTakes.ADDITION_ONLY_BLOCKS_CHORDS) }
+            return
+        }
         if (editBlocked(MusicEdits.chordFiles(bassParts()))) return
         val s = _state.value
         if (!s.take.hasAudio) {
@@ -3037,6 +3080,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             // Set aside meanwhile (Undo, another detection, another idea): its answer belongs to nothing any more.
             if (!chordJobs.finish(ticket)) return@launch
             showChordsBusy()
+            if (!unsaved.mayDetectChords()) return@launch // heard from audio that turned out not to be the take's
             val found = d?.let { ChordChart.fromDetected(it, request.beatsPerBar, request.bpm) }
             val grid = _state.value.settings
             // Heard on a grid the song no longer has (only a take's own chords may be): never applied.

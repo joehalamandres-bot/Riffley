@@ -27,6 +27,15 @@ data class UnsavedTakes(
     /** The new bars are kept and the musician may put them in an idea of their own. */
     val canSaveAsNewIdea: Boolean get() = addition != null
 
+    /**
+     * The engine's guitar is only the new bars (they reached no storage), not the take. Nothing may be worked out
+     * from that audio as if it were the take: its chords, and the tuning they are heard in, wait until the bars are
+     * saved or discarded.
+     */
+    val holdsAdditionOnly: Boolean get() = addition?.durable == false
+    fun mayDetectChords(): Boolean = !holdsAdditionOnly
+    fun mayChangeTuning(): Boolean = !holdsAdditionOnly
+
     fun withAddition(pending: PendingAddition): UnsavedTakes =
         copy(addition = pending, guitar = !pending.durable)
 
@@ -120,6 +129,28 @@ data class UnsavedTakes(
     }
 
     companion object {
+        const val ADDITION_ONLY_BLOCKS_CHORDS =
+            "That has to wait: the new bars aren't saved yet, and the chords are heard from the saved take. " +
+                "Free some space and tap Retry, or Discard the new bars."
+        const val ADDITION_JOINED_NOT_SHOWN =
+            "The new bars are added to your take and saved, but Riffley couldn't load the result to show it. " +
+                "Close and reopen this idea to see and play it."
+        const val ADDITION_ORIGINAL_UNUSABLE =
+            "The saved take can't be read completely, so the new bars can't be added to it. It was left untouched. " +
+                "Save the new bars as a new idea, or Discard them."
+        const val ADDITION_NOT_SAVED_APART_WRITE =
+            "Couldn't write the new idea. Your new bars and your take are untouched. Free some space and try again."
+
+        /**
+         * What to say once a retry added the bars. Null = say nothing new: the cut couldn't be saved and that warning
+         * ([cutSaved] false) must stay on screen. A result that couldn't be shown is always said.
+         */
+        fun retrySucceededMessage(cutSaved: Boolean, shown: Boolean): String? = when {
+            !shown -> ADDITION_JOINED_NOT_SHOWN
+            !cutSaved -> null
+            else -> ADDITION_SAVED
+        }
+
         const val ADDITION_SAVED = "Saved. The new bars are part of the take now."
         const val ADDITION_STILL_NOT_SAVED =
             "Still couldn't add the new bars. They are kept, and your saved take is untouched. Free some space and retry."

@@ -110,6 +110,14 @@ interface TakeSaveOps {
     fun recordAddition(original: OriginalId?): Boolean = false
     /** The bars were joined: forgets their record and file (best effort; the take is saved either way). */
     fun dropAddition() {}
+    /**
+     * The joined take is saved: puts it in the engine in place of what the engine holds. False if that failed, which
+     * leaves the engine with nothing to show (never the take before, which it would be taken for). Never touches the file.
+     * The default: the engine's own join already left it holding the joined take.
+     */
+    fun loadJoined(file: File): Boolean = true
+    /** How the last join of files went, if it was one ([JoinResult]); null if the join wasn't between files. */
+    fun lastJoin(): JoinResult? = null
 }
 
 /** What a failed save found out, for the message and the clean-up. */
@@ -124,6 +132,13 @@ class TakeSaveTrouble {
     var originalChanged = false
     /** The saved take as it was when the first save of the bars began (null: not read, or not a continuation). */
     var original: OriginalId? = null
+    /**
+     * The take is joined and saved, but the engine couldn't be given it, so it shows nothing. Not a failure of the save:
+     * the joined take is never removed or joined again, and nothing that follows may use what the engine holds.
+     */
+    var joinedNotShown = false
+    /** How the join of files that failed went (null: not a join of files, or it didn't fail). */
+    var joinResult: JoinResult? = null
 }
 
 object TakeSave {
@@ -183,12 +198,19 @@ object TakeSave {
                 if (saved) {
                     added.delete()
                     ops.dropAddition()
+                    // The join is on disk and stays. Whether the engine took it is a separate matter (W1-A): if not,
+                    // it shows nothing rather than the take before, and nothing below touches the file.
+                    if (!ops.loadJoined(file)) trouble.joinedNotShown = true
+                } else {
+                    trouble.joinResult = ops.lastJoin()
                 }
             }
             if (!plan.replaced) return // nothing recorded: no file is touched
             if (!saved) throw IOException("Couldn't save the recording")
             newHumWritten = held
-            if (ops.length() == 0L) file.delete() // can't happen (no usable audio = not replaced); kept as a guard
+            // Can't happen (no usable audio = not replaced); kept as a guard, never for a joined take: the engine
+            // reporting nothing there is no reason to remove audio that was just saved.
+            if (!plan.splice && ops.length() == 0L) file.delete()
             if (plan.saveReference && ops.length() > 0) {
                 if (!ops.saveReference(reference.absolutePath)) {
                     // The new hum is saved but what played under it is still the old one's: the hum is kept
@@ -271,9 +293,13 @@ object TakeFinish {
      * the chord chart and its files, the linked bass, Undo and the idea's date stay as
      * they were. [hasHum]: the engine holds audio on the hum's track.
      */
-    suspend fun run(plan: TakePlan, guitar: Boolean, part: Int, hasHum: Boolean, ops: TakeFinishOps) {
+    suspend fun run(plan: TakePlan, guitar: Boolean, part: Int, hasHum: Boolean, ops: TakeFinishOps, engineShowsTake: Boolean = true) {
         if (guitar) {
-            if (plan.replaced) {
+            if (plan.replaced && !engineShowsTake) {
+                // The take is saved but the engine couldn't be given it: what it holds (nothing) is shown, and no step
+                // that works from the engine's audio runs (a cut, chords, an Undo step for audio it doesn't hold).
+                ops.reloadTake()
+            } else if (plan.replaced) {
                 if (plan.pushUndo) ops.pushUndo()
                 ops.reloadTake()
                 if (plan.followUp) {

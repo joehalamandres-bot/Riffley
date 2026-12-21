@@ -40,10 +40,15 @@ bool joinSamples(std::vector<float> take, int64_t startFrame, const std::vector<
                  std::vector<float>& joined, int64_t keepUntil = 0);
 
 // joinTake between files, touching no engine: the take at oldPath ("" = there is none, so the new bars follow
-// silence) joined with the bars saved at addedPath (read completely, or false), written to outPath only once the
-// joined take is complete (writeWavMono replaces the file in one step). The same inputs always give the same
-// file: a retry joins from the take before and the saved bars, never from a take already joined.
-bool joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
-               int64_t keepUntil, const std::string& outPath);
+// silence) joined with the bars saved at addedPath (read completely), written to outPath only once the joined take
+// is complete (writeWavMono replaces the file in one step). The same inputs always give the same file: a retry
+// joins from the take before and the saved bars, never from a take already joined.
+//
+// What failed is told apart, because it decides what can be tried next: a take or bars that can't be read
+// completely (or an empty addition) will fail again however often it is tried; a start far short of the take is a
+// grid that no longer matches it; only WriteFailed is about the output (full storage), and may work later.
+enum class JoinResult : int { Ok = 0, OldUnusable = 1, AddedUnusable = 2, Refused = 3, WriteFailed = 4 };
+JoinResult joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
+                     int64_t keepUntil, const std::string& outPath);
 
 }  // namespace riffley

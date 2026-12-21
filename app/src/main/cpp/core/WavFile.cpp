@@ -144,21 +144,22 @@ bool joinTake(const std::string& oldPath, int targetRate, int64_t startFrame,
     return joinSamples(std::move(take), startFrame, added, joined, keepUntil);
 }
 
-bool joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
-               int64_t keepUntil, const std::string& outPath) {
-    if (startFrame < 0 || outPath.empty()) return false;
+JoinResult joinFiles(const std::string& oldPath, const std::string& addedPath, int targetRate, int64_t startFrame,
+                     int64_t keepUntil, const std::string& outPath) {
+    if (startFrame < 0) return JoinResult::Refused;
+    if (outPath.empty()) return JoinResult::WriteFailed;
     std::vector<float> added;
     bool complete = false;
     // The addition is read completely too: half of it joined on would pass for the whole performance.
-    if (!readWavMono(addedPath, targetRate, added, &complete) || !complete || added.empty()) return false;
+    if (!readWavMono(addedPath, targetRate, added, &complete) || !complete || added.empty()) return JoinResult::AddedUnusable;
     std::vector<float> take;
     if (!oldPath.empty()) {
         complete = false;
-        if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return false;
+        if (!readWavMono(oldPath, targetRate, take, &complete) || !complete) return JoinResult::OldUnusable;
     }
     std::vector<float> joined;
-    if (!joinSamples(std::move(take), startFrame, added, joined, keepUntil)) return false;
-    return writeWavMono(outPath, joined, targetRate);
+    if (!joinSamples(std::move(take), startFrame, added, joined, keepUntil)) return JoinResult::Refused;
+    return writeWavMono(outPath, joined, targetRate) ? JoinResult::Ok : JoinResult::WriteFailed;
 }
 
 bool joinSamples(std::vector<float> take, int64_t startFrame, const std::vector<float>& added,
