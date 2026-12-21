@@ -71,7 +71,9 @@ public:
     // songStartFrame: where in the song the recording starts (0 = bar 1).
     // Later than 0 continues the song: the count-in plays the bars before it
     // and the recording replaces the armed track from there on (the caller
-    // splices it onto the old take). stopAtSongFrame counts from songStartFrame.
+    // splices it onto the old take). stopAtSongFrame counts from songStartFrame
+    // and is the take's exact length when the counter stops it (a Stop before
+    // then keeps what was recorded).
     bool startRecording(int track, int64_t latencyFrames, int maxSeconds, bool captureReference = false,
                         int64_t stopAtSongFrame = -1, int64_t songStartFrame = 0);
     bool startPlayback(int64_t fromFrame = 0);  // song frame to start at; 0 = the top
@@ -216,6 +218,7 @@ private:
     std::atomic<int64_t> mArmLatency{0};
     std::atomic<bool> mArmReference{false};
     std::atomic<int64_t> mArmStopAt{-1};
+    std::atomic<int64_t> mArmStopFrames{-1};  // the take's exact length when stopped by the counter
 
     // Audio-thread state (published through atomics for status()).
     std::atomic<int64_t> mTransportFrame{0};
