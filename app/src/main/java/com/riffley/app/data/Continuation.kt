@@ -230,6 +230,8 @@ object ContinuationUndo {
         notesFileName: (Int) -> String,
         staging: File,
         writeNotes: (File, List<PlayedNote>) -> Unit = { f, n -> HumTextFiles(File(f.parentFile, f.name + ".analysis"), f).saveNotes(n) },
+        /** Called just before the bass track's backup folder is replaced (Undo steps reading the old one then go). */
+        bassBackupReplaced: () -> Unit = {},
     ) {
         if (!guitarBackup.exists()) throw IOException("The take before the new bars is missing")
         val keys = keys(plan)
@@ -247,6 +249,7 @@ object ContinuationUndo {
                 val files = partFiles(plan.part)
                 for (f in files) if (f.exists()) f.copyTo(File(bass, f.name))
                 writeNotes(File(bass, notesFileName(plan.part)), plan.notes)
+                bassBackupReplaced()
                 SafeFiles.copyIntoDir(files.map { File(bass, it.name) }, recovery.backupDir(plan.part))
             }
         } finally {
@@ -254,6 +257,18 @@ object ContinuationUndo {
         }
         // From here a recovery puts all of it back, whenever the app closes.
         recovery.begin(keys)
+    }
+
+    /**
+     * The Undo steps left once an Undo of added bars has answered (done, failed or left to recover). Only steps that
+     * read the bass track's backup folder relied on what it held, and only if [bassBackupReplaced] (it may have failed
+     * before that): a hum restore, an arrangement restore. The track's note steps (a hand edit, a bass rewrite) carry
+     * their own notes and belong to the same performance, which the Undo only puts back: they stay.
+     */
+    fun <T : UndoRef> stepsAfter(steps: Collection<T>, plan: BassUndo, bassBackupReplaced: Boolean): List<T> {
+        val part = (plan as? BassUndo.Restore)?.part ?: return steps.toList()
+        if (!bassBackupReplaced) return steps.toList()
+        return UndoHistory.withoutBackedUpBy(steps, take = false, parts = setOf(part), notesStay = setOf(part))
     }
 
     /** The chart's memory of the bass the Undo brings back: what the bass track then plays, when its notes go back. */

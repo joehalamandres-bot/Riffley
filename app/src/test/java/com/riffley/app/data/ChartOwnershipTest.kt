@@ -73,7 +73,13 @@ class ChartOwnershipTest {
         fun setGrid(newBpm: Int, newBpb: Int) {
             bpm = newBpm
             bpb = newBpb
-            val again = ChordFollowUp.restartListenAgain(jobs.running, bpm, bpb)
+            settingsChanged()
+        }
+
+        // RiffleyViewModel.updateSettings (the chord part), for any change that re-hears the take: tempo, time
+        // signature, tuning, detune or capo (the last three leave the grid as it is).
+        fun settingsChanged() {
+            val again = ChordFollowUp.restartOnSettings(jobs.running, bpm, bpb)
             if (again != null) findChordsNow(again)
             else if (chart == null || !chart!!.edited) findChordsNow(ChordRequest.Follow(bpm, bpb))
         }
@@ -509,6 +515,70 @@ class ChartOwnershipTest {
         assertEquals(ChordRequest.ListenAgain(100, 4), ChordFollowUp.restartListenAgain(ChordRequest.ListenAgain(100, 4), 100, 4))
         assertNull(ChordFollowUp.restartListenAgain(ChordRequest.Follow(100, 4), 120, 4))
         assertNull(ChordFollowUp.restartListenAgain(null, 120, 4))
+    }
+
+    // ---- Round 4, C1: tuning, detune and capo while a new take's chords are found ----
+
+    @Test
+    fun aTuningDetuneOrCapoChangeKeepsTheContinuedTakesOwnDetection() {
+        for (change in listOf("tuning", "detune", "capo")) {
+            // Continue a take whose chart the detector made.
+            val heard = chart(listOf(C, G, Am, F), 120)
+            val song = Song(heard, heard)
+            val request = song.record(keepBars = 4)!!
+            song.finish(request, fullBars = 8, cutBars = null)
+            val first = song.ticket
+            assertTrue(change, song.jobs.finishingTake)
+            // Before (da5874c): the change started the background follow-up in its place, which releases the idea.
+            val before = ChordJobs().apply { start(request) }
+            val candidate = ChordFollowUp.restartListenAgain(before.running, 120, 4)
+            assertNull(candidate)
+            before.start(ChordRequest.Follow(120, 4))
+            assertFalse(change, before.finishingTake)
+            // Now: the same request is listened for again (with the new setting), still the take's own.
+            song.settingsChanged()
+            assertEquals(change, request, song.jobs.running)
+            assertTrue(change, song.jobs.finishingTake)
+            assertFalse(change, song.jobs.finish(first)) // the answer heard with the old setting is dropped
+            assertTrue(change, song.jobs.finishingTake)
+            // Its answer goes in as the take's own (the continued chart), and only then is the idea free.
+            assertTrue(change, song.answer(chart(listOf(C, G, Am, F, Dm, Dm, E, E), 120)))
+            assertFalse(change, song.jobs.finishingTake)
+            assertEquals(change, listOf(C, G, Am, F, Dm, Dm, E, E), song.chart!!.chordPerBeat().chunked(4).map { it.first() })
+        }
+    }
+
+    @Test
+    fun aNewTakesDetectionStaysTheTakesOwnThroughSeveralChanges() {
+        val jobs = ChordJobs()
+        jobs.start(ChordRequest.NewTake(90, 3))
+        repeat(3) {
+            val again = ChordFollowUp.restartOnSettings(jobs.running, 90, 3)
+            assertEquals(ChordRequest.NewTake(90, 3), again)
+            jobs.start(again!!)
+            assertTrue(jobs.finishingTake)
+        }
+        // A grid that moved anyway never re-grids the take's own request: it stays on the take's grid.
+        assertEquals(ChordRequest.NewTake(90, 3), ChordFollowUp.restartOnSettings(jobs.running, 120, 4))
+    }
+
+    @Test
+    fun afterARestartFailureAndCancellationStillReleaseTheIdea() {
+        val heard = chart(listOf(C, G, Am, F), 120)
+        val failed = Song(heard, heard)
+        failed.finish(failed.record(keepBars = 4)!!, fullBars = 8, cutBars = null)
+        failed.settingsChanged()
+        failed.answer(null)
+        assertFalse(failed.jobs.finishingTake)
+        val undone = Song(heard, heard)
+        undone.finish(undone.record(keepBars = 4)!!, fullBars = 8, cutBars = null)
+        undone.settingsChanged()
+        assertTrue(undone.jobs.onUndo(touchesChart = true) is ChordRequest.Continued)
+        assertFalse(undone.jobs.finishingTake)
+        // Listen again still restarts on the new grid, and background work still follows the setting.
+        assertEquals(ChordRequest.ListenAgain(100, 3), ChordFollowUp.restartOnSettings(ChordRequest.ListenAgain(120, 4), 100, 3))
+        assertNull(ChordFollowUp.restartOnSettings(ChordRequest.Follow(120, 4), 120, 4))
+        assertNull(ChordFollowUp.restartOnSettings(null, 120, 4))
     }
 
     /** The merge as the candidate e265989 had it: every old beat kept, the detector only past the old chart's end. */

@@ -131,12 +131,14 @@ class BassUndoTest {
         crashAt: String? = null,
         writeNotes: ((File, List<PlayedNote>) -> Unit)? = null,
         saveCut: (String) -> Boolean = { cut.writeText(it); true },
+        backupReplaced: () -> Unit = {},
     ) {
         val r = recovery()
         ContinuationUndo.prepare(
             r, guitarBackup, target(plan), plan,
             partFiles = { bassFiles }, notesFileName = { notesFile.name }, staging = File(dir, "undo_target.tmp"),
             writeNotes = writeNotes ?: { f, n -> HumTextFiles(File(f.parentFile, "analysis.tmp"), f).saveNotes(n) },
+            bassBackupReplaced = backupReplaced,
         )
         if (crashAt == "prepared") throw Crash()
         restore(r, ContinuationUndo.keys(plan), crashAt, saveCut)
@@ -408,6 +410,134 @@ class BassUndoTest {
         assertEquals(FollowingBass(partId, original), BassContinuation.before(m, parts))
         // The chord memory is saved in the format every version reads.
         assertEquals("2 RootFifth 5 77\n0.0 0.5 36\n0.5 1.0 43\n1.0 1.5 36", ChordMeta.encode(m))
+    }
+
+    // ---- Round 4: the bass track's earlier note steps survive an Undo of added bars ----
+
+    /** The Undo list's steps, as RiffleyViewModel.UndoStep reports them to [UndoHistory]. */
+    private sealed class Step(override val parts: Set<Int>) : UndoRef {
+        override val usesTakeBackup: Boolean get() = this is AddedBars
+        override val ignoresPartBackups: Boolean get() = this is AddedBars
+        override val ownNotes: Boolean get() = this is Notes
+        /** UndoStep.Notes: puts [notes] back on track [part] (a hand edit, a bass rewrite). */
+        class Notes(val part: Int, val notes: List<PlayedNote>, val label: String) : Step(setOf(part))
+        /** UndoStep.RestoreHum: reads track [part]'s backup folder. */
+        class Hum(part: Int) : Step(setOf(part))
+        /** UndoStep.RestoreTake with continuation. */
+        object AddedBars : Step(emptySet())
+    }
+
+    private val corrected = listOf(note(0.0, 36), note(0.5, 41), note(1.0, 36)) // the player's fix in bar 1
+
+    /**
+     * Joey's sequence: a generated bass is written, corrected by hand, rewritten (the dialog promises Undo brings the
+     * corrections back), then bars are added. Returns the Undo list at that point, oldest first.
+     */
+    private fun historyBeforeTheUndo(): ArrayDeque<Step> {
+        afterContinuation()
+        return ArrayDeque(
+            listOf(
+                Step.Hum(1), // another track's recording: never affected
+                Step.Hum(part), // the bass track's earlier backup (relies on its folder)
+                Step.Notes(part, original, "Undo note change"), // the hand correction
+                Step.Notes(part, corrected, "Undo bass"), // the rewrite: Undo brings the correction back
+                Step.AddedBars,
+            ),
+        )
+    }
+
+    /** Undo of a note step as the app does it (setEditedNotes, saved). */
+    private fun undoNotes(steps: ArrayDeque<Step>): Step.Notes {
+        val step = steps.removeLast() as Step.Notes
+        hum.saveNotes(step.notes)
+        return step
+    }
+
+    @Test
+    fun theHandCorrectedBassIsStillOneUndoAwayAfterUndoingAddedBars() {
+        val steps = historyBeforeTheUndo()
+        // Before (da5874c): the bass track's backup was "forgotten" before preparing, and with it every step of that
+        // track, its self-contained note steps too.
+        val candidate = UndoHistory.withoutBackedUpBy(steps.toList().dropLast(1), take = false, parts = setOf(part))
+        assertTrue(candidate.none { it is Step.Notes })
+        // Now: the Undo of the added bars, through the production path, then only what read the old backup folder goes.
+        assertEquals(Step.AddedBars, steps.removeLast())
+        var replaced = false
+        val plan = planNow()
+        undo(plan, backupReplaced = { replaced = true })
+        assertTrue(replaced)
+        val left = ArrayDeque(ContinuationUndo.stepsAfter(steps, plan, replaced))
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertEquals(listOf("Undo note change", "Undo bass"), left.filterIsInstance<Step.Notes>().map { it.label })
+        assertFalse(left.any { it is Step.Hum && part in it.parts }) // its backup folder now holds something else
+        assertTrue(left.any { it is Step.Hum && 1 in it.parts })
+        // Undo again: the rewrite is undone, and the hand correction is back on disk.
+        assertEquals("Undo bass", undoNotes(left).label)
+        assertEquals(corrected, hum.loadNotes())
+        // And once more: the bass as written before the correction.
+        undoNotes(left)
+        assertEquals(original, hum.loadNotes())
+    }
+
+    @Test
+    fun aFailedPreparationKeepsEveryStepAndTheRetryKeepsTheNoteSteps() {
+        val steps = historyBeforeTheUndo()
+        val step = steps.removeLast()
+        val plan = planNow()
+        var replaced = false
+        // The bass target can't be written: nothing of the arrangement or of its backups changed.
+        try {
+            undo(plan, writeNotes = { _, _ -> throw IOException("storage full") }, backupReplaced = { replaced = true })
+            fail("the Undo must not finish")
+        } catch (e: IOException) { }
+        assertFalse(replaced)
+        val afterFailure = ContinuationUndo.stepsAfter(steps, plan, replaced)
+        assertEquals(steps.toList(), afterFailure) // every step stays, the bass track's backup step too
+        assertEquals(Arrangement.TWELVE_BARS, arrangement())
+        // The Undo is offered again and works; the note steps are still there.
+        val retry = ArrayDeque(afterFailure + step)
+        retry.removeLast()
+        replaced = false
+        undo(planNow(), backupReplaced = { replaced = true })
+        val left = ArrayDeque(ContinuationUndo.stepsAfter(retry, plan, replaced))
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertEquals("Undo bass", undoNotes(left).label)
+        assertEquals(corrected, hum.loadNotes())
+    }
+
+    @Test
+    fun aHeldRecoveryFinishedInTheSameSessionKeepsTheNoteSteps() {
+        val steps = historyBeforeTheUndo()
+        steps.removeLast()
+        val plan = planNow()
+        var replaced = false
+        try { undo(plan, crashAt = "guitar", backupReplaced = { replaced = true }) } catch (e: Crash) { }
+        // The app's step is offered again (requeued) and the holds stand; the bass track's note steps are kept.
+        val requeued = ArrayDeque(ContinuationUndo.stepsAfter(steps, plan, replaced) + Step.AddedBars)
+        val heldParts = recovery().restorable(listOf(part)).toSet() // RiffleyViewModel.continuationHolds
+        assertEquals(setOf(part), heldParts)
+        // Undo now is the recovery; when it is done, the steps relying on the consumed backups go, the note steps stay.
+        val keys = reopenAndRecover()
+        val partList = keys.filter { it >= 0 }.toSet()
+        val left = ArrayDeque(
+            UndoHistory.withoutBackedUpBy(requeued, take = RecoveryHold.GUITAR in keys, parts = partList, notesStay = partList intersect heldParts),
+        )
+        assertEquals(Arrangement.EIGHT_BARS, arrangement())
+        assertFalse(left.contains(Step.AddedBars)) // its take backup is consumed
+        assertEquals("Undo bass", undoNotes(left).label)
+        assertEquals(corrected, hum.loadNotes())
+    }
+
+    @Test
+    fun noteStepsStillGoWhenTheTracksPerformanceIsReplaced() {
+        val steps = historyBeforeTheUndo().toList().dropLast(1)
+        // A new recording on the bass track (or anything else that replaces what it plays) keeps the old rule.
+        assertTrue(UndoHistory.withoutBackedUpBy(steps, take = false, parts = setOf(part)).none { it is Step.Notes })
+        // Notes stay only for the tracks named, never for others.
+        val other = UndoHistory.withoutBackedUpBy(steps + Step.Notes(1, original, "track 2"), take = false, parts = setOf(1, part), notesStay = setOf(part))
+        assertEquals(listOf("Undo note change", "Undo bass"), other.filterIsInstance<Step.Notes>().map { it.label })
+        // An Undo that leaves the bass alone (edited, replaced, none) changes nothing in the list.
+        assertEquals(steps, ContinuationUndo.stepsAfter(steps, BassUndo.Leave, bassBackupReplaced = false))
     }
 
     /** BassLink.settle as 9ca40af had it: a pending memory took whichever notes the track played. */

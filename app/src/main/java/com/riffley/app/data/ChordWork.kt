@@ -88,6 +88,16 @@ object ChordFollowUp {
         if (running is ChordRequest.ListenAgain) ChordRequest.ListenAgain(bpm, beatsPerBar) else null
 
     /**
+     * The tempo, time signature, tuning, detune or capo changed while [running] was being listened for: what to
+     * listen for now, or null to leave it to the ordinary follow-up. A take's own chords ([ChordRequest.finishesTake])
+     * are listened for again as the same request (same grid, same chart and boundary), so the take keeps its claim on
+     * the grid and on the idea until they are found; never downgraded to a background follow-up. A Listen again
+     * starts again on the new grid ([restartListenAgain]).
+     */
+    fun restartOnSettings(running: ChordRequest?, bpm: Int, beatsPerBar: Int): ChordRequest? =
+        if (running != null && running.finishesTake) running else restartListenAgain(running, bpm, beatsPerBar)
+
+    /**
      * Whether an answer to [request] may still be applied with the song on [bpm] and [beatsPerBar]: a take's own
      * chords always (they are on the take's grid by design, see [relistenOnSongGrid]); anything else only on the
      * song's grid as it is now.
