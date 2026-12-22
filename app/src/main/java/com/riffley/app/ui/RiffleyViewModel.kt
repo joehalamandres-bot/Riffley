@@ -98,6 +98,7 @@ import com.riffley.app.data.UnsavedReplacement
 import com.riffley.app.data.UnsavedTakes
 import com.riffley.app.data.Additions
 import com.riffley.app.data.AdditionApart
+import com.riffley.app.data.FinishedTake
 import com.riffley.app.data.JoinResult
 import com.riffley.app.data.JoinedFinish
 import com.riffley.app.data.JoinedFinishAction
@@ -305,22 +306,23 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         val backupNow: OriginalId?,
     )
 
-    /** The joined take whose cut, chords and bass are being finished (until its chords are found and saved). */
-    private var finishOpen: JoinedFinish? = null
+    /** The chord detection that finishes a joined take (W1-A): its answer is saved with the bass, then the marker goes. */
+    private var finishRequest: ChordRequest? = null
 
     /**
      * Finishes bars that were joined to the take and saved, but could not be loaded into the engine then (W1-A): the take
      * is already the joined one and is never joined again. As after any bars added: the cut is reset and set where the
      * bars end, the chords of the bars that stayed are kept as they are (hand changes too) and the new bars' chords are
-     * found, and the bass that follows the chords follows them. The marker goes once the chords are found and saved; if
-     * this stops before, the next opening does it again (it changes nothing twice).
+     * found, and the bass that follows the chords follows them. The marker goes only once the chords, the bass and its
+     * link are all saved ([applyFinishedChart]); if anything stops or fails before, the next opening does it again (it
+     * changes nothing twice).
      */
     private fun finishJoinedTake(m: JoinedFinish, pushUndo: Boolean, staleAddition: Boolean) {
         val started = m.pending.toTakeStart()
         val plan = TakePlan.of(replaced = true, guitar = true, part = -1, continueFrom = m.pending.startFrame).copy(pushUndo = pushUndo)
         // As when Record was pressed: the chart the bars that stay keep their chords from is the one saved with the take.
         continueChordsBefore = _state.value.chords.chart
-        finishOpen = m
+        finishRequest = null
         _state.update { it.copy(message = UnsavedTakes.ADDITION_FINISH_NOTE) }
         save(
             work = { f ->
@@ -330,24 +332,62 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
             },
             failMessage = UnsavedTakes.ADDITION_FINISH_CUT_FAILED,
             onError = {
-                finishOpen = null // the marker stays: the next opening tries again
-                pendingTakes = pendingTakes.settled(GUITAR_TRACK)
+                pendingTakes = pendingTakes.settled(GUITAR_TRACK) // the marker stays: the next opening tries again
             },
         ) {
             TakeFinish.run(
                 plan, guitar = true, part = -1, hasHum = false,
                 ops = takeFinishOps(GUITAR_TRACK, -1, m.pending.startFrame, started, null),
             )
+            // The detection TakeFinish just started is the one whose answer finishes the take.
+            finishRequest = chordJobs.running as? ChordRequest.Continued
             pendingTakes = pendingTakes.settled(GUITAR_TRACK)
             refreshUndoLabel()
         }
     }
 
-    /** The chords of the take being finished are found and saved: nothing is left to finish. */
+    /** The finishing's detection answered with nothing to show or save: nothing is left to finish. */
     private fun finishDone() {
-        if (finishOpen == null) return
-        finishOpen = null
+        finishRequest = null
         save(work = { f -> Additions.clearFinish(f.song.trackFile(GUITAR_TRACK)) })
+    }
+
+    /**
+     * The chords answered for the take being finished: shown with the bass that follows them, and saved in one ordered
+     * step that removes the marker last ([FinishedTake.persist]). A write that fails leaves the marker, and the files
+     * as the next finishing recognises them; a recovery that would put saved chords or the bass back waits the same way.
+     */
+    private fun applyFinishedChart(chart: ChordChart?) {
+        finishRequest = null
+        val s = _state.value
+        val newNotes = chart?.let { bassFor(it) }
+        val bass = FinishedTake.bassToWrite(
+            chordMeta, s.partIdentities, newNotes, fromSavedChart = continueChordsBefore?.let { bassFor(it) },
+            bassBusy = trackBusy(s.bassTrack),
+        )
+        _state.update { it.copy(chords = it.chords.copy(chart = chart)) }
+        if (bass != null) {
+            setEditedNotes(bass.part, bass.notes, toDisk = false)
+            setBassMeta(chordMeta.copy(written = bass.notes))
+        }
+        followSongKey()
+        if (files.recovery.restorable(listOf(RecoveryHold.CHORDS) + listOfNotNull(bass?.part)).isNotEmpty()) {
+            _state.update { it.copy(message = UnsavedTakes.ADDITION_FINISH_NOT_SAVED) }
+            return
+        }
+        val detected = detectedChart
+        val chroma = chordChroma
+        val meta = chordMeta
+        save(
+            work = { f ->
+                FinishedTake.persist(
+                    f.chords, chart, detected, chroma, meta, bass,
+                    writeNotes = { part, notes -> f.hums[part].saveNotes(notes) },
+                    clearMarker = { Additions.clearFinish(f.song.trackFile(GUITAR_TRACK)) },
+                )
+            },
+            failMessage = UnsavedTakes.ADDITION_FINISH_NOT_SAVED,
+        )
     }
 
     /** The files that make up an instrument track. */
@@ -581,7 +621,7 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
         engine.setDrumHits(DRUM_TRACK, FloatArray(0))
         undoSteps.clear()
         continuationHolds = emptySet()
-        finishOpen = null
+        finishRequest = null
         drumTaps.clear()
         notesDirty.clear()
         guitarBoost = 1f
@@ -3187,10 +3227,15 @@ class RiffleyViewModel(app: Application) : AndroidViewModel(app), RecorderAction
                 }
                 // Only now, with the new chart going in: a detection that changes nothing uses no Undo step.
                 out.undoChart?.let { pushUndo(UndoStep.ChartEdit(ChordFollowUp.UNDO_LABEL, it)) }
-                setChart(out.chart, followBass = true)
-                saveChords()
+                if (request === finishRequest) {
+                    applyFinishedChart(out.chart) // saves the chords, the bass and the end of the finishing in one order
+                } else {
+                    setChart(out.chart, followBass = true)
+                    saveChords()
+                }
+            } else if (request === finishRequest) {
+                finishDone() // nothing to show or save (the grid has moved on): nothing is left to finish
             }
-            if (request is ChordRequest.Continued) finishDone() // queued after the chords' own save
             // A take's chords were found on the grid it was recorded on; if the song's has moved since (a retried
             // save), the detector's chart follows it as after any tempo change.
             val now = _state.value.settings

@@ -155,6 +155,9 @@ data class UnsavedTakes(
                 "full?). Free some space and reopen this idea: the old cut may still apply, so check the cut, and " +
                 "tap Listen again for the chords."
         const val ADDITION_FINISH_NOTE = "The bars you added are in your take. Riffley is finishing their cut, chords and bass."
+        const val ADDITION_FINISH_NOT_SAVED =
+            "The bars you added are in your take, but Riffley couldn't save their chords and bass. Is the phone's " +
+                "storage full? Free some space and reopen this idea: Riffley then finishes it. Nothing is lost."
         const val ADDITION_FINISH_CUT_FAILED =
             "The bars you added are in your take, but Riffley couldn't finish their cut. Is the phone's storage full? " +
                 "Free some space and reopen this idea: nothing is lost."
