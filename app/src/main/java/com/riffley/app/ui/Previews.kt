@@ -60,6 +60,7 @@ object NoOpActions : RecorderActions {
     override fun repeatBars(fromBar: Int, toBar: Int, times: Int) {}
     override fun saveIdea(name: String?) {}
     override fun discardUnsaved() {}
+    override fun saveUnsavedAsNewIdea() {}
     override fun newIdea() {}
     override fun openIdeas() {}
     override fun closeIdeas() {}

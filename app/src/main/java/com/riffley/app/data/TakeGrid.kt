@@ -36,6 +36,15 @@ object TakeGrid {
         if (cutFrames in 0 until fullFrames) cutFrames else maxOf(0L, fullFrames)
 
     /**
+     * Bars the drums (and the screen) cover for a guitar of [fullFrames] cut at [cutFrames]: its whole bars, or 8 bars
+     * before there is a take. [cutFrames] is the cut of the recording the engine holds (see UnsavedTakes.effectiveCut).
+     */
+    fun barsFor(fullFrames: Long, cutFrames: Long, barFrames: Double): Int {
+        val extent = extentFrames(fullFrames, cutFrames)
+        return if (extent <= 0L) 8 else barsCovering(extent, barFrames)
+    }
+
+    /**
      * Whole bars a take of [extent] frames covers (at least 1): a take that stops a hair after a bar line
      * ([BAR_TOLERANCE]) ends on it, any more starts another bar.
      */

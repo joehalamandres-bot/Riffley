@@ -249,6 +249,14 @@ JNI_FN(jboolean, nativeSpliceTake)(JNIEnv* env, jobject, jlong h, jint track, js
     return true;
 }
 
+// File to file, touching no track: the take at oldPath ("" = none) joined with the new bars saved at addedPath (see
+// joinFiles). For a retry or a copy of bars that couldn't be joined the first time; the engine is left as it is.
+JNI_FN(jint, nativeJoinFiles)(JNIEnv* env, jobject, jlong h, jstring oldPath, jstring addedPath, jlong startFrame,
+                              jlong keepUntil, jstring outPath) {
+    return static_cast<jint>(riffley::joinFiles(toString(env, oldPath), toString(env, addedPath), engine(h)->core().sampleRate(),
+                                                startFrame, keepUntil, toString(env, outPath)));
+}
+
 JNI_FN(jboolean, nativeLoadTrack)(JNIEnv* env, jobject, jlong h, jint track, jstring path) {
     if (!validTrack(track)) return false;
     EngineCore& core = engine(h)->core();

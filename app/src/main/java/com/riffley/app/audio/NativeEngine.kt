@@ -3,6 +3,7 @@ package com.riffley.app.audio
 import com.riffley.app.data.ChordChart
 import com.riffley.app.data.DetectedChords
 import com.riffley.app.data.HumNote
+import com.riffley.app.data.JoinResult
 
 /** Transport states, matching riffley::TransportState in the native engine. */
 enum class Transport { Idle, ClickOnly, CountIn, Recording, Playing;
@@ -168,6 +169,15 @@ class NativeEngine {
      */
     fun spliceTake(track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean =
         lease.use(false) { h -> nativeSpliceTake(h, track, oldPath, startFrame, keepUntil, outPath) }
+    /**
+     * File to file, touching no track: the take at [oldPath] ("" = none) joined with the new bars saved at [addedPath]
+     * (read completely), written to [outPath] once complete. The same rule as [spliceTake]; for a retry or a copy of
+     * bars whose first join failed. The answer says what failed (see [JoinResult]).
+     */
+    fun joinTakeFiles(oldPath: String, addedPath: String, startFrame: Long, keepUntil: Long, outPath: String): JoinResult =
+        lease.use(JoinResult.WriteFailed) { h ->
+            JoinResult.fromNative(nativeJoinFiles(h, oldPath, addedPath, startFrame, keepUntil, outPath))
+        }
     fun clearTrack(track: Int) = lease.use(Unit) { h -> nativeClearTrack(h, track) }
     fun saveTrack(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveTrack(h, track, path) }
     fun saveReference(track: Int, path: String): Boolean = lease.use(false) { h -> nativeSaveReference(h, track, path) }
@@ -285,6 +295,7 @@ class NativeEngine {
     private external fun nativeRepeatFrames(h: Long, track: Int, start: Long, end: Long, times: Int)
     private external fun nativeDeleteFrames(h: Long, track: Int, start: Long, end: Long)
     private external fun nativeSpliceTake(h: Long, track: Int, oldPath: String, startFrame: Long, keepUntil: Long, outPath: String): Boolean
+    private external fun nativeJoinFiles(h: Long, oldPath: String, addedPath: String, startFrame: Long, keepUntil: Long, outPath: String): Int
     private external fun nativeSetPlayEnd(h: Long, track: Int, frames: Long)
     private external fun nativeFullLength(h: Long, track: Int): Long
     private external fun nativeStartPlayback(h: Long, fromFrame: Long): Boolean
