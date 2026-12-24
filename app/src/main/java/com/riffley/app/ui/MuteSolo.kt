@@ -2,13 +2,12 @@ package com.riffley.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,28 +20,28 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import kotlin.math.roundToInt
+import androidx.compose.ui.unit.dp
 import com.riffley.app.data.Lane
 import com.riffley.app.data.MAX_VOLUME
 import com.riffley.app.data.Mix
 import com.riffley.app.ui.theme.Beat
 import com.riffley.app.ui.theme.Cream
-import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.FontSizes
 import com.riffley.app.ui.theme.MuteOn
+import com.riffley.app.ui.theme.RecordRed
 import com.riffley.app.ui.theme.RiffleyShapes
 import com.riffley.app.ui.theme.Sizes
-import com.riffley.app.ui.theme.Spacing
 import com.riffley.app.ui.theme.SurfaceHigh
 import com.riffley.app.ui.theme.TextDim
+import kotlin.math.roundToInt
 
 /** DAW-style M (mute) and S (solo) buttons for a track header. */
 @Composable
-fun MuteSoloButtons(mix: Mix, lane: Lane, onMute: (Lane) -> Unit, onSolo: (Lane) -> Unit) {
+fun MuteSoloButtons(mix: Mix, lane: Lane, onMute: (Lane) -> Unit, onSolo: (Lane) -> Unit, track: String = "") {
     val m = mix[lane]
-    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        MixButton("M", "Mute", on = m.muted, onColor = MuteOn) { onMute(lane) }
-        MixButton("S", "Solo", on = m.soloed, onColor = Beat) { onSolo(lane) }
+    Row {
+        MixButton("M", "Mute $track", on = m.muted, onColor = MuteOn) { onMute(lane) }
+        MixButton("S", "Solo $track", on = m.soloed, onColor = Beat) { onSolo(lane) }
     }
 }
 
@@ -50,9 +49,7 @@ fun MuteSoloButtons(mix: Mix, lane: Lane, onMute: (Lane) -> Unit, onSolo: (Lane)
 private fun MixButton(letter: String, name: String, on: Boolean, onColor: Color, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(Sizes.mixButton)
-            .clip(RiffleyShapes.badge)
-            .background(if (on) onColor else SurfaceHigh)
+            .size(48.dp)
             .clickable(role = Role.Switch, onClick = onClick)
             .semantics {
                 contentDescription = name
@@ -60,7 +57,13 @@ private fun MixButton(letter: String, name: String, on: Boolean, onColor: Color,
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(letter, fontWeight = FontWeight.Black, fontSize = FontSizes.small, color = if (on) Color.Black else TextDim)
+        Box(
+            Modifier.size(34.dp).clip(RiffleyShapes.badge).background(if (on) onColor else SurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(letter, fontWeight = FontWeight.Bold, color = if (on) Color.Black else Cream)
+            if (on) Box(Modifier.align(Alignment.BottomCenter).size(14.dp, 3.dp).background(Color.Black))
+        }
     }
 }
 
@@ -82,15 +85,20 @@ fun VolumeRow(mix: Mix, lane: Lane, onVolume: (Lane, Float) -> Unit) {
 
 /** DAW-style record arm: a red dot, filled when this track is the one Record records onto. */
 @Composable
-fun ArmButton(armed: Boolean, enabled: Boolean, onClick: () -> Unit) {
+fun ArmButton(armed: Boolean, enabled: Boolean, onClick: () -> Unit, track: String = "") {
     Box(
-        Modifier.size(Sizes.mixButton).clip(CircleShape)
-            .border(Sizes.beatOutline, RecordRed, CircleShape)
-            .background(if (armed) RecordRed else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = if (armed) "Armed for recording" else "Arm for recording" },
+        Modifier.size(48.dp)
+            .clickable(enabled = enabled, role = Role.Switch, onClick = onClick)
+            .semantics {
+                contentDescription = "Arm $track for recording"
+                stateDescription = if (armed) "Armed" else "Off"
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(Sizes.armDot).clip(CircleShape).background(if (armed) Cream else RecordRed))
+        Box(Modifier.size(23.dp).border(2.dp, if (armed) RecordRed else TextDim, CircleShape))
+        if (armed) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(RecordRed))
+            Box(Modifier.size(3.dp, 29.dp).background(RecordRed))
+        }
     }
 }

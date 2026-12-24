@@ -154,3 +154,33 @@ private fun PadPreview() {
         )
     }
 }
+
+@Preview(name = "Armed bass · large type", widthDp = 320, heightDp = 640, fontScale = 1.4f)
+@Composable
+private fun ArmedPartPreview() {
+    val bass = HumUiState(index = 0, settings = HumSettings().copy(sound = com.riffley.app.data.Sound.SoftBass))
+    val sample = SampleStates.withTake.copy(
+        armed = bass.lane, parts = listOf(bass), songBars = 8, continueFromBar = 9,
+        ideas = IdeasUiState(currentName = "A long name for the second chorus"),
+    )
+    RiffleyTheme { RecorderScreen(sample, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Recovery · short display", widthDp = 720, heightDp = 360)
+@Composable
+private fun RecoveryPreview() {
+    val sample = SampleStates.withTake.copy(
+        unsaved = UnsavedUi("The new take is still on this phone. Try saving again."),
+        undoLabel = "Undo new take",
+    )
+    RiffleyTheme { RecorderScreen(sample, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Stopped with selection of record mode", widthDp = 360, heightDp = 740)
+@Composable
+private fun ContinuePreview() {
+    val sample = SampleStates.withTake.copy(
+        songBars = 8, continueFromBar = 9, continueTake = true, undoLabel = "Undo cut",
+    )
+    RiffleyTheme { RecorderScreen(sample, NoOpActions, onAskMic = {}) }
+}
