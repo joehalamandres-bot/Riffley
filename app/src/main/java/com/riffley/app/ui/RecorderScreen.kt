@@ -112,7 +112,13 @@ private val COUNT_INS = listOf(0 to "Off", 1 to "1 bar", 2 to "2 bars")
 private val RECORD_LENGTHS = listOf(0 to "Until Stop", 4 to "4 bars", 8 to "8 bars", 16 to "16 bars")
 
 @Composable
-fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: () -> Unit) {
+fun RecorderScreen(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    onAskMic: () -> Unit,
+    /** Previews and screenshots only: open the note editor on a track to begin with. */
+    editorStart: NoteEditorStart = NoteEditorStart(),
+) {
     val snackbar = remember { SnackbarHostState() }
     val busy = state.capturing || state.transport != Transport.Idle
     // Keep the screen awake while the metronome or a take is running.
@@ -141,8 +147,8 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
         } ?: 0.0
         LaneWindow.forSong(take.seconds, lastNote, lastPitch, bar)
     }
-    var zoom by rememberSaveable(state.ideas.currentId, take.seconds) { mutableFloatStateOf(1f) }
-    var start by rememberSaveable(state.ideas.currentId, take.seconds) { mutableDoubleStateOf(0.0) }
+    var zoom by rememberSaveable(state.ideas.currentId, take.seconds) { mutableFloatStateOf(editorStart.zoom) }
+    var start by rememberSaveable(state.ideas.currentId, take.seconds) { mutableDoubleStateOf(editorStart.windowStart) }
     val window = LaneWindow(range.fit, range.extent, zoom, start)
     val setWindow: (LaneWindow) -> Unit = { zoom = it.zoom; start = it.start }
     LaunchedEffect(state.positionSeconds, state.transport, zoom) {
@@ -170,7 +176,7 @@ fun RecorderScreen(state: RecorderUiState, actions: RecorderActions, onAskMic: (
     }
 
     key(state.ideas.currentId) {
-        ArrangementScreen(state, actions, onAskMic, window, setWindow, snackbar)
+        ArrangementScreen(state, actions, onAskMic, window, setWindow, snackbar, editorStart)
     }
 }
 
@@ -192,6 +198,7 @@ private fun ArrangementScreen(
     window: LaneWindow,
     setWindow: (LaneWindow) -> Unit,
     snackbar: SnackbarHostState,
+    editorStart: NoteEditorStart = NoteEditorStart(),
 ) {
     val take = state.take
     val idle = state.transport == Transport.Idle && !state.capturing
@@ -201,6 +208,24 @@ private fun ArrangementScreen(
     var expanded by rememberSaveable { mutableStateOf(state.parts.isEmpty() && state.drums.chosen == null) }
     var chords by rememberSaveable { mutableStateOf(false) }
     var openPart by rememberSaveable { mutableIntStateOf(-1) }
+    // The enlarged note editor: the track it shows (-1: the arrangement), the note picked in it, its grid and whether
+    // its instrument settings are unfolded. All kept while the editor is closed, so reopening finds the same note.
+    var editingPart by rememberSaveable { mutableIntStateOf(editorStart.part) }
+    var noteSelection by rememberSaveable(stateSaver = NoteSelectionSaver) {
+        mutableStateOf<NoteSelection?>(
+            state.parts.firstOrNull { it.index == editorStart.part }?.notes?.getOrNull(editorStart.selected)
+                ?.let { NoteSelection(editorStart.part, editorStart.selected, it) },
+        )
+    }
+    var editorGrid by rememberSaveable {
+        mutableDoubleStateOf(
+            editorStart.grid.takeIf { it > 0.0 }
+                ?: state.parts.firstOrNull { it.index == editorStart.part }?.let(::startingGrid) ?: 0.5,
+        )
+    }
+    var editorGridPart by rememberSaveable { mutableIntStateOf(editorStart.part) }
+    var editorInstrument by rememberSaveable { mutableStateOf(editorStart.instrumentOpen) }
+    val editorHum = openEditor(state, editingPart)
     var focusPart by remember { mutableIntStateOf(-1) }
     var pickFrom by rememberBarEndpoint(state)
     var pickTo by rememberBarEndpoint(state)
@@ -211,11 +236,14 @@ private fun ArrangementScreen(
     var clickOpen by rememberSaveable { mutableStateOf(false) }
     // Every row of the arrangement draws with one window, under one ruler. It zooms only while an
     // editor that can zoom (the open guitar lane or an instrument's note editor) is showing.
-    val rows = arrangementWindow(state, window, editing = (expanded && !firstTake) || openPart >= 0)
+    val rows = arrangementWindow(state, window, editing = (expanded && !firstTake) || openPart >= 0 || editorHum != null)
     val playFrom: (Double) -> Unit = { seconds -> pick(null); actions.setPlayFrom(seconds) }
     val short = LocalConfiguration.current.screenHeightDp < 520 ||
         (LocalDensity.current.fontScale > 1.3f && LocalConfiguration.current.screenHeightDp < 700)
 
+    // Android Back leaves the editor, like Done. A recording starting, or the track going, closes it too.
+    androidx.activity.compose.BackHandler(enabled = editorHum != null) { editingPart = -1 }
+    LaunchedEffect(editingPart, editorHum == null) { if (editingPart >= 0 && editorHum == null) editingPart = -1 }
     LaunchedEffect(panel, state.tuner.open, state.ideas.listOpen) {
         if (panel != null || state.tuner.open || state.ideas.listOpen) scroll.scrollTo(0)
     }
@@ -260,6 +288,18 @@ private fun ArrangementScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        if (editorHum != null) {
+            Box(Modifier.fillMaxSize().padding(padding).padding(horizontal = Spacing.xl, vertical = Spacing.m)) {
+                NoteEditor(
+                    state, actions, editorHum, rows, setWindow,
+                    noteSelection, { noteSelection = it },
+                    editorGrid, { editorGrid = it },
+                    editorInstrument, { editorInstrument = it },
+                    onDone = { editingPart = -1 },
+                )
+            }
+            return@Scaffold
+        }
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(scroll)
                 .padding(horizontal = Spacing.xl, vertical = Spacing.m),
@@ -342,6 +382,17 @@ private fun ArrangementScreen(
                     ) {
                         if (hasContent) MelodyStrip(state, hum, rows)
                         else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
+                    }
+                    // Directly under the track's preview: open the enlarged note editor.
+                    if (hasContent && editNotesOffered(hum)) {
+                        EditNotesButton(names[i] ?: hum.settings.sound.label, editNotesEnabled(state, hum)) {
+                            if (editorGridPart != i) {
+                                editorGrid = startingGrid(hum)
+                                editorGridPart = i
+                            }
+                            if (noteSelection?.part != i) noteSelection = null
+                            editingPart = i
+                        }
                     }
                 }
                 // Shown whether or not the card is open: you see your hum as you go.

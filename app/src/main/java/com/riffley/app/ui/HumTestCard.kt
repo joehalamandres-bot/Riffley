@@ -97,70 +97,7 @@ internal fun HumTestCard(
     val selected = if (picked < hum.notes.size) picked else -1
     var quantizeBeats by rememberSaveable { mutableDoubleStateOf(if (s.quantizeBeats > 0) s.quantizeBeats else 0.5) }
     Column(Modifier.fillMaxWidth()) {
-        // The instrument voice is the first choice, before or after humming.
-        Label("Instrument")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            Sound.entries.forEach { sound ->
-                FilterChip(
-                    selected = s.sound == sound,
-                    onClick = { onChange { it.copy(sound = sound) } },
-                    label = { Text(sound.label) },
-                )
-            }
-        }
-        if (s.sound.canChord) {
-            // Harmony: each note becomes a chord in the key. Below tune keeps the
-            // hummed note on top (chord under it); Above tune builds up from it.
-            Label("Harmony")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                FilterChip(
-                    selected = !s.chords,
-                    onClick = { onChange { it.copy(chords = false) } },
-                    label = { Text("Off") },
-                )
-                FilterChip(
-                    selected = s.chords && s.chordShape == ChordShape.OnTop,
-                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.OnTop) } },
-                    label = { Text("Below tune") },
-                )
-                FilterChip(
-                    selected = s.chords && s.chordShape == ChordShape.Root,
-                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.Root) } },
-                    label = { Text("Above tune") },
-                )
-            }
-        }
-        // The key comes before humming too: the notes are snapped to it as they come in.
-        Label("Key")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            // The key heard in the guitar's chords; the default, until a key is picked by hand.
-            val chart = state.chords.chart
-            if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
-                val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
-                FilterChip(
-                    selected = s.keyFromChords,
-                    onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
-                    label = { Text("Song key: $songKey") },
-                )
-            }
-            if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
-            NOTE_NAMES.forEachIndexed { i, name ->
-                FilterChip(
-                    selected = s.keyRoot == i,
-                    onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
-                    label = { Text(name) },
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            Scale.entries.forEach { scale ->
-                FilterChip(
-                    selected = s.scale == scale,
-                    onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
-                    label = { Text(scale.label) },
-                )
-            }
-        }
+        InstrumentChoices(state, hum, onChange, onGuessKey)
         if (hasNotes) {
             VolumeRow(state.mix, hum.lane, onVolume)
             SoundRow(state, hum.lane, state.partNames[hum.index] ?: hum.settings.sound.label, onFx, onResetFx)
@@ -264,19 +201,7 @@ internal fun HumTestCard(
             if (editNotes) {
                 Spacer(Modifier.height(Spacing.xs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Label("Octave")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
-                            Text(
-                                if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
-                                modifier = Modifier.width(Sizes.octaveValueWidth),
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
-                        }
-                    }
+                    Column(Modifier.weight(1f)) { OctaveStepper(s, onChange) }
                 }
                 Spacer(Modifier.height(Spacing.xs))
             }
@@ -286,20 +211,121 @@ internal fun HumTestCard(
 
 /**
  * How hard the picked note is played. The slider moves freely; the note
- * changes (one undo step) when the finger lifts.
+ * changes (one undo step) when the finger lifts. With no note picked ([note] null) it shows the default, greyed out,
+ * so the editor's controls stay where they are.
  */
 @Composable
-private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
-    var value by remember(note) { mutableFloatStateOf(note.velocity) }
+internal fun VelocityRow(note: PlayedNote?, onSet: (Float) -> Unit) {
+    var value by remember(note) { mutableFloatStateOf(note?.velocity ?: PlayedNote.DEFAULT_VELOCITY) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Velocity", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
         Slider(
             value = value,
             onValueChange = { value = it },
-            onValueChangeFinished = { if (value != note.velocity) onSet(value) },
+            onValueChangeFinished = { if (note != null && value != note.velocity) onSet(value) },
             valueRange = PlayedNote.MIN_VELOCITY..1f,
+            enabled = note != null,
             modifier = Modifier.weight(1f),
         )
         Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
+    }
+}
+
+/**
+ * The track's Instrument (voice), Harmony (piano and strings) and Key choices: the same chips in the track card and
+ * in the enlarged note editor. The key comes before humming too: the notes are snapped to it as they come in.
+ */
+@Composable
+internal fun InstrumentChoices(
+    state: RecorderUiState,
+    hum: HumUiState,
+    onChange: ((HumSettings) -> HumSettings) -> Unit,
+    onGuessKey: () -> Unit,
+) {
+    val s = hum.settings
+    val analysis = hum.analysis
+    Column(Modifier.fillMaxWidth()) {
+        // The instrument voice is the first choice, before or after humming.
+        Label("Instrument")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Sound.entries.forEach { sound ->
+                FilterChip(
+                    selected = s.sound == sound,
+                    onClick = { onChange { it.copy(sound = sound) } },
+                    label = { Text(sound.label) },
+                )
+            }
+        }
+        if (s.sound.canChord) {
+            // Harmony: each note becomes a chord in the key. Below tune keeps the
+            // hummed note on top (chord under it); Above tune builds up from it.
+            Label("Harmony")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                FilterChip(
+                    selected = !s.chords,
+                    onClick = { onChange { it.copy(chords = false) } },
+                    label = { Text("Off") },
+                )
+                FilterChip(
+                    selected = s.chords && s.chordShape == ChordShape.OnTop,
+                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.OnTop) } },
+                    label = { Text("Below tune") },
+                )
+                FilterChip(
+                    selected = s.chords && s.chordShape == ChordShape.Root,
+                    onClick = { onChange { it.copy(chords = true, chordShape = ChordShape.Root) } },
+                    label = { Text("Above tune") },
+                )
+            }
+        }
+        // The key comes before humming too: the notes are snapped to it as they come in.
+        Label("Key")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            // The key heard in the guitar's chords; the default, until a key is picked by hand.
+            val chart = state.chords.chart
+            if (chart != null && !chart.isEmpty && hum.index != state.bassTrack) {
+                val songKey = "${NOTE_NAMES[chart.keyRoot]} ${if (chart.scale == Scale.Minor) "minor" else "major"}"
+                FilterChip(
+                    selected = s.keyFromChords,
+                    onClick = { onChange { it.copy(keyFromChords = true, keyRoot = chart.keyRoot, scale = chart.scale) } },
+                    label = { Text("Song key: $songKey") },
+                )
+            }
+            if (analysis != null) FilterChip(selected = false, onClick = onGuessKey, label = { Text("Guess") })
+            NOTE_NAMES.forEachIndexed { i, name ->
+                FilterChip(
+                    selected = s.keyRoot == i,
+                    onClick = { onChange { it.copy(keyRoot = i, keyFromChords = false) } },
+                    label = { Text(name) },
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Scale.entries.forEach { scale ->
+                FilterChip(
+                    selected = s.scale == scale,
+                    onClick = { onChange { it.copy(scale = scale, keyFromChords = false) } },
+                    label = { Text(scale.label) },
+                )
+            }
+        }
+    }
+}
+
+/** Shift the track's notes an octave down or up (the "Fix the notes" control, also in the note editor). */
+@Composable
+internal fun OctaveStepper(s: HumSettings, onChange: ((HumSettings) -> HumSettings) -> Unit) {
+    Column {
+        Label("Octave")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
+            Text(
+                if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
+                modifier = Modifier.width(Sizes.octaveValueWidth),
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
+        }
     }
 }
