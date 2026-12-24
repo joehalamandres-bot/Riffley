@@ -1,8 +1,14 @@
 package com.riffley.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -26,8 +32,9 @@ import com.riffley.app.ui.theme.Spacing
  * Discard asks first, then goes back to the saved version. Plain placeholder
  * look: ChatGPT/Codex owns its styling (UI_GUIDE.md).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UnsavedBanner(state: RecorderUiState, actions: RecorderActions) {
+fun UnsavedBanner(state: RecorderUiState, actions: RecorderActions, maxHeight: Dp = Dp.Unspecified) {
     val unsaved = state.unsaved ?: return
     var confirming by remember { mutableStateOf(false) }
     val idle = state.transport == Transport.Idle
@@ -35,11 +42,16 @@ fun UnsavedBanner(state: RecorderUiState, actions: RecorderActions) {
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
         shape = RiffleyShapes.card,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xl, vertical = Spacing.xs),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xl, vertical = Spacing.xs)
+            .heightIn(max = maxHeight),
     ) {
         Column(Modifier.padding(Spacing.l)) {
-            Text(unsaved.text, style = MaterialTheme.typography.bodyMedium)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            // A long message scrolls on its own; the actions below it never leave the screen.
+            Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(unsaved.text, style = MaterialTheme.typography.bodyMedium)
+            }
+            // The actions wrap onto a second line when the width or the text size leaves no room for all of them.
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { confirming = true }, enabled = idle) { Text("Discard") }
                 if (unsaved.canSaveAsNewIdea) {
                     TextButton(onClick = { actions.saveUnsavedAsNewIdea() }, enabled = idle) { Text("Save as new idea") }

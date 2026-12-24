@@ -50,6 +50,13 @@ object Sizes {
     val waveformHeight = 96.dp
     /** The bar-number ruler over the guitar waveform. */
     val barRuler = 48.dp
+    /** The one bar ruler over the whole arrangement (a 48 dp touch height for its bar numbers). */
+    val sharedRuler = 48.dp
+    /** Width of each bar number's touch target on the shared ruler. */
+    val rulerTarget = 48.dp
+    /** The drum row's loop strip and the guitar row's chord names. */
+    val drumStrip = 28.dp
+    val chordStrip = 22.dp
     val rulerTick = 10.dp
     val chordTouchHeight = 48.dp
     val pianoRollHeight = 220.dp
@@ -99,6 +106,6 @@ object FontSizes {
  */
 object RiffleyFonts {
     val body: FontFamily = FontFamily.Default
-    val display: FontFamily = FontFamily.Serif
-    val numbers = FontFamily.Monospace
+    val display: FontFamily = FontFamily.SansSerif
+    val numbers = FontFamily.SansSerif
 }

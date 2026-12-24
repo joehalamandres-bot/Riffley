@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -21,6 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.Lane
 import com.riffley.app.ui.theme.*
@@ -74,36 +76,56 @@ internal fun TrackHeading(
     /** Record arm: null hides the button (lanes that can't be recorded). */
     armed: Boolean? = null,
     onArm: () -> Unit = {},
+    /** A short fact about the track under its name ("Rock · 2-bar loop"); null for none. */
+    detail: String? = null,
     preview: @Composable () -> Unit,
 ) {
     val mix = state.mix[lane]
     val ink = if (mix.soloed && !mix.muted) Accent else Cream
-    Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
-            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
-            .heightIn(min = Sizes.trackRow).padding(vertical = Spacing.s),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.m),
-    ) {
-        InstrumentArt(instrument, ink, Modifier.size(Sizes.trackBadge))
-        Column(Modifier.width(Sizes.trackTitle)) {
-            Text(title, color = ink, fontWeight = FontWeight.Bold)
-            if (mix.muted || mix.soloed) {
-                Text(if (mix.muted) "Muted" else "Solo", color = Accent, fontSize = FontSizes.caption)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 296.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f
+        val controls: @Composable () -> Unit = {
+            if (mixButtons) MuteSoloButtons(state.mix, lane, onMute, onSolo, title)
+            if (armed != null) ArmButton(armed, state.transport == Transport.Idle && state.recordingTrack < 0, onArm, title)
+        }
+        Column(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                InstrumentArt(instrument, ink, Modifier.size(Sizes.trackBadge))
+                Spacer(Modifier.width(Spacing.s))
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = ink, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    val mixNote = if (mix.muted) "Muted" else if (mix.soloed) "Solo" else null
+                    if (mixNote != null || detail != null) {
+                        Row {
+                            if (mixNote != null) Text(mixNote, color = Accent, fontSize = FontSizes.caption)
+                            if (mixNote != null && detail != null) Text("  ·  ", color = TextDim, fontSize = FontSizes.caption)
+                            if (detail != null) Text(detail, color = TextDim, fontSize = FontSizes.caption, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (!stacked) controls()
+                Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
+                    Text(if (open) "−" else "⌄", color = TextDim, fontSize = FontSizes.title)
+                }
             }
+            if (stacked && (mixButtons || armed != null)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { controls() }
+            }
+            Box(Modifier.fillMaxWidth().alpha(if (mix.muted) 0.52f else 1f)) { preview() }
         }
-        Box(Modifier.weight(1f).alpha(if (mix.muted) 0.48f else 1f)) { preview() }
-        // DAW-style track buttons, side by side: M, S and the record-arm dot.
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
-            if (mixButtons) MuteSoloButtons(state.mix, lane, onMute, onSolo)
-            if (armed != null) ArmButton(armed, enabled = state.transport == Transport.Idle, onArm)
-        }
-        Text(if (open) "−" else "⌄", color = TextDim)
     }
 }
 
 @Composable
-internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState, duration: Double) {
+internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState, window: LaneWindow) {
     val notes = hum.notes
     if (notes.isEmpty()) {
         Text(if (hum.analysing) "Finding notes…" else "No notes", color = TextDim)
@@ -111,17 +133,16 @@ internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState, duration: Doub
     }
     val low = notes.minOf { it.midi }
     val range = (notes.maxOf { it.midi } - low).coerceAtLeast(1)
-    Canvas(Modifier.fillMaxWidth().height(Sizes.noteStrip)) {
-        val unit = size.width / duration
+    val bar = barSecondsOf(state)
+    Canvas(Modifier.fillMaxWidth().height(Sizes.noteStrip).clipToBounds()) {
+        val unit = size.width / window.span
+        barLines(window, bar, com.riffley.app.data.Timeline.barsFor(window.extent, bar))
         val h = Sizes.noteStroke.toPx()
         for (note in notes) {
             val y = (size.height - h) * (1f - (note.midi - low).toFloat() / range)
-            drawRect(Beat, Offset((note.start * unit).toFloat(), y),
+            drawRect(Beat, Offset(window.x(note.start, size.width), y),
                 Size(((note.end - note.start) * unit).toFloat().coerceAtLeast(1f), h))
         }
-        if (state.transport == Transport.Playing) {
-            val x = (state.positionSeconds * unit).toFloat()
-            drawLine(Accent, Offset(x, 0f), Offset(x, size.height), Sizes.beatOutline.toPx())
-        }
+        playhead(state, window)
     }
 }

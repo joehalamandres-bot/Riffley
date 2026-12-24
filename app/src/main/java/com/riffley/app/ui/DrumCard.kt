@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.riffley.app.audio.Transport
 import com.riffley.app.data.DrumPad
+import com.riffley.app.data.Groove
 import com.riffley.app.data.Lane
 import com.riffley.app.ui.theme.Accent
 import com.riffley.app.ui.theme.Beat
@@ -67,16 +68,22 @@ import kotlinx.coroutines.launch
  * with the song, then try and pick from real drummers' grooves that match.
  */
 @Composable
-fun DrumCard(state: RecorderUiState, actions: RecorderActions) {
+internal fun DrumCard(state: RecorderUiState, actions: RecorderActions, window: LaneWindow? = null) {
     val drums = state.drums
     val chosen = drums.chosen
     var open by rememberSaveable { mutableStateOf(false) }
     if (!drums.finderOpen && chosen != null) {
+        // The groove only plays in 4/4 (the library has nothing else): say so rather than draw loops.
+        val plays = state.settings.beatsPerBar == 4
         TrackHeading(
             state, Lane.Drums, "Drums", Instrument.Snare, open, { open = !open },
             onMute = actions::toggleMute, onSolo = actions::toggleSolo,
+            detail = if (plays) "${chosen.style} · ${Groove.BARS}-bar loop" else chosen.style,
         ) {
-            Text(chosen.style, color = Beat, fontFamily = RiffleyFonts.numbers)
+            when {
+                !plays -> Text("Silent: drums play in 4/4 only", color = TextDim, fontSize = FontSizes.small)
+                window != null && state.songBars > 0 -> DrumStrip(state, window)
+            }
         }
         if (!open) return
     }

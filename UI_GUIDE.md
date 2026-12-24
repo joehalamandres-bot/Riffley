@@ -67,6 +67,26 @@ own state and actions in the same way.
 | Snackbar | `message` | `dismissMessage` after showing it |
 
 `transport` is one of `Idle`, `ClickOnly`, `CountIn`, `Recording`, `Playing`.
+
+### First recording and the compact arrangement (UI01)
+
+- **First recording** (no guitar take yet, `!take.hasAudio`): the header without its
+  tempo row, the big numbered beat lights, the Guitar card (armed by default:
+  `armed == Lane.Guitar`, read-only `inputLevel` meter) and one setup card: Tempo
+  (− / + / Tap), Meter, Count-in, Length (`recordBars`) and Click (expands to the
+  click settings). Instrument parts aren't offered yet; "+ Add drums" is.
+- **Arrangement** (once there is a take): compact rows (Guitar, the written bass,
+  Drums, the other parts), each a heading with M, S and its arm dot, and a
+  read-only strip under it: the guitar waveform with its chord names
+  (`chords.chart`, up to `songBars`), each part's notes (`hum.notes`), and the drum
+  groove's 2-bar loops from bar 1 to `songBars` (nothing drawn outside 4/4, where
+  no drums play). Tapping a heading opens that track's controls; arming is the
+  separate dot. The armed row has a coral edge in the margin.
+- **One bar ruler** (`ArrangementRuler`, in the fixed top bar) over every row: tap
+  a number to play from that bar, drag to scroll when zoomed. Every strip, the
+  open guitar lane and the open note editor draw with the same window
+  (`arrangementWindow`), so bar lines and playheads line up; the rows show the
+  whole song unless an editor that can zoom is open.
 Behaviour that must survive any redesign:
 
 - The beat lights must stay prominent and in time: while recording without

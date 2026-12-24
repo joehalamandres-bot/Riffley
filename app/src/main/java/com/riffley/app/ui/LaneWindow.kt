@@ -33,8 +33,10 @@ internal class LaneWindow(
     fun x(seconds: Double, width: Float) = ((seconds - start) * width / span).toFloat()
     fun secondsAt(x: Float, width: Float) = start + x * span / width
 
-    fun rulerTap(x: Float, labels: List<RulerLabel>, target: Int, bar: Double): Double? {
+    /** The start of the bar whose number was tapped, or null where there is none or [allowed] refuses the bar. */
+    fun rulerTap(x: Float, labels: List<RulerLabel>, target: Int, bar: Double, allowed: (Int) -> Boolean = { true }): Double? {
         val hit = labels.firstOrNull { x >= it.left && x < it.left + target } ?: return null
+        if (!allowed(hit.bar)) return null
         return Timeline.barStart(hit.bar, bar)
     }
 
