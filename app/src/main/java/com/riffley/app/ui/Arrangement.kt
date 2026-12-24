@@ -238,7 +238,7 @@ internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
     val beatsPerBar = state.settings.beatsPerBar
     if (chart.beatsPerBar != beatsPerBar) return
     val beatSeconds = 60.0 / state.settings.bpm
-    val lastBeat = if (state.songBars > 0) state.songBars * beatsPerBar else chart.totalBeats
+    val lastBeat = chordStripEnd(chart.totalBeats, state.songBars, beatsPerBar)
     val measurer = rememberTextMeasurer()
     val style = TextStyle(color = Cream, fontSize = FontSizes.caption, fontWeight = FontWeight.Bold)
     val quiet = style.copy(color = TextDim)
@@ -248,7 +248,9 @@ internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
         val texts = marks.map { (_, name) -> measurer.measure(name, if (name == NO_CHORD) quiet else style, maxLines = 1) }
         val xs = marks.map { window.x(it.first * beatSeconds, size.width) }
         val pad = 3.dp.toPx()
-        val place = planChordStrip(xs, texts.map { it.size.width.toFloat() }, size.width, pad, 2.dp.toPx())
+        // The last chord ends where the chart or the effective song does, whichever is first.
+        val endX = window.x(lastBeat * beatSeconds, size.width)
+        val place = planChordStrip(xs, texts.map { it.size.width.toFloat() }, size.width, pad, 2.dp.toPx(), endX)
         for (p in place) {
             val text = texts[p.index]
             if (p.tick) drawLine(Accent.copy(alpha = 0.7f), Offset(p.x, 2f), Offset(p.x, size.height - 2f), 2f)
@@ -262,18 +264,30 @@ internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
     }
 }
 
+/**
+ * The beat the chord strip stops at: the end of the effective song ([songBars], the cut) or of the chart,
+ * whichever is first. Without a song length (0) the chart's own end.
+ */
+internal fun chordStripEnd(chartBeats: Int, songBars: Int, beatsPerBar: Int): Int =
+    if (songBars > 0) minOf(chartBeats, songBars * beatsPerBar) else chartBeats
+
 /** What the chord strip draws for one chord change. [room] is the width up to the next change (or the edge). */
 internal data class ChordPlacement(val index: Int, val x: Float, val named: Boolean, val tick: Boolean, val room: Float)
 
 /**
  * Where each chord change goes. A name is written only when all of it fits between its tick and the next change
  * (or the edge). A chord that began before the left edge but is still playing there is named at the edge, without a
- * tick, if it fits. Changes at or past the right edge are left out.
+ * tick, if it fits, but only if it is still playing there: a chord that ended at or before the left edge is not drawn,
+ * and the last chord ends at [endX]. Changes at or past the right edge are left out.
  */
-internal fun planChordStrip(xs: List<Float>, widths: List<Float>, stripWidth: Float, pad: Float, gap: Float): List<ChordPlacement> {
+internal fun planChordStrip(
+    xs: List<Float>, widths: List<Float>, stripWidth: Float, pad: Float, gap: Float,
+    /** Where the last chord ends (the chart's end or the effective song's, as on this strip); it doesn't play past it. */
+    endX: Float = Float.POSITIVE_INFINITY,
+): List<ChordPlacement> {
     val out = mutableListOf<ChordPlacement>()
     for (i in xs.indices) {
-        val next = xs.getOrNull(i + 1) ?: Float.POSITIVE_INFINITY
+        val next = xs.getOrNull(i + 1) ?: endX
         if (xs[i] >= stripWidth || next <= 0f) continue
         val x = max(0f, xs[i])
         val limit = min(next, stripWidth)

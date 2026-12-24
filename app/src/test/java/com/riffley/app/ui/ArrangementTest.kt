@@ -132,6 +132,64 @@ class ArrangementTest {
         assertEquals(listOf(1), outside.map { it.index })
     }
 
+    // Chords at 0 and 40 px on a 100 px strip, the last one ending at endX; a view can scroll along it.
+    private fun lastChord(offset: Float, endX: Float) = planChordStrip(
+        listOf(0f - offset, 40f - offset), listOf(20f, 20f), 100f, pad = 3f, gap = 2f, endX = endX - offset)
+
+    @Test fun theLastChordIsCarriedIntoAWindowThatBeginsInsideIt() {
+        // The last chord runs 40 to 90; the window starts at 60, inside it: named at the left edge, no tick.
+        val placed = lastChord(offset = 60f, endX = 90f)
+        assertEquals(listOf(1), placed.map { it.index })
+        assertEquals(0f, placed[0].x, 0f)
+        assertEquals(false, placed[0].tick)
+        assertEquals(true, placed[0].named)
+    }
+
+    @Test fun theLastChordStopsAtTheEndOfTheSong() {
+        // The window crosses the ending: the chord is drawn up to it, and its name must fit before it.
+        val crossing = lastChord(offset = 20f, endX = 90f)
+        assertEquals(listOf(0, 1), crossing.map { it.index })
+        assertEquals(50f, crossing[1].room, 0f)
+        val tight = planChordStrip(listOf(40f), listOf(20f), 100f, pad = 3f, gap = 2f, endX = 60f)
+        assertEquals(false, tight.single().named)
+        assertEquals(20f, tight.single().room, 0f)
+    }
+
+    @Test fun nothingIsDrawnFromTheEndOfTheSongOnwards() {
+        // Window starting exactly at the ending: the last chord has ended.
+        assertEquals(emptyList<Int>(), lastChord(offset = 90f, endX = 90f).map { it.index })
+        // Entirely beyond it.
+        assertEquals(emptyList<Int>(), lastChord(offset = 200f, endX = 90f).map { it.index })
+        assertEquals(emptyList<Int>(), lastChord(offset = 91f, endX = 90f).map { it.index })
+        // Just before it: still there.
+        assertEquals(listOf(1), lastChord(offset = 89f, endX = 90f).map { it.index })
+    }
+
+    @Test fun theStripEndsAtWhicheverIsShorterTheChartOrTheEffectiveSong() {
+        val g = Chord(7, ChordQuality.Major)
+        val d = Chord(2, ChordQuality.Major)
+        val chart = ChordChart(4, listOf(ChordSpan(0, 8, g), ChordSpan(8, 8, d)))      // 16 beats
+        // An effective cut of 3 bars (12 beats): D is retained up to beat 12 only.
+        assertEquals(12, chordStripEnd(chart.totalBeats, songBars = 3, beatsPerBar = 4))
+        assertEquals(listOf(0 to "G", 8 to "D"), chordMarks(chart, 12))
+        // A chart shorter than the song (2 bars of chords, 4 bars of song): it ends with the chart.
+        val short = ChordChart(4, listOf(ChordSpan(0, 4, g), ChordSpan(4, 4, d)))
+        assertEquals(8, chordStripEnd(short.totalBeats, songBars = 4, beatsPerBar = 4))
+        assertEquals(16, chordStripEnd(chart.totalBeats, songBars = 0, beatsPerBar = 4))
+        assertEquals(16, chordStripEnd(chart.totalBeats, songBars = 8, beatsPerBar = 4))
+        // At 10 px per beat: a view starting at beat 9 of the 12-beat cut still shows D, one at beat 12 shows nothing.
+        fun plan(marks: List<Float>, start: Float, end: Int) = planChordStrip(
+            marks.map { (it - start) * 10f }, marks.map { 20f }, 100f, 3f, 2f, (end - start) * 10f)
+        assertEquals(listOf(1), plan(listOf(0f, 8f), 9f, 12).map { it.index })
+        assertEquals(emptyList<Int>(), plan(listOf(0f, 8f), 12f, 12).map { it.index })
+        assertEquals(emptyList<Int>(), plan(listOf(0f, 8f), 20f, 12).map { it.index })
+        // The shorter chart (G at 0, D at 4, ending at 8) in a 16-beat song: nothing is drawn from beat 8,
+        // although the song goes on.
+        assertEquals(listOf(1), plan(listOf(0f, 4f), 7f, 8).map { it.index })
+        assertEquals(emptyList<Int>(), plan(listOf(0f, 4f), 8f, 8).map { it.index })
+        assertEquals(emptyList<Int>(), plan(listOf(0f, 4f), 12f, 8).map { it.index })
+    }
+
     @Test fun chordStripTextNamesEveryChangeForAScreenReader() {
         val marks = listOf(0 to "G", 6 to "D", 10 to NO_CHORD, 12 to "Em")
         assertEquals("Chords: G at bar 1, D at bar 2 beat 3, no chord at bar 3 beat 3, Em at bar 4",
