@@ -87,6 +87,35 @@ own state and actions in the same way.
   open guitar lane and the open note editor draw with the same window
   (`arrangementWindow`), so bar lines and playheads line up; the rows show the
   whole song unless an editor that can zoom is open.
+### The enlarged note editor (UI02)
+
+- **Edit notes** (`EditNotesButton`) sits directly under an instrument track's preview strip, for a track
+  with notes or an analysed hum (`editNotesOffered`). It is greyed out, not hidden, while a take is recorded or the
+  notes are being found. It opens `NoteEditor` in place of the scrolling track list. The fixed top (beat lights and
+  bar ruler) and bottom (Play, Record or Stop, Undo, recovery banner) stay; Done and Android Back close it. A
+  recording starting, or the track going, closes it too.
+- **Nothing about opening or closing is stored or sent**: the editor only reads `hum.notes` and calls the same
+  actions as the track card (`editNote`, `deleteNote`, `evenNoteVelocities`, `quantizeNotes`, `updateHum`,
+  `guessKey`, `setPlayFrom`, and for the bass `setBassStyle` / `writeBass`). Armed track, instrument, playback,
+  arrangement window and every note are untouched. The picked note is kept (`NoteSelection`, found again by value)
+  while the editor is closed.
+- **The grid** (`NoteGraph`, about 300 dp, less on a small or large-type screen: `noteGridHeight`) draws with the
+  arrangement's own window, so its bar and beat lines sit under the ruler's numbers; the song's chords are shown
+  above it. Pitch rows read like a keyboard (black keys a shade darker, C lines named, the picked note's row
+  lightly banded). The hummed pitch trace is drawn quietly behind the notes and only sets the pitch range when
+  there are no notes.
+- **Touch**: tap a note to pick it. Only the picked note can be edited: drag its body to move it (time and pitch),
+  drag a handle at either end to resize it. A drag that starts on a note that is not picked scrolls the grid and
+  changes nothing. A second finger cancels an edit in progress and zooms (pinch; sideways zooms time, up-down
+  zooms pitch). A note narrower than 48 dp is touched as if 48 dp wide, and its handles stand on the ends of that
+  span, so short notes can still be picked, moved and resized. Tap empty space to let go and play from there.
+  Edits snap to the Quantize grid and are applied when the finger lifts (`NoteEdit.drag`, unchanged).
+- **Quantize**: the grid chips (`QUANTIZE_LENGTHS`) set what dragged notes snap to and change nothing else.
+  Only the button, which names the grid ("Quantize all notes to 1/8"), rewrites the notes.
+- **Instrument and key** (folded by default): the instrument chips, Harmony, Key, Octave, and for the bass track
+  the style and Write / Rewrite, the same controls as the track card (`InstrumentChoices`, `OctaveStepper`,
+  `BassCard`). No song-wide key override is added.
+
 Behaviour that must survive any redesign:
 
 - The beat lights must stay prominent and in time: while recording without
