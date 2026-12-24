@@ -103,6 +103,55 @@ object SampleStates {
     val playing = withTake.copy(
         transport = Transport.Playing, beatInBar = 0, beatCounter = 12, bar = 4, positionSeconds = 6.2,
     )
+
+    // A populated four-track idea at 96 BPM in 4/4 (2.5 s bars): 8 bars of guitar with chords, the bass
+    // written from those chords (still following them), a drum groove, and a hummed piano line.
+    private const val BAR = 2.5
+    private val guitarPeaks = FloatArray(2000) { i ->
+        val beat = (i % 62) / 62f
+        (0.2f + 0.6f * (1f - beat) * (0.75f + 0.25f * sin(i / 310.0 * Math.PI).toFloat())).coerceIn(0f, 1f)
+    }
+    private val progression = listOf(
+        com.riffley.app.data.Chord(7, com.riffley.app.data.ChordQuality.Major),   // G
+        com.riffley.app.data.Chord(2, com.riffley.app.data.ChordQuality.Major),   // D
+        com.riffley.app.data.Chord(4, com.riffley.app.data.ChordQuality.Minor),   // Em
+        com.riffley.app.data.Chord(0, com.riffley.app.data.ChordQuality.Major),   // C
+    )
+    private val chart = com.riffley.app.data.ChordChart(
+        beatsPerBar = 4,
+        spans = List(8) { bar -> com.riffley.app.data.ChordSpan(bar * 4, 4, progression[bar % 4]) },
+        keyRoot = 7, bpm = 96,
+    )
+    private val bassNotes = List(16) { half ->
+        val root = progression[(half / 2) % 4].root
+        com.riffley.app.data.PlayedNote(half * BAR / 2, half * BAR / 2 + BAR / 2 - 0.05, 36 + root + if (half % 2 == 1) 7 else 0)
+    }
+    private val pianoNotes = listOf(67, 69, 71, 74, 72, 71, 69, 67, 64, 66, 67, 69, 71, 69, 67, 62).mapIndexed { n, midi ->
+        val start = 2 * BAR + n * BAR / 4
+        com.riffley.app.data.PlayedNote(start, start + BAR / 4 - 0.08, midi)
+    }
+    private val bass = HumUiState(
+        index = 0, settings = HumSettings(sound = com.riffley.app.data.Sound.Bass, partId = 11L), notes = bassNotes,
+    )
+    private val piano = HumUiState(
+        index = 1, settings = HumSettings(sound = com.riffley.app.data.Sound.Piano, partId = 12L),
+        hasTake = true, notes = pianoNotes,
+    )
+
+    val fourTracks = empty.copy(
+        settings = empty.settings.copy(bpm = 96),
+        take = TakeUi(seconds = 20.4, trimSeconds = 20.0, peaks = guitarPeaks),
+        songBars = 8, continueFromBar = 9, inputLevel = 0.18f,
+        parts = listOf(bass, piano),
+        chords = ChordsUiState(chart = chart, bassPart = 0, bassPartId = 11L, written = bassNotes),
+        drums = DrumUiState(ready = true, chosen = GrooveUi(id = 4, percent = null, style = "Rock", originalBpm = 104, drummer = 3)),
+        ideas = IdeasUiState(currentName = "Back porch in G"),
+        playFromSeconds = 5.0,
+    )
+
+    val fourTracksPlaying = fourTracks.copy(
+        transport = Transport.Playing, beatInBar = 2, beatCounter = 26, bar = 5, positionSeconds = 11.2,
+    )
 }
 
 @Preview(showBackground = true, widthDp = 390, heightDp = 820)
@@ -183,4 +232,30 @@ private fun ContinuePreview() {
         songBars = 8, continueFromBar = 9, continueTake = true, undoLabel = "Undo cut",
     )
     RiffleyTheme { RecorderScreen(sample, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "First recording", widthDp = 390, heightDp = 844)
+@Composable
+private fun FirstRecordingPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.empty, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Four tracks", widthDp = 390, heightDp = 844)
+@Composable
+private fun FourTrackPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.fourTracks, NoOpActions, onAskMic = {}) }
+}
+
+@Preview(name = "Four tracks · playing, bass armed", widthDp = 390, heightDp = 844)
+@Composable
+private fun FourTrackPlayingPreview() {
+    RiffleyTheme {
+        RecorderScreen(SampleStates.fourTracksPlaying.copy(armed = com.riffley.app.data.Lane.Part(0)), NoOpActions, onAskMic = {})
+    }
+}
+
+@Preview(name = "Four tracks · small phone, large type", widthDp = 320, heightDp = 640, fontScale = 1.4f)
+@Composable
+private fun FourTrackSmallPreview() {
+    RiffleyTheme { RecorderScreen(SampleStates.fourTracks, NoOpActions, onAskMic = {}) }
 }

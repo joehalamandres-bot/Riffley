@@ -76,6 +76,8 @@ internal fun TrackHeading(
     /** Record arm: null hides the button (lanes that can't be recorded). */
     armed: Boolean? = null,
     onArm: () -> Unit = {},
+    /** A short fact about the track under its name ("Rock · 2-bar loop"); null for none. */
+    detail: String? = null,
     preview: @Composable () -> Unit,
 ) {
     val mix = state.mix[lane]
@@ -97,9 +99,16 @@ internal fun TrackHeading(
                 InstrumentArt(instrument, ink, Modifier.size(Sizes.trackBadge))
                 Spacer(Modifier.width(Spacing.s))
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = ink, fontWeight = FontWeight.Bold)
-                    if (mix.muted || mix.soloed) {
-                        Text(if (mix.muted) "Muted" else "Solo", color = Accent, fontSize = FontSizes.caption)
+                    Text(title, color = ink, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    val mixNote = if (mix.muted) "Muted" else if (mix.soloed) "Solo" else null
+                    if (mixNote != null || detail != null) {
+                        Row {
+                            if (mixNote != null) Text(mixNote, color = Accent, fontSize = FontSizes.caption)
+                            if (mixNote != null && detail != null) Text("  ·  ", color = TextDim, fontSize = FontSizes.caption)
+                            if (detail != null) Text(detail, color = TextDim, fontSize = FontSizes.caption, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 if (!stacked) controls()
@@ -127,21 +136,13 @@ internal fun MelodyStrip(state: RecorderUiState, hum: HumUiState, window: LaneWi
     val bar = barSecondsOf(state)
     Canvas(Modifier.fillMaxWidth().height(Sizes.noteStrip).clipToBounds()) {
         val unit = size.width / window.span
-        var tick = kotlin.math.floor(window.start / bar).toInt()
-        while (tick * bar <= window.end) {
-            val x = window.x(tick * bar, size.width)
-            drawLine(TextDim.copy(alpha = if (tick % 4 == 0) 0.4f else 0.2f), Offset(x, 0f), Offset(x, size.height))
-            tick++
-        }
+        barLines(window, bar, com.riffley.app.data.Timeline.barsFor(window.extent, bar))
         val h = Sizes.noteStroke.toPx()
         for (note in notes) {
             val y = (size.height - h) * (1f - (note.midi - low).toFloat() / range)
             drawRect(Beat, Offset(window.x(note.start, size.width), y),
                 Size(((note.end - note.start) * unit).toFloat().coerceAtLeast(1f), h))
         }
-        if (state.take.hasAudio) {
-            val x = window.x(if (state.transport == Transport.Playing) state.positionSeconds else state.playFromSeconds, size.width)
-            drawLine(Accent, Offset(x, 0f), Offset(x, size.height), Sizes.beatOutline.toPx())
-        }
+        playhead(state, window)
     }
 }

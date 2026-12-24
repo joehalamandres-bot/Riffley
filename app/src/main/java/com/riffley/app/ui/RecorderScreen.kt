@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -206,8 +208,13 @@ private fun ArrangementScreen(
     val pick: (IntRange?) -> Unit = { pickFrom = it?.first ?: 0; pickTo = it?.last ?: 0 }
     val toggle: (Panel) -> Unit = { panel = if (it == panel) null else it }
     val firstTake = !take.hasAudio && !state.capturing
+    var clickOpen by rememberSaveable { mutableStateOf(false) }
+    // Every row of the arrangement draws with one window, under one ruler. It zooms only while an
+    // editor that can zoom (the open guitar lane or an instrument's note editor) is showing.
+    val rows = arrangementWindow(state, window, editing = (expanded && !firstTake) || openPart >= 0)
+    val playFrom: (Double) -> Unit = { seconds -> pick(null); actions.setPlayFrom(seconds) }
     val short = LocalConfiguration.current.screenHeightDp < 520 ||
-        (LocalDensity.current.fontScale > 1.45f && LocalConfiguration.current.screenHeightDp < 700)
+        (LocalDensity.current.fontScale > 1.3f && LocalConfiguration.current.screenHeightDp < 700)
 
     LaunchedEffect(panel, state.tuner.open, state.ideas.listOpen) {
         if (panel != null || state.tuner.open || state.ideas.listOpen) scroll.scrollTo(0)
@@ -226,7 +233,8 @@ private fun ArrangementScreen(
         }
     }
     val header: @Composable () -> Unit = {
-        RecorderHeader(state, actions, panel, locked, toggle)
+        // The first recording has its own tempo, meter and click settings.
+        RecorderHeader(state, actions, panel, locked, toggle, timing = !firstTake)
     }
     Scaffold(
         containerColor = Background,
@@ -235,6 +243,10 @@ private fun ArrangementScreen(
                 if (!short) header()
                 BeatRow(state, compact = short || (take.hasAudio && !state.capturing),
                     onClick = actions::onMetronomePressed)
+                if (take.hasAudio) {
+                    ArrangementRuler(state, rows, setWindow, playFrom,
+                        enabled = !state.capturing && !state.exporting && !state.drums.tapping)
+                }
             }
         },
         bottomBar = {
@@ -285,10 +297,10 @@ private fun ArrangementScreen(
             if (state.ideas.listOpen && idle && !state.exporting) IdeasCard(state, actions)
             if (state.tuner.open && !state.capturing) TunerCard(state, actions)
             if (firstTake) {
-                CaptureCard(state, actions, panel != Panel.Gain, locked)
+                FirstRecording(state, actions, locked, clickOpen, onClick = { clickOpen = !clickOpen })
             } else {
                 GuitarLane(
-                    state, actions, window, setWindow, picked, pick,
+                    state, actions, rows, setWindow, picked, pick,
                     expanded, onToggle = {
                         expanded = !expanded
                         if (!expanded) pick(null)
@@ -314,7 +326,8 @@ private fun ArrangementScreen(
                         if (focusPart == i) focusPart = -1
                     }
                 }
-                Column(Modifier.bringIntoViewRequester(reveal)) {
+                val armed = state.armed == hum.lane
+                Column(Modifier.bringIntoViewRequester(reveal).armedEdge(armed)) {
                     TrackHeading(
                         state, hum.lane, names[i] ?: hum.settings.sound.label, Instrument.Melody, open,
                         {
@@ -324,9 +337,10 @@ private fun ArrangementScreen(
                             openPart = Parts.openAfterTap(openPart, i)
                         },
                         onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = hasContent,
-                        armed = state.armed == hum.lane, onArm = { actions.arm(hum.lane) },
+                        armed = armed, onArm = { actions.arm(hum.lane) },
+                        detail = if (i == state.bassTrack && state.bassFollowsChords) "Follows chords" else null,
                     ) {
-                        if (hasContent) MelodyStrip(state, hum, if (expanded) window else window.fitted())
+                        if (hasContent) MelodyStrip(state, hum, rows)
                         else Text("Hum it", color = TextDim, fontSize = FontSizes.small)
                     }
                 }
@@ -362,11 +376,11 @@ private fun ArrangementScreen(
             } }
             val bass = state.part(state.bassTrack)
             if (bass != null) partTrack(bass)
-            if (state.drums.chosen != null) DrumCard(state, actions)
+            if (state.drums.chosen != null) DrumCard(state, actions, rows)
             for (hum in state.parts) if (hum.index != bass?.index) partTrack(hum)
             if (!state.capturing) {
                 AddTrackButton(
-                    state,
+                    state, beforeGuitar = !take.hasAudio,
                     onDrums = actions::openDrumFinder,
                     onMelody = { sound ->
                         val part = actions.addPart(sound)
@@ -392,6 +406,8 @@ private fun RecorderHeader(
     panel: Panel?,
     locked: Boolean,
     toggle: (Panel) -> Unit,
+    /** The tempo, meter and Click row under the title (the first recording shows them in its own card). */
+    timing: Boolean = true,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(com.riffley.app.R.drawable.rifftape_cassette), "Rifftape", Modifier.size(40.dp))
@@ -410,6 +426,7 @@ private fun RecorderHeader(
         IdeaButtons(state, actions)
     }
     HorizontalDivider(color = SurfaceHigh)
+    if (!timing) return
     val settings = state.settings
     val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -417,7 +434,8 @@ private fun RecorderHeader(
             onClick = { toggle(Panel.Timing) }, enabled = !locked || panel == Panel.Timing,
             modifier = Modifier.weight(1.9f), contentPadding = PaddingValues(Spacing.xs),
         ) {
-            Text("${settings.bpm} BPM    ·    ${signature ?: settings.beatsPerBar}  ▾",
+            Text("${settings.bpm} BPM  ·  ${signature ?: settings.beatsPerBar}  ▾", maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 color = if (locked) TextDim else if (panel == Panel.Timing) Accent else Cream,
                 fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
         }
@@ -435,23 +453,101 @@ private fun RecorderHeader(
     }
 }
 
+/**
+ * The first recording: the guitar, armed from the start, with its input meter, and everything that sets up the
+ * take (tempo, meter, count-in, length and the click). The arrangement takes over once there is a take.
+ */
 @Composable
-private fun CaptureCard(state: RecorderUiState, actions: RecorderActions, gain: Boolean, locked: Boolean) {
-    RCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            InstrumentArt(Instrument.Guitar, Cream, Modifier.size(Sizes.trackBadge))
-            Spacer(Modifier.width(Spacing.m))
-            Text("Guitar", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            ArmButton(state.armed == Lane.Guitar, state.transport == Transport.Idle,
-                { actions.arm(Lane.Guitar) }, "Guitar")
+private fun FirstRecording(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    locked: Boolean,
+    clickOpen: Boolean,
+    onClick: () -> Unit,
+) {
+    val armed = state.armed == Lane.Guitar
+    Box(Modifier.armedEdge(armed)) {
+        RCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                InstrumentArt(Instrument.Guitar, Cream, Modifier.size(Sizes.trackBadge))
+                Spacer(Modifier.width(Spacing.m))
+                Text("Guitar", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                ArmButton(armed, state.transport == Transport.Idle && state.recordingTrack < 0,
+                    { actions.arm(Lane.Guitar) }, "Guitar")
+            }
+            InputMeter(state.inputLevel, state.micReady && armed)
         }
-        InputMeter(state.inputLevel, state.micReady)
-        if (gain) GuitarGain(state, actions)
     }
     RCard {
+        TempoRow(state.settings.bpm, !locked, actions)
+        HorizontalDivider(color = SurfaceHigh)
+        SettingChoice("Meter", TIME_SIGNATURES, state.settings.beatsPerBar, !locked, actions::setBeatsPerBar)
+        HorizontalDivider(color = SurfaceHigh)
         SettingChoice("Count-in", COUNT_INS, state.settings.countInBars, !locked, actions::setCountInBars)
         HorizontalDivider(color = SurfaceHigh)
-        SettingChoice("Record for", RECORD_LENGTHS, state.settings.recordBars, !locked, actions::setRecordBars)
+        SettingChoice("Length", RECORD_LENGTHS, state.settings.recordBars, !locked, actions::setRecordBars)
+        HorizontalDivider(color = SurfaceHigh)
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp)
+                .semantics { stateDescription = if (clickOpen) "Expanded" else "Collapsed" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Click", Modifier.weight(1f))
+            Text((if (state.settings.clickWhileRecording) "On while recording" else "Off while recording") +
+                if (clickOpen) "  ▴" else "  ▾", fontWeight = FontWeight.Bold)
+        }
+        if (clickOpen) {
+            ClickSettings(
+                settings = state.settings,
+                onVolume = actions::setClickVolume,
+                onClickWhileRecording = actions::setClickWhileRecording,
+                onClickWhilePlaying = actions::setClickWhilePlaying,
+                onLatency = actions::setLatencyOffset,
+                locked = locked,
+            )
+        }
+    }
+}
+
+/** Tempo with − / + and Tap, on one line (the name goes above it on a narrow screen or with large type). */
+@Composable
+private fun TempoRow(bpm: Int, enabled: Boolean, actions: RecorderActions) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+        val controls: @Composable RowScope.() -> Unit = {
+            FilledTonalButton(
+                modifier = Modifier.size(Sizes.tempoButton), contentPadding = PaddingValues(0.dp),
+                shape = RiffleyShapes.badge, onClick = { actions.nudgeBpm(-1) }, enabled = enabled,
+            ) { Text("−", fontSize = FontSizes.title) }
+            Column(
+                Modifier.widthIn(min = 72.dp).semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("$bpm", fontSize = FontSizes.title, fontWeight = FontWeight.Bold, fontFamily = RiffleyFonts.numbers)
+                Text("BPM", color = TextDim, fontSize = FontSizes.caption)
+            }
+            FilledTonalButton(
+                modifier = Modifier.size(Sizes.tempoButton), contentPadding = PaddingValues(0.dp),
+                shape = RiffleyShapes.badge, onClick = { actions.nudgeBpm(1) }, enabled = enabled,
+            ) { Text("+", fontSize = FontSizes.title) }
+            Spacer(Modifier.width(Spacing.s))
+            OutlinedButton(onClick = { actions.tapTempo(System.currentTimeMillis()) }, enabled = enabled,
+                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = Spacing.l)) {
+                Text("Tap", maxLines = 1, softWrap = false)
+            }
+        }
+        if (stacked) {
+            Column(Modifier.padding(vertical = Spacing.xs)) {
+                Text("Tempo")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically, content = controls)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(vertical = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                Text("Tempo", Modifier.weight(1f))
+                controls()
+            }
+        }
     }
 }
 
@@ -629,21 +725,25 @@ private fun GuitarLane(
     val idle = state.transport == Transport.Idle && !state.capturing && !state.exporting
     val open = expanded || state.recordingGuitar
     var more by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
+    val chordNames = !state.recordingGuitar && !take.live
+    Column(Modifier.fillMaxWidth().armedEdge(state.armed == Lane.Guitar)) {
         TrackHeading(
             state, Lane.Guitar, "Guitar", Instrument.Guitar, open, onToggle,
             onMute = actions::toggleMute, onSolo = actions::toggleSolo, mixButtons = take.hasAudio,
             armed = state.armed == Lane.Guitar, onArm = { actions.arm(Lane.Guitar) },
         ) {
-            if (take.hasAudio && !open) {
+            if (take.hasAudio && !open) Column {
                 GuitarWaveform(state, actions::trimAt, compact = true, window = window)
+                if (chordNames) ChordStrip(state, window)
             }
         }
         if (!open) return@Column
+        // The arrangement's ruler is the bar ruler for this lane too.
         GuitarWaveform(
             state, actions::trimAt, picked = picked, onPick = onPick,
-            window = window, onWindow = onWindow, onPlayFrom = actions::setPlayFrom,
+            window = window, onWindow = onWindow, onPlayFrom = actions::setPlayFrom, ruler = false,
         )
+        if (chordNames && take.hasAudio) ChordStrip(state, window)
         if (state.armed == Lane.Guitar && state.micReady) {
             Spacer(Modifier.height(Spacing.s))
             InputMeter(state.inputLevel, true)
@@ -760,29 +860,39 @@ private fun ClickSettingsCard(
     onLatency: (Int) -> Unit,
     locked: Boolean,
 ) {
-    RCard {
-        Label("Click volume")
-        Slider(value = settings.clickVolume, onValueChange = onVolume, valueRange = 0f..1f)
-        SwitchRow(
-            title = "Click while recording",
-            caption = "Headphones only",
-            checked = settings.clickWhileRecording,
-            onChange = onClickWhileRecording,
-        )
-        SwitchRow(
-            title = "Click during playback",
-            caption = null,
-            checked = settings.clickWhilePlaying,
-            onChange = onClickWhilePlaying,
-        )
-        Spacer(Modifier.height(Spacing.m))
-        Label("Sync adjust: ${if (settings.latencyOffsetMs > 0) "+" else ""}${settings.latencyOffsetMs} ms")
-        Slider(
-            value = settings.latencyOffsetMs.toFloat(),
-            onValueChange = { onLatency((it / 5f).roundToInt() * 5) },
-            valueRange = -100f..200f, enabled = !locked,
-        )
-    }
+    RCard { ClickSettings(settings, onVolume, onClickWhileRecording, onClickWhilePlaying, onLatency, locked) }
+}
+
+@Composable
+private fun ClickSettings(
+    settings: SongSettings,
+    onVolume: (Float) -> Unit,
+    onClickWhileRecording: (Boolean) -> Unit,
+    onClickWhilePlaying: (Boolean) -> Unit,
+    onLatency: (Int) -> Unit,
+    locked: Boolean,
+) {
+    Label("Click volume")
+    Slider(value = settings.clickVolume, onValueChange = onVolume, valueRange = 0f..1f)
+    SwitchRow(
+        title = "Click while recording",
+        caption = "Headphones only",
+        checked = settings.clickWhileRecording,
+        onChange = onClickWhileRecording,
+    )
+    SwitchRow(
+        title = "Click during playback",
+        caption = null,
+        checked = settings.clickWhilePlaying,
+        onChange = onClickWhilePlaying,
+    )
+    Spacer(Modifier.height(Spacing.m))
+    Label("Sync adjust: ${if (settings.latencyOffsetMs > 0) "+" else ""}${settings.latencyOffsetMs} ms")
+    Slider(
+        value = settings.latencyOffsetMs.toFloat(),
+        onValueChange = { onLatency((it / 5f).roundToInt() * 5) },
+        valueRange = -100f..200f, enabled = !locked,
+    )
 }
 
 @Composable
@@ -822,22 +932,30 @@ internal fun formatTime(seconds: Double): String {
 /**
  * "+ Add a part" with a menu of track types: drums (pick a beat, with
  * preview) or a hummed instrument track (up to MAX_PARTS) played by the chosen sound.
+ * Before the first guitar take only drums can be added, so the button is a quiet "+ Add drums".
  */
 @Composable
 private fun AddTrackButton(
     state: RecorderUiState,
+    beforeGuitar: Boolean,
     onDrums: () -> Unit,
     onMelody: (Sound) -> Unit,
 ) {
     val canDrums = state.drums.chosen == null
-    val canMelody = state.canAddPart
+    val canMelody = state.canAddPart && !beforeGuitar
     if (!canDrums && !canMelody) return
     var open by remember { mutableStateOf(false) }
+    val enabled = state.transport == Transport.Idle && !state.exporting
+    if (beforeGuitar) {
+        TextButton(onClick = onDrums, enabled = enabled && state.drums.ready,
+            modifier = Modifier.heightIn(min = 48.dp)) { Text("+  Add drums", fontWeight = FontWeight.Bold) }
+        return
+    }
     Box {
         // Greyed out (not hidden) while playing so the page below doesn't jump.
         FilledTonalButton(
             onClick = { open = true },
-            enabled = state.transport == Transport.Idle && !state.exporting,
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             shape = RiffleyShapes.card,
         ) { Text("+  Add a part", fontSize = FontSizes.body, fontWeight = FontWeight.Bold) }
@@ -855,14 +973,7 @@ private fun AddTrackButton(
             if (canMelody) {
                 for (sound in Sound.entries) {
                     DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(sound.label)
-                                if (!state.take.hasAudio) {
-                                    Text("Record guitar first", color = TextDim, fontSize = FontSizes.caption)
-                                }
-                            }
-                        },
+                        text = { Text(sound.label) },
                         enabled = state.take.hasAudio,
                         onClick = {
                             open = false

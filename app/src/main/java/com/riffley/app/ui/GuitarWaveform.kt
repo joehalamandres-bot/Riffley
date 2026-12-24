@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -72,20 +73,21 @@ internal fun GuitarWaveform(
     window: LaneWindow,
     onWindow: (LaneWindow) -> Unit = {},
     onPlayFrom: (Double) -> Unit = {},
+    /** Draws its own bar ruler. Off in the arrangement, which has one ruler over every track. */
+    ruler: Boolean = true,
 ) {
     val take = state.take
     val barSeconds = barSecondsOf(state)
     val editable = !compact && take.hasAudio && !take.live && state.transport != Transport.Recording &&
         state.transport != Transport.CountIn
-    // A live recording has its own growing view. Compact strips always show the overview.
+    // A live recording has its own growing view (the arrangement's ruler uses the same one).
     val shown = when {
         take.live -> LaneWindow(max(take.seconds, 16.0), max(take.seconds, 16.0))
-        compact -> window.fitted()
         else -> window
     }
     val span = shown.span
     val start = shown.start
-    val showRuler = !compact && take.hasAudio
+    val showRuler = ruler && !compact && take.hasAudio
     val playing = state.transport == Transport.Playing
     val bars = takeBars(state)
     val gridBars = Timeline.barsFor(shown.extent, barSeconds)
@@ -102,7 +104,7 @@ internal fun GuitarWaveform(
     val sample = remember(measurer, bars, density) { measurer.measure(bars.toString(), labelStyle) }
     val textWidth = sample.size.width + with(density) { Spacing.xs.roundToPx() }
     val target = max(with(density) { Sizes.barRuler.roundToPx() }, textWidth * 2)
-    val rulerHeight = with(density) {
+    val rulerHeight = if (!showRuler) 0.dp else with(density) {
         maxOf(Sizes.barRuler, sample.size.height.toDp() + Sizes.rulerTick + Spacing.s)
     }
     val seek: (Double) -> Unit = { seconds ->

@@ -200,7 +200,8 @@ private fun GuitarStart(state: RecorderUiState, actions: RecorderActions) {
     val label = guitarMode(state)
     Box {
         TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = Spacing.s)) {
-            Text("$label ▾", color = Accent, textAlign = TextAlign.Center, fontSize = FontSizes.small)
+            Text("$label ▾", color = Accent, textAlign = TextAlign.Center, fontSize = FontSizes.small,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
