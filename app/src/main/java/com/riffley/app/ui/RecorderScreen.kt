@@ -353,7 +353,8 @@ private fun ArrangementScreen(
                     if (i == state.bassTrack) BassCard(state, actions)
                     HumTestCard(
                         state = state,
-                        window = window,
+                        // The same window as every other row, also while a guitar take is growing.
+                        window = rows,
                         onWindow = setWindow,
                         hum = hum,
                         onChange = { change -> actions.updateHum(i, change) },
@@ -430,19 +431,20 @@ private fun RecorderHeader(
     val settings = state.settings
     val signature = TIME_SIGNATURES.firstOrNull { it.first == settings.beatsPerBar }?.second
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // The tempo and the whole time signature take the width Click leaves, and wrap rather than being cut off.
         TextButton(
             onClick = { toggle(Panel.Timing) }, enabled = !locked || panel == Panel.Timing,
-            modifier = Modifier.weight(1.9f), contentPadding = PaddingValues(Spacing.xs),
+            modifier = Modifier.weight(1f), contentPadding = PaddingValues(Spacing.xs),
         ) {
-            Text("${settings.bpm} BPM  ·  ${signature ?: settings.beatsPerBar}  ▾", maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            Text("${settings.bpm}\u00A0BPM · ${signature ?: settings.beatsPerBar}\u00A0▾", maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 color = if (locked) TextDim else if (panel == Panel.Timing) Accent else Cream,
                 fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
         }
         Box(Modifier.width(1.dp).height(20.dp).background(SurfaceHigh))
         TextButton(
             onClick = { toggle(Panel.Click) }, enabled = !state.capturing,
-            modifier = Modifier.weight(1f), contentPadding = PaddingValues(Spacing.xs),
+            contentPadding = PaddingValues(Spacing.m, Spacing.xs),
         ) {
             val on = state.transport == Transport.ClickOnly ||
                 (state.transport == Transport.Playing && settings.clickWhilePlaying)

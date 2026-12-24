@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,11 +70,10 @@ internal fun PlaybackBar(
     Column(Modifier.fillMaxWidth().background(Background).navigationBarsPadding()) {
         HorizontalDivider(color = SurfaceHigh)
         if (state.unsaved != null) {
-            // Cap long warnings on small displays so recovery never displaces Stop.
-            Box(Modifier.heightIn(max = if (short) 92.dp else 180.dp)
-                .verticalScroll(rememberScrollState())) {
-                UnsavedBanner(state, actions)
-            }
+            // Cap long warnings on small displays so recovery never displaces Stop. The message scrolls
+            // inside the banner; Retry, Save as new idea and Discard stay in view, wrapping if they must.
+            UnsavedBanner(state, actions,
+                maxHeight = if (short) (LocalConfiguration.current.screenHeightDp * 0.45f).dp else 220.dp)
         }
         Row(
             Modifier.fillMaxWidth().heightIn(min = if (short) 28.dp else 44.dp)
@@ -186,11 +186,12 @@ private fun RowScope.RecoveryKey(label: String, idle: Boolean, short: Boolean, o
 @Composable
 private fun Status(text: String, color: Color) {
     Text(text, color = color, fontSize = FontSizes.small, fontWeight = FontWeight.Bold,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
+        maxLines = 2, textAlign = TextAlign.Center)
 }
 
 private fun guitarMode(state: RecorderUiState): String =
-    if (state.continueTake) "Continue at bar ${state.continueFromBar}" else "Replace from bar 1"
+    // Non-breaking spaces keep "bar 12" together, so a narrow screen wraps between the words before it.
+    if (state.continueTake) "Continue at bar\u00A0${state.continueFromBar}" else "Replace from bar\u00A01"
 
 /** No timeline selection or play marker is passed to the recording action. */
 @Composable
@@ -200,8 +201,8 @@ private fun GuitarStart(state: RecorderUiState, actions: RecorderActions) {
     val label = guitarMode(state)
     Box {
         TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = Spacing.s)) {
-            Text("$label ▾", color = Accent, textAlign = TextAlign.Center, fontSize = FontSizes.small,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Narrow screens and large text wrap onto a second line; the mode and its bar are never cut off.
+            Text("$label\u00A0▾", color = Accent, textAlign = TextAlign.Center, fontSize = FontSizes.small, maxLines = 2)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
@@ -245,6 +246,7 @@ private fun RowScope.TransportKey(
         }
         Text(label, Modifier.clearAndSetSemantics {}, color = Cream, fontWeight = FontWeight.Bold,
             fontSize = 14.sp, lineHeight = 17.sp, textAlign = TextAlign.Center,
-            minLines = if (short) 1 else 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // "Record upright bass 2" wraps onto as many lines as it needs: the destination is never cut off.
+            minLines = if (short) 1 else 2, maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
 }

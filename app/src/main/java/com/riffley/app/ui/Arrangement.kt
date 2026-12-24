@@ -91,6 +91,7 @@ internal fun ArrangementRuler(
     val measurer = rememberTextMeasurer()
     val labelStyle = TextStyle(color = TextDim, fontSize = FontSizes.caption, fontFamily = RiffleyFonts.numbers,
         fontWeight = FontWeight.Bold)
+    val dimStyle = labelStyle.copy(color = TextDim.copy(alpha = 0.55f))
     val density = LocalDensity.current
     val sample = remember(measurer, bars, density) { measurer.measure(bars.toString(), labelStyle) }
     val textWidth = sample.size.width + with(density) { Spacing.xs.roundToPx() }
@@ -99,10 +100,14 @@ internal fun ArrangementRuler(
     val currentOnView by rememberUpdatedState(onWindow)
     val currentOnPlayFrom by rememberUpdatedState(onPlayFrom)
     val seeking = enabled && !state.take.live
+    // The ruler shows the whole visible extent (cut editing needs it); only some of its bars can be played from.
+    val canPlayFrom = remember(state.take.seconds, state.settings.bpm, barSeconds, state.songBars) {
+        { bar: Int -> seekableBar(bar, barSeconds, state.settings.bpm, state.take.seconds, state.songBars) }
+    }
 
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(Sizes.sharedRuler).clipToBounds()
-            .pointerInput(seeking, barSeconds, bars, target, textWidth) {
+            .pointerInput(seeking, barSeconds, bars, target, textWidth, canPlayFrom) {
                 if (!seeking) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
@@ -117,7 +122,7 @@ internal fun ArrangementRuler(
                         if (!change.pressed) {
                             if (!dragging && (change.position - down.position).getDistance() <= viewConfiguration.touchSlop) {
                                 val labels = initial.rulerLabels(size.width, barSeconds, bars, target, textWidth)
-                                initial.rulerTap(down.position.x, labels, target, barSeconds)?.let {
+                                initial.rulerTap(down.position.x, labels, target, barSeconds, canPlayFrom)?.let {
                                     currentOnPlayFrom(it)
                                     change.consume()
                                 }
@@ -140,14 +145,20 @@ internal fun ArrangementRuler(
         val touchWidth = with(density) { target.toDp() }
         // The parent handles touches once; expose the same rectangles to accessibility services.
         if (seeking) for (label in labels) {
+            val playable = canPlayFrom(label.bar)
             Box(
                 Modifier.absoluteOffset { IntOffset(label.left, 0) }.width(touchWidth).height(Sizes.sharedRuler)
                     .semantics {
-                        role = Role.Button
-                        contentDescription = "Bar ${label.bar}"
-                        onClick(label = "Play from bar ${label.bar}") {
-                            onPlayFrom(Timeline.barStart(label.bar, barSeconds))
-                            true
+                        if (playable) {
+                            role = Role.Button
+                            contentDescription = "Bar ${label.bar}"
+                            onClick(label = "Play from bar ${label.bar}") {
+                                onPlayFrom(Timeline.barStart(label.bar, barSeconds))
+                                true
+                            }
+                        } else {
+                            // Visible for editing, but nothing plays from here: no action is offered.
+                            contentDescription = "Bar ${label.bar}, after the end of the song"
                         }
                     },
             )
@@ -162,9 +173,11 @@ internal fun ArrangementRuler(
             }
             for (label in labels) {
                 val x = label.x.toFloat()
-                val text = measurer.measure(label.bar.toString(), labelStyle)
+                val playable = canPlayFrom(label.bar)
+                val text = measurer.measure(label.bar.toString(), if (playable) labelStyle else dimStyle)
                 drawText(text, topLeft = Offset(x + 3f, (size.height - tick - text.size.height) / 2f))
-                drawLine(if (label.bar == 1) Accent else TextDim, Offset(x, size.height - tick), Offset(x, size.height), 2f)
+                drawLine(if (label.bar == 1) Accent else if (playable) TextDim else TextDim.copy(alpha = 0.45f),
+                    Offset(x, size.height - tick), Offset(x, size.height), 2f)
             }
             drawLine(TextDim.copy(alpha = 0.3f), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f))
             if (!state.take.live && state.take.hasAudio) {
@@ -213,8 +226,10 @@ internal fun DrumStrip(state: RecorderUiState, window: LaneWindow) {
 }
 
 /**
- * The guitar row's chord names on the shared grid, as far as the take goes (the same bars the chord card shows).
- * Names that would overlap the previous one are left out; the chord card shows them all.
+ * The guitar row's chords on the shared grid, as far as the take goes (the same bars the chord card shows).
+ * Every genuine change gets its tick. Its name is written only where the whole name fits before the next change;
+ * a change whose name can't fit gets a dot instead, never a shrunken or clipped name, and never leaves the previous
+ * chord looking as though it carries on. The chord card shows every name.
  */
 @Composable
 internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
@@ -226,19 +241,68 @@ internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
     val lastBeat = if (state.songBars > 0) state.songBars * beatsPerBar else chart.totalBeats
     val measurer = rememberTextMeasurer()
     val style = TextStyle(color = Cream, fontSize = FontSizes.caption, fontWeight = FontWeight.Bold)
+    val quiet = style.copy(color = TextDim)
     val marks = chordMarks(chart, lastBeat)
-    Canvas(Modifier.fillMaxWidth().height(Sizes.chordStrip).clipToBounds()) {
-        var free = Float.NEGATIVE_INFINITY
-        for ((beat, name) in marks) {
-            val x = window.x(beat * beatSeconds, size.width)
-            if (x >= size.width) break
-            val text = measurer.measure(name, style, maxLines = 1)
-            if (x + text.size.width < 0f || x < free) continue
-            drawLine(Accent.copy(alpha = 0.7f), Offset(x, 2f), Offset(x, size.height - 2f), 2f)
-            drawText(text, topLeft = Offset(x + 4f, (size.height - text.size.height) / 2f))
-            free = x + text.size.width + 12f
+    val description = chordStripDescription(marks, beatsPerBar)
+    Canvas(Modifier.fillMaxWidth().height(Sizes.chordStrip).clipToBounds().semantics { contentDescription = description }) {
+        val texts = marks.map { (_, name) -> measurer.measure(name, if (name == NO_CHORD) quiet else style, maxLines = 1) }
+        val xs = marks.map { window.x(it.first * beatSeconds, size.width) }
+        val pad = 3.dp.toPx()
+        val place = planChordStrip(xs, texts.map { it.size.width.toFloat() }, size.width, pad, 2.dp.toPx())
+        for (p in place) {
+            val text = texts[p.index]
+            if (p.tick) drawLine(Accent.copy(alpha = 0.7f), Offset(p.x, 2f), Offset(p.x, size.height - 2f), 2f)
+            if (p.named) {
+                drawText(text, topLeft = Offset(p.x + pad, (size.height - text.size.height) / 2f))
+            } else {
+                // No room for the name: a dot marks that the chord changes here.
+                drawCircle(Accent, 2.5.dp.toPx(), Offset(p.x + min(6.dp.toPx(), p.room / 2f), size.height / 2f))
+            }
         }
     }
+}
+
+/** What the chord strip draws for one chord change. [room] is the width up to the next change (or the edge). */
+internal data class ChordPlacement(val index: Int, val x: Float, val named: Boolean, val tick: Boolean, val room: Float)
+
+/**
+ * Where each chord change goes. A name is written only when all of it fits between its tick and the next change
+ * (or the edge). A chord that began before the left edge but is still playing there is named at the edge, without a
+ * tick, if it fits. Changes at or past the right edge are left out.
+ */
+internal fun planChordStrip(xs: List<Float>, widths: List<Float>, stripWidth: Float, pad: Float, gap: Float): List<ChordPlacement> {
+    val out = mutableListOf<ChordPlacement>()
+    for (i in xs.indices) {
+        val next = xs.getOrNull(i + 1) ?: Float.POSITIVE_INFINITY
+        if (xs[i] >= stripWidth || next <= 0f) continue
+        val x = max(0f, xs[i])
+        val limit = min(next, stripWidth)
+        out += ChordPlacement(i, x, named = x + pad + widths[i] + gap <= limit, tick = xs[i] >= 0f, room = limit - x)
+    }
+    return out
+}
+
+/** "G at bar 1, D at bar 3 beat 3, no chord at bar 4": the chord strip's text for a screen reader. */
+internal fun chordStripDescription(marks: List<Pair<Int, String>>, beatsPerBar: Int): String =
+    "Chords: " + marks.joinToString(", ") { (beat, name) ->
+        val bar = beat / beatsPerBar + 1
+        val inBar = beat % beatsPerBar
+        (if (name == NO_CHORD) "no chord" else name) + " at bar $bar" + if (inBar > 0) " beat ${inBar + 1}" else ""
+    }
+
+/** The chord card's name for a beat with no chord. */
+internal const val NO_CHORD = "–"
+
+/**
+ * Whether Play can start from [bar]: it must be one of the song's bars (the effective cut, so not the part of
+ * the take after it) and start inside the recording, so the view model's beat snap doesn't wrap it to the start.
+ */
+internal fun seekableBar(bar: Int, barSeconds: Double, bpm: Int, takeSeconds: Double, songBars: Int): Boolean {
+    if (takeSeconds <= 0.0 || bar < 1) return false
+    val limit = if (songBars > 0) songBars else Timeline.barsFor(takeSeconds, barSeconds)
+    if (bar > limit) return false
+    val start = Timeline.barStart(bar, barSeconds)
+    return start < takeSeconds && abs(Timeline.snapToBeat(start, bpm, takeSeconds) - start) < 1e-6
 }
 
 /**
@@ -248,14 +312,22 @@ internal fun ChordStrip(state: RecorderUiState, window: LaneWindow) {
 internal fun drumLoops(songBars: Int): List<IntRange> =
     (0 until songBars.coerceAtLeast(0) step Groove.BARS).map { it until minOf(songBars, it + Groove.BARS) }
 
-/** Where a chord name goes: each chord change (by beat) before [lastBeat]; a repeated chord isn't named again. */
+/**
+ * Where a chord change goes: each chord change (by beat) before [lastBeat], as the chord's name. A repeated chord isn't
+ * marked again; going from a chord to no chord is a change too, marked [NO_CHORD], so the chord before it
+ * isn't drawn as carrying on.
+ */
 internal fun chordMarks(chart: com.riffley.app.data.ChordChart, lastBeat: Int): List<Pair<Int, String>> {
     val marks = mutableListOf<Pair<Int, String>>()
     var previous: String? = null
     for (span in chart.spans) {
         if (span.startBeat >= lastBeat) break
         val name = span.chord?.name
-        if (name == null) { previous = null; continue }
+        if (name == null) {
+            if (previous != null) marks += span.startBeat to NO_CHORD
+            previous = null
+            continue
+        }
         if (name == previous) continue
         previous = name
         marks += span.startBeat to name
