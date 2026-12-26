@@ -93,9 +93,164 @@ internal fun HumTestCard(
     var editNotes by rememberSaveable { mutableStateOf(false) }
     // The note picked in the graph (-1: none) and the length chosen for Quantize
     // (also the grid that dragged notes snap to).
-    var picked by rememberSaveable { mutableIntStateOf(-1) }
-    val selected = if (picked < hum.notes.size) picked else -1
+    // The picked note is remembered by the track and the note itself (see NoteSelection), so Undo, Quantize or an
+    // edit that re-orders the notes can never leave another note picked.
+    var pickedNote by rememberSaveable(stateSaver = NoteSelectionSaver) { mutableStateOf<NoteSelection?>(null) }
+    val selected = resolveSelection(pickedNote, hum)
+    DropStaleSelection(hum, pickedNote) { pickedNote = it }
     var quantizeBeats by rememberSaveable { mutableDoubleStateOf(if (s.quantizeBeats > 0) s.quantizeBeats else 0.5) }
+    Column(Modifier.fillMaxWidth()) {
+        InstrumentChoices(state, hum, onChange, onGuessKey)
+        if (hasNotes) {
+            VolumeRow(state.mix, hum.lane, onVolume)
+            SoundRow(state, hum.lane, state.partNames[hum.index] ?: hum.settings.sound.label, onFx, onResetFx)
+        }
+        Spacer(Modifier.height(Spacing.ml))
+
+        // Recording goes through the main Record button, onto the track whose
+        // red dot is lit in its header; no "armed" wording here.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            when {
+                hum.analysing -> {
+                    CircularProgressIndicator(Modifier.size(Sizes.progress), strokeWidth = Sizes.progressStroke)
+                    Spacer(Modifier.width(Spacing.m))
+                    Text("Finding the notes…", color = TextDim, fontSize = FontSizes.small)
+                }
+                !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
+                recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
+                state.recordingHum -> Text("Recording another track.", color = TextDim, fontSize = FontSizes.small)
+                !hasNotes && idle -> Text("Press Record and hum over the song.", color = TextDim, fontSize = FontSizes.small)
+                hasNotes -> {
+                    Text(
+                        if (analysis != null) "Found ${hum.notes.size} notes" else "${hum.notes.size} notes",
+                        color = TextDim,
+                        fontSize = FontSizes.small,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            // Greyed out while playing rather than hidden, so the card keeps its height.
+            if (!hum.analysing) {
+                if (hasNotes || hum.hasTake) TextButton(onClick = onDelete, enabled = idle) { Text("Delete") }
+                else TextButton(onClick = onCancel, enabled = idle) { Text("Cancel") }
+            }
+        }
+
+        if (hasNotes) {
+            Spacer(Modifier.height(Spacing.ml))
+            NoteGraph(
+                state = state,
+                window = window,
+                onWindow = onWindow,
+                hum = hum,
+                snapSeconds = if (quantizeBeats > 0) quantizeBeats * 60.0 / state.settings.bpm else 0.0,
+                selected = selected,
+                onSelect = { pickedNote = selectionOf(hum, it) },
+                onEdit = { i, n ->
+                    onEditNote(i, n)
+                    pickedNote = selectionAfterEdit(hum, i, n)
+                },
+                onPlayFrom = onPlayFrom,
+            )
+            if (selected >= 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Picked ${noteName(hum.notes[selected].midi)}",
+                        color = TextDim,
+                        fontSize = FontSizes.small,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        onDeleteNote(selected)
+                        pickedNote = null
+                    }) { Text("Delete note") }
+                }
+                VelocityRow(hum.notes[selected]) { v ->
+                    val edited = NoteEdit.withVelocity(hum.notes[selected], v)
+                    onEditNote(selected, edited)
+                    pickedNote = selectionAfterEdit(hum, selected, edited)
+                }
+            }
+            if (hum.notes.any { it.velocity != PlayedNote.DEFAULT_VELOCITY }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Some notes are set louder or softer.",
+                        color = TextDim,
+                        fontSize = FontSizes.small,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onEvenVelocities) { Text("Even out") }
+                }
+            }
+            Spacer(Modifier.height(Spacing.s))
+            // Timing: pick a note length, then Quantize lines every note up to it.
+            Label("Quantize")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    QUANTIZE_LENGTHS.forEach { (beats, label) ->
+                        FilterChip(
+                            selected = quantizeBeats == beats,
+                            onClick = { quantizeBeats = beats },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                FilledTonalButton(onClick = { onQuantize(quantizeBeats) }) { Text("Quantize") }
+            }
+            Spacer(Modifier.height(Spacing.ml))
+
+            TextButton(onClick = { editNotes = !editNotes }) {
+                Text(if (editNotes) "Hide note fixes" else "Fix the notes")
+            }
+            if (editNotes) {
+                Spacer(Modifier.height(Spacing.xs))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { OctaveStepper(s, onChange) }
+                }
+                Spacer(Modifier.height(Spacing.xs))
+            }
+        }
+    }
+}
+
+/**
+ * How hard the picked note is played. The slider moves freely; the note
+ * changes (one undo step) when the finger lifts. With no note picked ([note] null) it shows the default, greyed out,
+ * so the editor's controls stay where they are.
+ */
+@Composable
+internal fun VelocityRow(note: PlayedNote?, onSet: (Float) -> Unit) {
+    var value by remember(note) { mutableFloatStateOf(note?.velocity ?: PlayedNote.DEFAULT_VELOCITY) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Velocity", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
+        Slider(
+            value = value,
+            onValueChange = { value = it },
+            onValueChangeFinished = { if (note != null && value != note.velocity) onSet(value) },
+            valueRange = PlayedNote.MIN_VELOCITY..1f,
+            enabled = note != null,
+            modifier = Modifier.weight(1f),
+        )
+        Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
+    }
+}
+
+/**
+ * The track's Instrument (voice), Harmony (piano and strings) and Key choices: the same chips in the track card and
+ * in the enlarged note editor. The key comes before humming too: the notes are snapped to it as they come in.
+ */
+@Composable
+internal fun InstrumentChoices(
+    state: RecorderUiState,
+    hum: HumUiState,
+    onChange: ((HumSettings) -> HumSettings) -> Unit,
+    onGuessKey: () -> Unit,
+) {
+    val s = hum.settings
+    val analysis = hum.analysis
     Column(Modifier.fillMaxWidth()) {
         // The instrument voice is the first choice, before or after humming.
         Label("Instrument")
@@ -161,145 +316,23 @@ internal fun HumTestCard(
                 )
             }
         }
-        if (hasNotes) {
-            VolumeRow(state.mix, hum.lane, onVolume)
-            SoundRow(state, hum.lane, state.partNames[hum.index] ?: hum.settings.sound.label, onFx, onResetFx)
-        }
-        Spacer(Modifier.height(Spacing.ml))
-
-        // Recording goes through the main Record button, onto the track whose
-        // red dot is lit in its header; no "armed" wording here.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            when {
-                hum.analysing -> {
-                    CircularProgressIndicator(Modifier.size(Sizes.progress), strokeWidth = Sizes.progressStroke)
-                    Spacer(Modifier.width(Spacing.m))
-                    Text("Finding the notes…", color = TextDim, fontSize = FontSizes.small)
-                }
-                !state.take.hasAudio -> Text("Record a guitar take first.", color = TextDim, fontSize = FontSizes.small)
-                recordingHum -> Text("Hum along, then tap Stop.", color = TextDim, fontSize = FontSizes.small)
-                state.recordingHum -> Text("Recording another track.", color = TextDim, fontSize = FontSizes.small)
-                !hasNotes && idle -> Text("Press Record and hum over the song.", color = TextDim, fontSize = FontSizes.small)
-                hasNotes -> {
-                    Text(
-                        if (analysis != null) "Found ${hum.notes.size} notes" else "${hum.notes.size} notes",
-                        color = TextDim,
-                        fontSize = FontSizes.small,
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            // Greyed out while playing rather than hidden, so the card keeps its height.
-            if (!hum.analysing) {
-                if (hasNotes || hum.hasTake) TextButton(onClick = onDelete, enabled = idle) { Text("Delete") }
-                else TextButton(onClick = onCancel, enabled = idle) { Text("Cancel") }
-            }
-        }
-
-        if (hasNotes) {
-            Spacer(Modifier.height(Spacing.ml))
-            NoteGraph(
-                state = state,
-                window = window,
-                onWindow = onWindow,
-                hum = hum,
-                snapSeconds = if (quantizeBeats > 0) quantizeBeats * 60.0 / state.settings.bpm else 0.0,
-                selected = selected,
-                onSelect = { picked = it },
-                onEdit = { i, n ->
-                    onEditNote(i, n)
-                    picked = -1
-                },
-                onPlayFrom = onPlayFrom,
-            )
-            if (selected >= 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Picked ${noteName(hum.notes[selected].midi)}",
-                        color = TextDim,
-                        fontSize = FontSizes.small,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = {
-                        onDeleteNote(selected)
-                        picked = -1
-                    }) { Text("Delete note") }
-                }
-                VelocityRow(hum.notes[selected]) { v -> onEditNote(selected, NoteEdit.withVelocity(hum.notes[selected], v)) }
-            }
-            if (hum.notes.any { it.velocity != PlayedNote.DEFAULT_VELOCITY }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Some notes are set louder or softer.",
-                        color = TextDim,
-                        fontSize = FontSizes.small,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onEvenVelocities) { Text("Even out") }
-                }
-            }
-            Spacer(Modifier.height(Spacing.s))
-            // Timing: pick a note length, then Quantize lines every note up to it.
-            Label("Quantize")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-                ) {
-                    QUANTIZE_LENGTHS.forEach { (beats, label) ->
-                        FilterChip(
-                            selected = quantizeBeats == beats,
-                            onClick = { quantizeBeats = beats },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                FilledTonalButton(onClick = { onQuantize(quantizeBeats) }) { Text("Quantize") }
-            }
-            Spacer(Modifier.height(Spacing.ml))
-
-            TextButton(onClick = { editNotes = !editNotes }) {
-                Text(if (editNotes) "Hide note fixes" else "Fix the notes")
-            }
-            if (editNotes) {
-                Spacer(Modifier.height(Spacing.xs))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Label("Octave")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
-                            Text(
-                                if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
-                                modifier = Modifier.width(Sizes.octaveValueWidth),
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(Spacing.xs))
-            }
-        }
     }
 }
 
-/**
- * How hard the picked note is played. The slider moves freely; the note
- * changes (one undo step) when the finger lifts.
- */
+/** Shift the track's notes an octave down or up (the "Fix the notes" control, also in the note editor). */
 @Composable
-private fun VelocityRow(note: PlayedNote, onSet: (Float) -> Unit) {
-    var value by remember(note) { mutableFloatStateOf(note.velocity) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Velocity", color = TextDim, fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderLabelWidth))
-        Slider(
-            value = value,
-            onValueChange = { value = it },
-            onValueChangeFinished = { if (value != note.velocity) onSet(value) },
-            valueRange = PlayedNote.MIN_VELOCITY..1f,
-            modifier = Modifier.weight(1f),
-        )
-        Text("${(value * 100).roundToInt()}%", fontSize = FontSizes.caption, modifier = Modifier.width(Sizes.sliderValueWidth))
+internal fun OctaveStepper(s: HumSettings, onChange: ((HumSettings) -> HumSettings) -> Unit) {
+    Column {
+        Label("Octave")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = max(-2, it.octaveShift - 1)) } }) { Text("−") }
+            Text(
+                if (s.octaveShift > 0) "+${s.octaveShift}" else "${s.octaveShift}",
+                modifier = Modifier.width(Sizes.octaveValueWidth),
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            FilledTonalButton(onClick = { onChange { it.copy(octaveShift = min(2, it.octaveShift + 1)) } }) { Text("+") }
+        }
     }
 }

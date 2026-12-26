@@ -60,6 +60,13 @@ object Sizes {
     val rulerTick = 10.dp
     val chordTouchHeight = 48.dp
     val pianoRollHeight = 220.dp
+    /** The enlarged note editor's grid where the screen has room, and the least it shrinks to. */
+    val noteGridHeight = 300.dp
+    val noteGridMinHeight = 168.dp
+    /** A note narrower than this is still touched as if it were this wide, so short notes can be grabbed. */
+    val noteMinTouchWidth = 48.dp
+    /** The round handle on each end of the picked note: drawn this big (a little less) and caught within this. */
+    val noteHandleRadius = 10.dp
     /** How close to a note's end a touch stretches it instead of moving it. */
     val noteEdgeGrab = 14.dp
     /** Notes are at least this tall to touch, however far the graph is zoomed out. */
