@@ -99,22 +99,41 @@ own state and actions in the same way.
   `guessKey`, `setPlayFrom`, and for the bass `setBassStyle` / `writeBass`). Armed track, instrument, playback,
   arrangement window and every note are untouched. The picked note is kept (`NoteSelection`, found again by value)
   while the editor is closed.
-- **The grid** (`NoteGraph`, about 300 dp, less on a small or large-type screen: `noteGridHeight`) draws with the
-  arrangement's own window, so its bar and beat lines sit under the ruler's numbers; the song's chords are shown
-  above it. Pitch rows read like a keyboard (black keys a shade darker, C lines named, the picked note's row
-  lightly banded). The hummed pitch trace is drawn quietly behind the notes and only sets the pitch range when
-  there are no notes.
-- **Touch**: tap a note to pick it. Only the picked note can be edited: drag its body to move it (time and pitch),
-  drag a handle at either end to resize it. A drag that starts on a note that is not picked scrolls the grid and
-  changes nothing. A second finger cancels an edit in progress and zooms (pinch; sideways zooms time, up-down
-  zooms pitch). A note narrower than 48 dp is touched as if 48 dp wide, and its handles stand on the ends of that
-  span, so short notes can still be picked, moved and resized. Tap empty space to let go and play from there.
-  Edits snap to the Quantize grid and are applied when the finger lifts (`NoteEdit.drag`, unchanged).
-- **Quantize**: the grid chips (`QUANTIZE_LENGTHS`) set what dragged notes snap to and change nothing else.
-  Only the button, which names the grid ("Quantize all notes to 1/8"), rewrites the notes.
-- **Instrument and key** (folded by default): the instrument chips, Harmony, Key, Octave, and for the bass track
-  the style and Write / Rewrite, the same controls as the track card (`InstrumentChoices`, `OctaveStepper`,
-  `BassCard`). No song-wide key override is added.
+- **Layout**: the heading (the instrument's name, "Edit notes" and a yellow **Done**) never scrolls. Under it, a
+  compact bar "Instrument / Key" (each opens the same folded settings: the instrument chips, Harmony, Key, Octave
+  and, for the bass, style and Write / Rewrite: `InstrumentChoices`, `OctaveStepper`, `BassCard`), the song's
+  chords, the grid, a toolbar (zoom out, Fit, zoom in on the left; **Quantize ›** on the right), then the picked
+  note's pitch with Delete note and its Velocity. Controls that are open take room from the grid (`noteGridHeight`:
+  about 300 dp where there is room, never under 168 dp), so the grid and its chords stay visible while Quantize or
+  the instrument settings are used; the page scrolls only when the screen is too short for all of it.
+- **The grid** (`NoteGraph`) draws with the arrangement's own window, so its bar and beat lines sit under the
+  ruler's numbers. Pitch rows read like a keyboard (black keys a shade darker, C lines named, the picked note's row
+  lightly banded). Ordinary notes are pale green (fainter the softer they are), the picked note yellow with a
+  round white handle on each end of its touch span. The hummed pitch trace is drawn quietly behind the notes and
+  only sets the pitch range when there are no notes.
+- **Touch** (`hitNote`): tap a note to pick it. Only the picked note can be edited: drag its body to move it (time
+  and pitch), drag a handle to resize it. What is drawn decides first: a handle (on top), then any note whose box
+  is under the finger (the picked one moves; any other is only ever picked, so a drag that starts on it scrolls
+  and changes nothing), and only in space with no note drawn does extra reach apply: a note narrower than 48 dp is
+  touched as if 48 dp wide, and the picked note's ends reach a little past it. A neighbour is therefore never taken
+  by the picked note's reach; where a handle is drawn over another note, a drag resizes and a plain tap picks the
+  other note (`noteBehindHandle`). A second finger cancels an edit in progress and zooms. Tap empty space to let
+  go and play from there. Edits snap to the Quantize grid and apply when the finger lifts (`NoteEdit.drag`).
+- **Which note is picked** (`NoteSelection`, in the editor and the inline track card): the track (its slot and its
+  own `partId`) and the note's value, never a position alone. It follows an edit (`selectionAfterEdit`), is found
+  again if the list shifts, and is dropped (`reconcileSelection`, run whenever the notes change) when the note is
+  gone or changed (Undo, Quantize, an edit elsewhere), the track was replaced, or two identical notes make "which"
+  unanswerable. It never moves to a different note.
+- **Quantize**: the **Quantize ›** toolbar button folds a row of grid chips (`QUANTIZE_LENGTHS`) and one button
+  open. The chips set what dragged notes snap to and change nothing else; only the button, which names the grid
+  ("Quantize all notes to 1/8"), rewrites the notes.
+- **The arrangement's view** (zoom, position, scroll, open panels) is restored when the editor closes by any route
+  (Done, Back, a recording starting, the track going); the editor's own zooming is only for editing.
+- **Header controls while the editor is open**: the mic gain, tempo / meter and Click buttons, and the Ideas and
+  Tuner entries of the idea menu, are greyed out (their panels open in the arrangement, which the editor covers).
+  Edit notes is not offered, and an open editor closes, while the tuner or the Ideas list is open.
+- **Screen readers**: the grid's description and the picked note's pitch (a live region) are recomputed with the
+  notes, so they always say the current pitch.
 
 Behaviour that must survive any redesign:
 

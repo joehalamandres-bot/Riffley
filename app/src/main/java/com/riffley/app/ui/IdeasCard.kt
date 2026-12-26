@@ -74,7 +74,12 @@ fun IdeaTitle(state: RecorderUiState, actions: RecorderActions) {
 
 /** Save (names it and confirms), New idea, the Ideas list and Share. Only when stopped. */
 @Composable
-fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
+fun IdeaButtons(
+    state: RecorderUiState,
+    actions: RecorderActions,
+    /** False while the note editor covers the screen the Ideas list and the tuner open in: they are greyed out. */
+    cardsAvailable: Boolean = true,
+) {
     var menu by remember { mutableStateOf(false) }
     val idle = state.transport == Transport.Idle && !state.exporting && !state.capturing
     var saving by remember { mutableStateOf(false) }
@@ -92,7 +97,7 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
-                text = { Text("Ideas") }, enabled = idle,
+                text = { Text("Ideas") }, enabled = idle && cardsAvailable,
                 onClick = { menu = false; actions.openIdeas() },
             )
             DropdownMenuItem(
@@ -110,7 +115,7 @@ fun IdeaButtons(state: RecorderUiState, actions: RecorderActions) {
             )
             DropdownMenuItem(
                 text = { Text("Tuner & tuning") },
-                enabled = state.micReady && idle && !state.tuner.open,
+                enabled = state.micReady && idle && !state.tuner.open && cardsAvailable,
                 onClick = { menu = false; actions.openTuner() },
             )
             DropdownMenuItem(

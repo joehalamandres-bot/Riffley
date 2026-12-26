@@ -162,8 +162,7 @@ internal fun NoteGraph(
     val touchPx = with(density) { Sizes.noteTouchHeight.toPx() }
     val slopPx = with(density) { Sizes.dragSlop.toPx() }
     val minWidthPx = with(density) { Sizes.noteMinTouchWidth.toPx() }
-    val handleW = with(density) { Sizes.noteHandleWidth.toPx() }
-    val handleH = with(density) { Sizes.noteHandleHeight.toPx() }
+    val handleR = with(density) { Sizes.noteHandleRadius.toPx() }
 
     val zoomY = pitch.zoom
     val scrollY = pitch.scroll
@@ -177,7 +176,7 @@ internal fun NoteGraph(
 
     // Gesture code runs in a long-lived coroutine: read the latest values through these.
     val latest by rememberUpdatedState(
-        GraphView(notes, octave, window, w, pxPerSecond, pxPerSemitone, scrollY, h * zoomY, low, snapSeconds, edgePx, touchPx, minWidthPx),
+        GraphView(notes, octave, window, w, pxPerSecond, pxPerSemitone, scrollY, h * zoomY, low, snapSeconds, edgePx, touchPx, handleR, minWidthPx),
     )
     val select by rememberUpdatedState(onSelect)
     val edit by rememberUpdatedState(onEdit)
@@ -186,9 +185,8 @@ internal fun NoteGraph(
     val pickedNow by rememberUpdatedState(selected)
     val pitchView by rememberUpdatedState(pitch)
 
-    val description = remember(notes.size, selected) {
-        "Note grid, ${notes.size} notes" + (notes.getOrNull(selected)?.let { ", ${noteName(it.midi)} selected" } ?: "")
-    }
+    // Said as the notes are now: recomputed whenever a note is edited, not only when the count or pick changes.
+    val description = noteGridDescription(notes, selected)
     Box(
         Modifier.fillMaxWidth().height(height).clip(RiffleyShapes.panel).background(SurfaceHigh)
             .onSizeChanged { area = it }
@@ -286,7 +284,13 @@ internal fun NoteGraph(
                     }
                     dragging = null
                     when {
-                        grab != null -> if (moved && !cancelled && result != original) edit(grab.first, result!!)
+                        grab != null -> {
+                            if (moved && !cancelled && result != original) edit(grab.first, result!!)
+                            // A handle drawn over a neighbouring short note: a tap that doesn't move picks the neighbour.
+                            else if (!moved && !cancelled && grab.second != NoteTouch.Move) {
+                                view.behindHandle(down.position, pickedNow)?.let(select)
+                            }
+                        }
                         pinching || panning || gaveUp -> Unit
                         tappedNote != null -> select(tappedNote)
                         else -> {
@@ -359,7 +363,7 @@ internal fun NoteGraph(
             track.forEachIndexed { f, p ->
                 if (p > 0f) {
                     val xx = x(f * frameSeconds)
-                    if (xx >= 0 && xx <= size.width) drawCircle(Beat.copy(alpha = 0.4f), radius = 1.8f, center = Offset(xx, y(p)))
+                    if (xx >= 0 && xx <= size.width) drawCircle(Cream.copy(alpha = 0.3f), radius = 1.8f, center = Offset(xx, y(p)))
                 }
             }
             // Notes, drawn at the hummed octave so they sit on the dots.
@@ -368,28 +372,30 @@ internal fun NoteGraph(
                 val n = dragging?.takeIf { it.first == index }?.second ?: note
                 val x0 = x(n.start)
                 val x1 = x(n.end)
-                if (x1 < -handleW || x0 > size.width + handleW) return@forEachIndexed
+                if (x1 < -handleR || x0 > size.width + handleR) return@forEachIndexed
                 val yy = y((n.midi - octave).toFloat())
                 val top = Offset(x0, yy - pxPerSemitone / 2)
                 val box = Size(max(2f, x1 - x0 - 1f), max(3f, pxPerSemitone))
                 val picked = index == selected
                 // Softer notes are fainter, so velocity can be seen at a glance.
-                drawRect(Accent.copy(alpha = if (picked) 1f else velocityAlpha(n.velocity)), topLeft = top, size = box)
+                // Ordinary notes pale green, fainter the softer they are; the picked note yellow.
+                drawRect(
+                    if (picked) Accent else Beat.copy(alpha = velocityAlpha(n.velocity)),
+                    topLeft = top, size = box,
+                )
                 if (picked) {
                     drawRect(Color.White, topLeft = top, size = box, style = Stroke(width = 2f))
                     pickedBox = Triple(x0, x0 + box.width, yy)
                 }
             }
-            // Resize handles on the picked note, drawn last so no neighbour hides them. They sit on the ends of the
-            // span the note is touched by (its own ends, or further out for a note too short to grab), so each
-            // handle is exactly where it can be caught.
+            // Resize handles on the picked note: a round white dot on each end of the span the note is touched by
+            // (its own ends, or further out for a note too short to grab), drawn last so no neighbour hides them.
+            // Each dot is exactly where it can be caught.
             pickedBox?.let { (x0, x1, yy) ->
-                val tabH = max(handleH, pxPerSemitone)
                 val (e0, e1) = touchSpan(x0, x1, minWidthPx)
                 for (edge in listOf(e0, e1)) {
-                    val left = edge - handleW / 2
-                    drawRoundRect(Color.White, Offset(left, yy - tabH / 2), Size(handleW, tabH), CornerRadius(handleW / 2))
-                    drawLine(Background, Offset(edge, yy - tabH / 4), Offset(edge, yy + tabH / 4), strokeWidth = 2f)
+                    drawCircle(Color.White, radius = handleR * 0.65f, center = Offset(edge, yy))
+                    drawCircle(Background, radius = handleR * 0.65f, center = Offset(edge, yy), style = Stroke(width = 2f))
                 }
             }
             // Where Play starts, marked as on the guitar waveform.
@@ -451,18 +457,23 @@ private class GraphView(
     val snapSeconds: Double,
     val edgePx: Float,
     val touchPx: Float,
+    val handleR: Float,
     val minWidthPx: Float,
 ) {
-    /** The note under [p] and what touching it does (see [hitNote]), or null for empty space. */
-    fun hitTest(p: Offset, selected: Int): Pair<Int, NoteTouch>? {
-        val boxes = notes.map { n ->
-            NoteBox(
-                window.x(n.start, width), window.x(n.end, width),
-                contentHeight - ((n.midi - octave) - low) * pxPerSemitone - scrollY,
-            )
-        }
-        return hitNote(boxes, p, selected, max(touchPx, pxPerSemitone) / 2, edgePx, minWidthPx)
+    private val boxes = notes.map { n ->
+        NoteBox(
+            window.x(n.start, width), window.x(n.end, width),
+            contentHeight - ((n.midi - octave) - low) * pxPerSemitone - scrollY,
+        )
     }
+    private val rowHalf = max(3f, pxPerSemitone) / 2
+
+    /** The note under [p] and what touching it does (see [hitNote]), or null for empty space. */
+    fun hitTest(p: Offset, selected: Int): Pair<Int, NoteTouch>? =
+        hitNote(boxes, p, selected, rowHalf, max(touchPx, pxPerSemitone) / 2, edgePx, handleR, minWidthPx)
+
+    /** The note a tap on a handle picks instead, where the handle is drawn over another note (see [noteBehindHandle]). */
+    fun behindHandle(p: Offset, selected: Int): Int? = noteBehindHandle(boxes, p, selected, rowHalf)
 }
 
 /**

@@ -93,8 +93,11 @@ internal fun HumTestCard(
     var editNotes by rememberSaveable { mutableStateOf(false) }
     // The note picked in the graph (-1: none) and the length chosen for Quantize
     // (also the grid that dragged notes snap to).
-    var picked by rememberSaveable { mutableIntStateOf(-1) }
-    val selected = if (picked < hum.notes.size) picked else -1
+    // The picked note is remembered by the track and the note itself (see NoteSelection), so Undo, Quantize or an
+    // edit that re-orders the notes can never leave another note picked.
+    var pickedNote by rememberSaveable(stateSaver = NoteSelectionSaver) { mutableStateOf<NoteSelection?>(null) }
+    val selected = resolveSelection(pickedNote, hum)
+    DropStaleSelection(hum, pickedNote) { pickedNote = it }
     var quantizeBeats by rememberSaveable { mutableDoubleStateOf(if (s.quantizeBeats > 0) s.quantizeBeats else 0.5) }
     Column(Modifier.fillMaxWidth()) {
         InstrumentChoices(state, hum, onChange, onGuessKey)
@@ -142,10 +145,10 @@ internal fun HumTestCard(
                 hum = hum,
                 snapSeconds = if (quantizeBeats > 0) quantizeBeats * 60.0 / state.settings.bpm else 0.0,
                 selected = selected,
-                onSelect = { picked = it },
+                onSelect = { pickedNote = selectionOf(hum, it) },
                 onEdit = { i, n ->
                     onEditNote(i, n)
-                    picked = -1
+                    pickedNote = selectionAfterEdit(hum, i, n)
                 },
                 onPlayFrom = onPlayFrom,
             )
@@ -159,10 +162,14 @@ internal fun HumTestCard(
                     )
                     TextButton(onClick = {
                         onDeleteNote(selected)
-                        picked = -1
+                        pickedNote = null
                     }) { Text("Delete note") }
                 }
-                VelocityRow(hum.notes[selected]) { v -> onEditNote(selected, NoteEdit.withVelocity(hum.notes[selected], v)) }
+                VelocityRow(hum.notes[selected]) { v ->
+                    val edited = NoteEdit.withVelocity(hum.notes[selected], v)
+                    onEditNote(selected, edited)
+                    pickedNote = selectionAfterEdit(hum, selected, edited)
+                }
             }
             if (hum.notes.any { it.velocity != PlayedNote.DEFAULT_VELOCITY }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

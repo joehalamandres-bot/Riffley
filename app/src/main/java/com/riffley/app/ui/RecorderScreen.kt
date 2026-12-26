@@ -213,8 +213,7 @@ private fun ArrangementScreen(
     var editingPart by rememberSaveable { mutableIntStateOf(editorStart.part) }
     var noteSelection by rememberSaveable(stateSaver = NoteSelectionSaver) {
         mutableStateOf<NoteSelection?>(
-            state.parts.firstOrNull { it.index == editorStart.part }?.notes?.getOrNull(editorStart.selected)
-                ?.let { NoteSelection(editorStart.part, editorStart.selected, it) },
+            state.parts.firstOrNull { it.index == editorStart.part }?.let { selectionOf(it, editorStart.selected) },
         )
     }
     var editorGrid by rememberSaveable {
@@ -225,6 +224,10 @@ private fun ArrangementScreen(
     }
     var editorGridPart by rememberSaveable { mutableIntStateOf(editorStart.part) }
     var editorInstrument by rememberSaveable { mutableStateOf(editorStart.instrumentOpen) }
+    var editorQuantize by rememberSaveable { mutableStateOf(editorStart.quantizeOpen) }
+    // The arrangement's own zoom and position, put back when the editor closes (zero zoom: nothing kept).
+    var savedZoom by rememberSaveable { mutableFloatStateOf(0f) }
+    var savedStart by rememberSaveable { mutableDoubleStateOf(0.0) }
     val editorHum = openEditor(state, editingPart)
     var focusPart by remember { mutableIntStateOf(-1) }
     var pickFrom by rememberBarEndpoint(state)
@@ -242,8 +245,17 @@ private fun ArrangementScreen(
         (LocalDensity.current.fontScale > 1.3f && LocalConfiguration.current.screenHeightDp < 700)
 
     // Android Back leaves the editor, like Done. A recording starting, or the track going, closes it too.
-    androidx.activity.compose.BackHandler(enabled = editorHum != null) { editingPart = -1 }
-    LaunchedEffect(editingPart, editorHum == null) { if (editingPart >= 0 && editorHum == null) editingPart = -1 }
+    // Every way out (Done, Back, a recording starting, the track going) puts the arrangement's zoom and position
+    // back as they were when the editor opened; the editor's own zooming and scrolling are only for editing.
+    val closeEditor: () -> Unit = {
+        if (savedZoom > 0f) {
+            setWindow(LaneWindow(window.fit, window.extent, savedZoom, savedStart))
+            savedZoom = 0f
+        }
+        editingPart = -1
+    }
+    androidx.activity.compose.BackHandler(enabled = editorHum != null) { closeEditor() }
+    LaunchedEffect(editingPart, editorHum == null) { if (editingPart >= 0 && editorHum == null) closeEditor() }
     LaunchedEffect(panel, state.tuner.open, state.ideas.listOpen) {
         if (panel != null || state.tuner.open || state.ideas.listOpen) scroll.scrollTo(0)
     }
@@ -262,7 +274,7 @@ private fun ArrangementScreen(
     }
     val header: @Composable () -> Unit = {
         // The first recording has its own tempo, meter and click settings.
-        RecorderHeader(state, actions, panel, locked, toggle, timing = !firstTake)
+        RecorderHeader(state, actions, panel, locked, toggle, timing = !firstTake, editing = editorHum != null)
     }
     Scaffold(
         containerColor = Background,
@@ -295,7 +307,8 @@ private fun ArrangementScreen(
                     noteSelection, { noteSelection = it },
                     editorGrid, { editorGrid = it },
                     editorInstrument, { editorInstrument = it },
-                    onDone = { editingPart = -1 },
+                    editorQuantize, { editorQuantize = it },
+                    onDone = closeEditor,
                 )
             }
             return@Scaffold
@@ -390,7 +403,11 @@ private fun ArrangementScreen(
                                 editorGrid = startingGrid(hum)
                                 editorGridPart = i
                             }
-                            if (noteSelection?.part != i) noteSelection = null
+                            noteSelection = reconcileSelection(noteSelection, hum)
+                            // The editor starts on what the arrangement showed: zoomed only if its rows were.
+                            savedZoom = window.zoom
+                            savedStart = window.start
+                            if (!((expanded && !firstTake) || openPart >= 0)) setWindow(window.fitted())
                             editingPart = i
                         }
                     }
@@ -460,13 +477,18 @@ private fun RecorderHeader(
     toggle: (Panel) -> Unit,
     /** The tempo, meter and Click row under the title (the first recording shows them in its own card). */
     timing: Boolean = true,
+    /**
+     * The enlarged note editor covers the arrangement, where these panels (and the Ideas list and the tuner) open.
+     * They are greyed out meanwhile rather than opening somewhere nobody can see.
+     */
+    editing: Boolean = false,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(com.riffley.app.R.drawable.rifftape_cassette), "Rifftape", Modifier.size(40.dp))
         Spacer(Modifier.width(Spacing.m))
         Box(Modifier.weight(1f)) { IdeaTitle(state, actions) }
-        IconButton(onClick = { toggle(Panel.Gain) }, enabled = !state.capturing) {
-            val color = if (panel == Panel.Gain) Accent else Cream
+        IconButton(onClick = { toggle(Panel.Gain) }, enabled = !state.capturing && !editing) {
+            val color = if (editing) TextDim else if (panel == Panel.Gain) Accent else Cream
             Canvas(Modifier.size(24.dp).semantics { contentDescription = "Guitar mic gain" }) {
                 val u = size.width / 24f
                 drawRoundRect(color, Offset(8*u, 1*u), Size(8*u, 13*u), CornerRadius(4*u))
@@ -475,7 +497,7 @@ private fun RecorderHeader(
                 drawLine(color, Offset(8*u, 22*u), Offset(16*u, 22*u), 2*u)
             }
         }
-        IdeaButtons(state, actions)
+        IdeaButtons(state, actions, cardsAvailable = !editing)
     }
     HorizontalDivider(color = SurfaceHigh)
     if (!timing) return
@@ -484,23 +506,23 @@ private fun RecorderHeader(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         // The tempo and the whole time signature take the width Click leaves, and wrap rather than being cut off.
         TextButton(
-            onClick = { toggle(Panel.Timing) }, enabled = !locked || panel == Panel.Timing,
+            onClick = { toggle(Panel.Timing) }, enabled = (!locked || panel == Panel.Timing) && !editing,
             modifier = Modifier.weight(1f), contentPadding = PaddingValues(Spacing.xs),
         ) {
             Text("${settings.bpm}\u00A0BPM · ${signature ?: settings.beatsPerBar}\u00A0▾", maxLines = 2,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                color = if (locked) TextDim else if (panel == Panel.Timing) Accent else Cream,
+                color = if (locked || editing) TextDim else if (panel == Panel.Timing) Accent else Cream,
                 fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
         }
         Box(Modifier.width(1.dp).height(20.dp).background(SurfaceHigh))
         TextButton(
-            onClick = { toggle(Panel.Click) }, enabled = !state.capturing,
+            onClick = { toggle(Panel.Click) }, enabled = !state.capturing && !editing,
             contentPadding = PaddingValues(Spacing.m, Spacing.xs),
         ) {
             val on = state.transport == Transport.ClickOnly ||
                 (state.transport == Transport.Playing && settings.clickWhilePlaying)
             Text("Click " + if (panel == Panel.Click) "▴" else "▾",
-                color = if (on || panel == Panel.Click) Accent else Cream,
+                color = if (editing) TextDim else if (on || panel == Panel.Click) Accent else Cream,
                 fontSize = FontSizes.body, fontWeight = FontWeight.Bold)
         }
     }
